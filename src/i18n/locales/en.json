@@ -2798,6 +2798,7 @@
       "create": "Multi-agent profile",
       "singleAgent": "Agent to save",
       "chooseAgents": "Select agents to save",
+      "selectAll": "Select all",
       "captureCurrentHint": "Save the current {{app}} provider, model settings and supported resources. Enable Multi-agent profile to include the agents currently selected in the main window.",
       "captureHint": "Save providers, model settings and lists, plus MCP, Skills and instructions supported by each selected agent. Account credentials are not copied into profiles.",
       "previewTitle": "Preview scheme: {{name}}",

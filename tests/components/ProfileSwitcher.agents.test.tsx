@@ -688,3 +688,144 @@ it.each(["doubaowork", "t3code"] as const)(
     expect(profilesApi.captureBundle).not.toHaveBeenCalled();
   },
 );
+
+it.each([false, true])(
+  "selects all available agents and clears selection in multi-agent mode (compact=%s)",
+  async (compact) => {
+    const data = await profilesApi.list();
+    vi.mocked(profilesApi.list).mockResolvedValue({
+      ...data,
+      agents: data.agents!.map((agent) =>
+        agent.app === "qoder" ? { ...agent, available: false } : agent,
+      ),
+    });
+    const expectedAvailable = MANAGED_APP_IDS.filter(
+      (app) => availableApps.includes(app) && app !== "qoder",
+    );
+    mount("kimi", ["kimi", "codex", "qoder"], compact);
+    fireEvent.click(await screen.findByRole("combobox"));
+    fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: zh.profiles.bundle.create }),
+    );
+
+    const selectAll = screen.getByRole("checkbox", {
+      name: zh.profiles.bundle.selectAll,
+    }) as HTMLInputElement;
+    const confirm = screen.getByRole("button", { name: zh.common.confirm });
+    const nameInput = screen.getByPlaceholderText(zh.profiles.namePlaceholder);
+    fireEvent.change(nameInput, { target: { value: "批量方案" } });
+
+    const group = screen.getByRole("group", {
+      name: zh.profiles.bundle.chooseAgents,
+    });
+    const list = group.querySelector(".divide-y")!;
+    const checkboxes = () =>
+      Array.from(list.querySelectorAll('input[type="checkbox"]'));
+
+    expect(selectAll).toBeEnabled();
+    expect(selectAll.indeterminate).toBe(true);
+    expect(selectAll).toHaveAttribute("aria-checked", "mixed");
+    expect(confirm).toBeEnabled();
+
+    fireEvent.click(selectAll);
+    expect(selectAll).toBeChecked();
+    expect(selectAll.indeterminate).toBe(false);
+    expect(confirm).toBeEnabled();
+    const checkedApps = MANAGED_APP_IDS.filter(
+      (_app, index) => (checkboxes()[index] as HTMLInputElement).checked,
+    );
+    expect(checkedApps).toEqual(expectedAvailable);
+
+    fireEvent.click(selectAll);
+    expect(selectAll).not.toBeChecked();
+    expect(selectAll.indeterminate).toBe(false);
+    expect(confirm).toBeDisabled();
+    expect(checkboxes()).toHaveLength(MANAGED_APP_IDS.length);
+    for (const checkbox of checkboxes()) {
+      expect(checkbox).not.toBeChecked();
+    }
+
+    fireEvent.click(selectAll);
+    expect(selectAll).toBeChecked();
+    expect(confirm).toBeEnabled();
+
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(profilesApi.captureBundle).toHaveBeenCalledWith(
+        "批量方案",
+        expectedAvailable,
+      ),
+    );
+  },
+);
+
+it("disables select-all when no agents are available", async () => {
+  const data = await profilesApi.list();
+  vi.mocked(profilesApi.list).mockResolvedValue({
+    ...data,
+    agents: data.agents!.map((agent) => ({ ...agent, available: false })),
+  });
+  mount("kimi", ["kimi", "codex"]);
+  fireEvent.click(await screen.findByRole("combobox"));
+  fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: zh.profiles.bundle.create }),
+  );
+  expect(
+    screen.getByRole("checkbox", { name: zh.profiles.bundle.selectAll }),
+  ).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: zh.common.confirm }),
+  ).toBeDisabled();
+});
+
+it.each([
+  ["en", en],
+  ["ja", ja],
+  ["zh", zh],
+  ["zh-TW", zhTW],
+] as const)(
+  "provides multi-agent select-all label in %s",
+  (_language, locale) => {
+    expect(locale.profiles.bundle).toHaveProperty(
+      "selectAll",
+      expect.stringMatching(/\S/),
+    );
+  },
+);
+
+it("keeps a fixed create-dialog height and scrollable agent list when toggling multi-agent mode", async () => {
+  mount("claude", ["claude", "codex"]);
+  fireEvent.click(await screen.findByRole("combobox"));
+  fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+
+  const dialog = screen.getByRole("dialog", {
+    name: zh.profiles.createFromCurrent,
+  });
+  const body = dialog.querySelector(".vary-dialog-body")!;
+  const description = dialog.querySelector(".vary-dialog-description")!;
+  const multiAgent = screen.getByRole("checkbox", {
+    name: zh.profiles.bundle.create,
+  });
+  const modeHeader = multiAgent.closest("label")!;
+  const singleClasses = dialog.className;
+
+  expect(dialog).toHaveClass("h-[min(560px,calc(100dvh-48px))]");
+  expect(dialog).not.toHaveClass("h-fit");
+  expect(description).toHaveClass("min-h-[3.75rem]");
+  expect(body).toHaveClass("flex", "flex-[1_1_0%]", "flex-col");
+  expect(modeHeader).toHaveClass("shrink-0");
+
+  fireEvent.click(multiAgent);
+  expect(dialog.className).toBe(singleClasses);
+
+  const group = screen.getByRole("group", {
+    name: zh.profiles.bundle.chooseAgents,
+  });
+  const list = group.querySelector(".divide-y")!;
+  const listHeader = list.previousElementSibling!;
+  expect(group).toHaveClass("flex", "min-h-0", "flex-1", "flex-col");
+  expect(listHeader).toHaveClass("shrink-0");
+  expect(list).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
+});

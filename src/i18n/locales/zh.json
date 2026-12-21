@@ -2797,6 +2797,7 @@
       "create": "多 Agent 配置方案（Profile）",
       "singleAgent": "保存哪个 Agent",
       "chooseAgents": "选择要保存的 Agent",
+      "selectAll": "全选",
       "captureCurrentHint": "保存当前 {{app}} 的供应商、模型配置及支持的资源。勾选“多 Agent 配置方案”后，默认包含主界面当前选中的 Agent。",
       "captureHint": "保存所选 Agent 的供应商、模型配置与列表，以及各工具支持的 MCP、Skills 和指令。账号凭据不复制到方案。",
       "previewTitle": "预览方案：{{name}}",

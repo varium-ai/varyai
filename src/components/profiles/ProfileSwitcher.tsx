@@ -130,6 +130,15 @@ export function ProfileSwitcher({
           provider: available,
         };
       });
+  const availableAgentApps = agents
+    .filter((agent) => agent.available)
+    .map((agent) => agent.app);
+  const selectedBundleCount = availableAgentApps.filter((app) =>
+    bundleApps.includes(app),
+  ).length;
+  const allAvailableSelected =
+    availableAgentApps.length > 0 &&
+    selectedBundleCount === availableAgentApps.length;
   const captureApps = agents
     .filter(
       (agent) =>
@@ -374,7 +383,7 @@ export function ProfileSwitcher({
         }}
       >
         <DialogContent
-          className="max-w-md"
+          className="h-[min(560px,calc(100dvh-48px))] max-w-md"
           zIndex="alert"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -383,7 +392,7 @@ export function ProfileSwitcher({
         >
           <DialogHeader className="pb-3">
             <DialogTitle>{t("profiles.createFromCurrent")}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="min-h-[3.75rem]">
               {t(
                 createBundle
                   ? "profiles.bundle.captureHint"
@@ -392,8 +401,8 @@ export function ProfileSwitcher({
               )}
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-4 pb-5 pt-1">
-            <div className="space-y-1.5">
+          <DialogBody className="flex flex-[1_1_0%] flex-col space-y-4 pb-5 pt-1">
+            <div className="shrink-0 space-y-1.5">
               <ProfileNameInput
                 value={newName}
                 onValueChange={setNewName}
@@ -410,8 +419,8 @@ export function ProfileSwitcher({
                 </p>
               )}
             </div>
-            <div className="rounded-md border border-border">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-t-md bg-muted/50 px-3 py-2.5 font-medium leading-5">
+            <div className="flex min-h-0 flex-[1_1_0%] flex-col rounded-md border border-border">
+              <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2.5 rounded-t-md bg-muted/50 px-3 py-2.5 font-medium leading-5">
                 <Checkbox
                   checked={createBundle}
                   onCheckedChange={(checked) => {
@@ -421,13 +430,37 @@ export function ProfileSwitcher({
                 />
                 <span>{t("profiles.bundle.create")}</span>
               </label>
-              <div className="border-t border-border px-3 py-3">
+              <div className="flex min-h-0 flex-[1_1_0%] flex-col border-t border-border px-3 py-3">
                 {createBundle ? (
-                  <fieldset className="min-w-0">
-                    <legend className="mb-1 font-medium leading-5">
+                  <fieldset className="flex min-h-0 min-w-0 flex-1 flex-col">
+                    <legend className="sr-only">
                       {t("profiles.bundle.chooseAgents")}
                     </legend>
-                    <div className="divide-y divide-border">
+                    <div className="mb-1 flex shrink-0 flex-wrap items-center justify-between gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="font-medium leading-5"
+                      >
+                        {t("profiles.bundle.chooseAgents")}
+                      </span>
+                      <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-[13px] leading-5 has-[:disabled]:cursor-not-allowed has-[:disabled]:text-muted-foreground">
+                        <Checkbox
+                          disabled={availableAgentApps.length === 0}
+                          checked={
+                            allAvailableSelected
+                              ? true
+                              : selectedBundleCount > 0
+                                ? "indeterminate"
+                                : false
+                          }
+                          onCheckedChange={(checked) =>
+                            setBundleApps(checked ? availableAgentApps : [])
+                          }
+                        />
+                        <span>{t("profiles.bundle.selectAll")}</span>
+                      </label>
+                    </div>
+                    <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto pr-1">
                       {agents.map(
                         ({
                           app,
@@ -539,7 +572,7 @@ export function ProfileSwitcher({
             </div>
             {createMutation.isError &&
               createMutation.variables.name === newName.trim() && (
-                <p role="alert" className="text-xs text-destructive">
+                <p role="alert" className="shrink-0 text-xs text-destructive">
                   {t("profiles.createFailed", {
                     detail: profileErrorMessage(createMutation.error, t),
                   })}
