@@ -249,6 +249,7 @@ async function varyaiDoubaoHistory(input) {
     const skippedShapes = [];
     const imageAttachmentKeys = [];
     const imageSrcShapes = [];
+    const imageFieldShapes = [];
     let resolvedImages = 0;
     let failedImages = 0;
     const imageFailureReasons = {};
@@ -322,6 +323,7 @@ async function varyaiDoubaoHistory(input) {
     const describeSrcShape = (value) => {
       if (value == null) return "null";
       if (typeof value === "string") {
+        if (!value.trim()) return "string:empty";
         if (value.startsWith("data:image/")) return "string:data-image";
         if (value.startsWith("https://")) return "string:https";
         if (value.startsWith("http://")) return "string:http";
@@ -337,6 +339,82 @@ async function varyaiDoubaoHistory(input) {
         return `object:${keys.join(",")}`;
       }
       return typeof value;
+    };
+    const safeParseObject = (value) => {
+      if (value && typeof value === "object") return value;
+      if (typeof value === "string" && value.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(value);
+          return parsed && typeof parsed === "object" ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+    const describeNestedShape = (value) => {
+      if (value == null) return "null";
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (!trimmed) return "string:empty";
+        if (trimmed.startsWith("{")) {
+          const parsed = safeParseObject(trimmed);
+          if (parsed) return `json-object:${Object.keys(parsed).slice(0, 10).map((k) => safeText(k, 32)).filter(Boolean).join(",")}`;
+        }
+        return describeSrcShape(trimmed);
+      }
+      if (typeof value === "object") {
+        const keys = Object.keys(value)
+          .slice(0, 10)
+          .map((k) => safeText(k, 32))
+          .filter(Boolean);
+        return `object:${keys.join(",")}`;
+      }
+      return typeof value;
+    };
+    const IMAGE_KEY_RE =
+      /(url|uri|src|image|thumb|preview|origin|main|cover|poster)/i;
+    const findNestedImageUrl = (node, depth = 0) => {
+      if (!node || depth > 3) return null;
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (
+          trimmed.startsWith("data:image/") ||
+          trimmed.startsWith("https://")
+        ) {
+          return trimmed;
+        }
+        const parsed = safeParseObject(trimmed);
+        return parsed ? findNestedImageUrl(parsed, depth + 1) : null;
+      }
+      if (typeof node !== "object") return null;
+      const entries = Object.entries(node);
+      for (const [key, val] of entries) {
+        if (!IMAGE_KEY_RE.test(key)) continue;
+        if (typeof val === "string") {
+          const trimmed = val.trim();
+          if (
+            trimmed.startsWith("data:image/") ||
+            trimmed.startsWith("https://")
+          ) {
+            return trimmed;
+          }
+        }
+      }
+      for (const [key, val] of entries) {
+        if (typeof val === "object" && val !== null) {
+          const found = findNestedImageUrl(val, depth + 1);
+          if (found) return found;
+        } else if (
+          typeof val === "string" &&
+          val.trim().startsWith("{") &&
+          IMAGE_KEY_RE.test(key)
+        ) {
+          const found = findNestedImageUrl(val, depth + 1);
+          if (found) return found;
+        }
+      }
+      return null;
     };
     const extractImageSource = (attachment) => {
       const candidates = [
@@ -357,7 +435,12 @@ async function varyaiDoubaoHistory(input) {
           return candidate.trim();
         }
       }
-      return null;
+      return (
+        findNestedImageUrl(attachment?.local_item) ||
+        findNestedImageUrl(attachment?.extra) ||
+        findNestedImageUrl(attachment?.src) ||
+        null
+      );
     };
     const resolveRasterImage = async (source) => {
       if (!source) {
@@ -498,6 +581,14 @@ async function varyaiDoubaoHistory(input) {
                   imageSrcShapes.push(srcShape);
                 }
               }
+              if (imageFieldShapes.length < 5) {
+                imageFieldShapes.push({
+                  src: describeNestedShape(value?.src),
+                  local_item: describeNestedShape(value?.local_item),
+                  extra: describeNestedShape(value?.extra),
+                  identifier: describeNestedShape(value?.identifier),
+                });
+              }
               const resolved = await resolveRasterImage(
                 extractImageSource(value),
               );
@@ -632,6 +723,7 @@ async function varyaiDoubaoHistory(input) {
         ...(skippedShapes.length ? { skippedShapes } : {}),
         ...(imageAttachmentKeys.length ? { imageAttachmentKeys } : {}),
         ...(imageSrcShapes.length ? { imageSrcShapes } : {}),
+        ...(imageFieldShapes.length ? { imageFieldShapes } : {}),
         ...(resolvedImages || failedImages
           ? {
               imageResolve: {

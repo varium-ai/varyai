@@ -462,6 +462,13 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
                       { type: 8, src: "https://cdn.invalid/bad-mime?sig=secret" },
                       { type: 8, src: "https://cdn.invalid/missing?sig=secret" },
                       { type: 8, src: "http://insecure.invalid/nope.png" },
+                      {
+                        type: 8,
+                        src: "",
+                        extra: JSON.stringify({
+                          preview_url: "https://cdn.invalid/good.png?sig=nested",
+                        }),
+                      },
                     ],
                   },
                 },
@@ -476,16 +483,18 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
   const result = await f.read(input);
   assert.equal(result.outcome, "ok");
   assert.equal(result.messages.length, 1);
-  assert.equal(result.messages[0].images, 5);
+  assert.equal(result.messages[0].images, 6);
   assert.deepEqual(
     JSON.parse(JSON.stringify(result.messages[0].imageUrls)),
-    [pngDataUrl, pngDataUrl],
+    [pngDataUrl, pngDataUrl, pngDataUrl],
   );
   assert.equal(
     fetchedUrls.some((url) => url.startsWith("http://")),
     false,
   );
   assert.equal(JSON.stringify(result).includes("sig=secret"), false);
+  assert.equal(JSON.stringify(result).includes("sig=nested"), false);
   assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
   assert.equal(JSON.stringify(result).includes("insecure.invalid"), false);
+  assert.equal(result.diagnostics.imageSrcShapes.includes("string:empty"), true);
 });
