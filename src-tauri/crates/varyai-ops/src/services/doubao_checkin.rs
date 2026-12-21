@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
-use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    tungstenite::{protocol::WebSocketConfig, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 const SCRIPT: &str = include_str!("../../../../resources/doubao-checkin.js");
 const STORAGE_ERROR: &str = "doubaowork.checkin.storageError";
@@ -494,8 +497,6 @@ impl Manager {
     }
 }
 
-const MAX_RPC_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
-
 fn safe_log_text(input: &str, max_chars: usize) -> String {
     input
         .chars()
@@ -547,14 +548,6 @@ pub async fn rpc(
         let Message::Text(raw) = message else {
             continue;
         };
-        if raw.len() > MAX_RPC_RESPONSE_BYTES {
-            log::warn!(
-                "[DoubaoHistory] CDP response exceeded {} bytes method={method} id={id} size={}",
-                MAX_RPC_RESPONSE_BYTES,
-                raw.len()
-            );
-            return Err(());
-        }
         let value: Value = match serde_json::from_str(&raw) {
             Ok(value) => value,
             Err(err) => {
@@ -591,7 +584,11 @@ async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
 
 #[allow(clippy::result_unit_err)]
 pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Result<Value, ()> {
-    let (mut socket, _) = match tokio_tungstenite::connect_async(endpoint).await {
+    let config = WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None);
+    let (mut socket, _) =
+        match tokio_tungstenite::connect_async_with_config(endpoint, Some(config), false).await {
         Ok(pair) => pair,
         Err(err) => {
             log::warn!("[DoubaoHistory] CDP connect failed: {err}");
