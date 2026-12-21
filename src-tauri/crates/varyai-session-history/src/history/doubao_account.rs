@@ -42,24 +42,16 @@ fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
         return Err("sessionHistory.doubaoAccountMismatch");
     }
     if page.outcome != "ok"
-        || page.messages.len() > 20
         || page.next.as_deref().is_some_and(|next| {
             !cursor_valid(next)
                 || cursor
                     .is_some_and(|cursor| next.parse::<u64>().ok() >= cursor.parse::<u64>().ok())
         })
         || (page.complete && (page.next.is_some() || !page.preserved))
-        || page.messages.iter().any(|message| {
-            !matches!(message.role.as_str(), "user" | "assistant")
-                || message.text.len() > 128 * 1024
-                || message.images > 1000
-        })
         || page
             .messages
             .iter()
-            .map(|message| message.text.len())
-            .sum::<usize>()
-            > 192 * 1024
+            .any(|message| !matches!(message.role.as_str(), "user" | "assistant"))
     {
         return Err(ACCOUNT_ERROR);
     }
@@ -212,5 +204,16 @@ mod tests {
         }
         assert!(!cursor_valid("9007199254740992"));
         assert!(!cursor_valid("-1"));
+        let large_text = "x".repeat(260 * 1024);
+        let large_messages: Vec<_> = (0..25)
+            .map(|_| json!({"role":"assistant","text":large_text,"images":1500}))
+            .collect();
+        let large = project(
+            json!({"outcome":"ok","messages":large_messages,"next":null,"complete":true,"preserved":true}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(large.messages.len(), 25);
+        assert!(large.complete);
     }
 }

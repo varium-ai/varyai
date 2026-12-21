@@ -8,6 +8,9 @@ function fixture({
   account = "fixture-owner",
   response,
   switchAccount = false,
+  readerSource = 'url:"/im/chain/single" pull_singe_chain_uplink_body downlinkKey',
+  chunkGlobal = "chunk_@flow-web/desktop",
+  extraChunks = [],
 } = {}) {
   const calls = [];
   const state = { userInfo: { user_id_str: account } };
@@ -25,20 +28,27 @@ function fixture({
     user: function () {
       return "flow-account-user-info-store";
     },
-    reader: function () {
-      return 'url:"/im/chain/single" pull_singe_chain_uplink_body downlinkKey';
-    },
+    reader: new Function("return '" + readerSource.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'"),
   };
   const chunks = [];
   chunks.push = (entry) => {
     entry[2](req);
     return Array.prototype.push.call(chunks, entry);
   };
-  const context = vm.createContext({
+  const globals = {
     module: { exports: {} },
     TextEncoder,
-    "chunk_@flow-web/desktop": chunks,
-  });
+    [chunkGlobal]: chunks,
+  };
+  for (const name of extraChunks) {
+    const empty = [];
+    empty.push = (entry) => {
+      entry[2]({ m: {} });
+      return Array.prototype.push.call(empty, entry);
+    };
+    globals[name] = empty;
+  }
+  const context = vm.createContext(globals);
   vm.runInContext(
     source + ";module.exports = { varyaiDoubaoHistory };",
     context,
@@ -172,7 +182,7 @@ test("pagination validates progress and keeps partial status", async () => {
     "unavailable",
   );
 });
-test("unsupported structured bodies and foreign conversation rows cannot claim completeness", async () => {
+test("foreign conversation rows cannot claim completeness and non-visible bodies never leak", async () => {
   const message = row(1, 1, "Synthetic");
   message.conversation_id = "456";
   const f = fixture({
@@ -191,27 +201,36 @@ test("unsupported structured bodies and foreign conversation rows cannot claim c
             content_block: [],
             content: '{"tool_input":"Synthetic"}',
           },
+          { ...row(3, 2, "System notice") },
+          row(2, 3, "Visible reply"),
         ],
         has_more: false,
       },
     },
   });
-  assert.equal((await g.read(input)).complete, false);
+  const page = await g.read(input);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.messages[0].text, "Visible reply");
+  assert.equal(page.complete, true);
+  assert.equal(JSON.stringify(page).includes("tool_input"), false);
 });
 
-test("oversized text and invalid native pagination remain bounded", async () => {
+test("large text messages are preserved while invalid native pagination remains rejected", async () => {
+  const longText = "x".repeat(260 * 1024);
   const large = fixture({
     response: {
       code: 0,
       data: {
-        messages: [row(1, 1, "x".repeat(128 * 1024 + 1))],
+        messages: [row(1, 1, longText), row(2, 2, "y".repeat(200 * 1024))],
         has_more: false,
       },
     },
   });
   const result = await large.read(input);
-  assert.equal(result.messages.length, 0);
-  assert.equal(result.complete, false);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.messages[0].text, longText);
+  assert.equal(result.complete, true);
   for (const next of ["invalid", "9007199254740992", "21"]) {
     const f = fixture({
       response: {
@@ -228,6 +247,26 @@ test("oversized text and invalid native pagination remain bounded", async () => 
       "unavailable",
     );
   }
+});
+
+test("discovers client runtime and history service across bundle format changes", async () => {
+  const f = fixture({
+    chunkGlobal: "chunk_@flow-web/desktop-next",
+    extraChunks: ["chunk_@flow-web/desktop"],
+    readerSource:
+      "url: '/im/chain/single' " + "/* pad */".repeat(500),
+    response: {
+      code: 0,
+      data: {
+        messages: [row(1, 1, "Version resilient")],
+        has_more: false,
+      },
+    },
+  });
+  const result = await f.read(input);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages[0].text, "Version resilient");
+  assert.equal(result.complete, true);
 });
 
 test("ordinary desktop chats decode only the typed JSON text field", async () => {
@@ -286,6 +325,6 @@ test("ordinary desktop chats decode only the typed JSON text field", async () =>
     });
     const page = await invalid.read(input);
     assert.equal(page.messages.length, 0);
-    assert.equal(page.complete, false);
+    assert.equal(page.complete, true);
   }
 });

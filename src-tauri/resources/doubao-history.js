@@ -11,61 +11,102 @@ async function varyaiDoubaoHistory(input) {
       (input.cursor !== null && !/^\d{1,32}$/.test(input.cursor || ""))
     )
       return unavailable();
-    const runtimes = [
+    const chunkCandidates = [
       ...new Set(
         [
           globalThis["chunk_@flow-web/desktop"],
           globalThis["@flow-web/desktop:stable"],
+          ...Object.keys(globalThis)
+            .filter((key) => key.startsWith("chunk_"))
+            .map((key) => globalThis[key]),
         ].filter(Array.isArray),
       ),
     ];
-    if (runtimes.length !== 1) return unavailable();
-    let require;
-    const chunks = runtimes[0];
-    chunks.push([
-      [`varyai-history-${Date.now()}`],
-      {},
-      (runtime) => {
-        require = runtime;
-      },
-    ]);
-    chunks.pop();
-    if (!require?.m) return unavailable();
-    const moduleWith = (predicate) => {
-      const matches = Object.entries(require.m).filter(([, fn]) =>
-        predicate(fn.toString()),
-      );
-      if (matches.length !== 1) throw new Error();
-      return require(matches[0][0]);
+    const extractRequire = (chunks) => {
+      let req;
+      try {
+        chunks.push([
+          [`varyai-history-${Date.now()}`],
+          {},
+          (runtime) => {
+            req = runtime;
+          },
+        ]);
+        chunks.pop();
+      } catch {
+        return null;
+      }
+      return req?.m ? req : null;
     };
-    const userModule = moduleWith((source) =>
-      source.includes("flow-account-user-info-store"),
-    );
-    const stores = [
-      ...new Set(
-        Object.values(userModule).filter(
-          (value) =>
-            typeof value?.getState === "function" &&
-            "userInfo" in value.getState(),
-        ),
-      ),
-    ];
-    if (stores.length !== 1) return unavailable();
-    const currentAccount = () => stores[0].getState().userInfo?.user_id_str;
+    const findStore = (req) => {
+      const candidates = [];
+      for (const [id, fn] of Object.entries(req.m)) {
+        if (!fn.toString().includes("flow-account-user-info-store")) continue;
+        try {
+          const mod = req(id);
+          for (const value of Object.values(mod || {})) {
+            if (
+              typeof value?.getState === "function" &&
+              "userInfo" in value.getState()
+            ) {
+              candidates.push(value);
+            }
+          }
+        } catch {
+          // Ignore unrelated modules that fail lazy evaluation.
+        }
+      }
+      return candidates[0] || null;
+    };
+    const findHistoryCall = (req) => {
+      const entries = Object.entries(req.m).map(([id, fn]) => [
+        id,
+        fn.toString(),
+      ]);
+      const tiers = [
+        (src) =>
+          /\/im\/chain\/single/.test(src) &&
+          src.includes("pull_singe_chain_uplink_body") &&
+          src.includes("downlinkKey"),
+        (src) =>
+          /\/im\/chain\/single/.test(src) &&
+          src.includes("pull_singe_chain_uplink_body"),
+        (src) => /\/im\/chain\/single/.test(src),
+      ];
+      for (const predicate of tiers) {
+        for (const [id, src] of entries) {
+          if (!predicate(src)) continue;
+          try {
+            const mod = req(id);
+            const calls = Object.values(mod || {}).filter(
+              (value) => typeof value === "function",
+            );
+            if (calls.length === 1) return calls[0];
+          } catch {
+            // Try the next candidate module.
+          }
+        }
+      }
+      return null;
+    };
+    let store = null;
+    let historyCall = null;
+    for (const chunks of chunkCandidates) {
+      const req = extractRequire(chunks);
+      if (!req) continue;
+      const candidateStore = findStore(req);
+      const candidateCall = findHistoryCall(req);
+      if (candidateStore && candidateCall) {
+        store = candidateStore;
+        historyCall = candidateCall;
+        break;
+      }
+    }
+    if (!store || !historyCall) return unavailable();
+    const currentAccount = () => store.getState().userInfo?.user_id_str;
     if (currentAccount() !== input.expectedAccountId)
       return unavailable("accountMismatch");
-    const service = moduleWith(
-      (source) =>
-        source.includes('url:"/im/chain/single"') &&
-        source.includes("pull_singe_chain_uplink_body") &&
-        source.includes("downlinkKey") &&
-        source.length < 3000,
-    );
-    const calls = Object.values(service).filter(
-      (value) => typeof value === "function",
-    );
-    if (calls.length !== 1) return unavailable();
-    const result = await calls[0]({
+    const result = await historyCall({
       conversation_id: input.conversationId,
       anchor_index:
         input.cursor === null ? Number.MAX_SAFE_INTEGER : Number(input.cursor),
@@ -80,13 +121,11 @@ async function varyaiDoubaoHistory(input) {
     if (
       result?.code !== 0 ||
       !Array.isArray(result.data?.messages) ||
-      typeof result.data.has_more !== "boolean" ||
-      result.data.messages.length > 20
+      typeof result.data.has_more !== "boolean"
     )
       return unavailable();
     const data = result.data;
     let preserved = true;
-    let bytes = 0;
     const messages = [];
     if (
       data.messages.some(
@@ -100,20 +139,16 @@ async function varyaiDoubaoHistory(input) {
       return x < y ? -1 : x > y ? 1 : 0;
     });
     for (const row of rows) {
-      if (
-        String(row.conversation_id) !== input.conversationId ||
-        ![1, 2].includes(row.user_type)
-      ) {
+      if (String(row.conversation_id) !== input.conversationId) {
         preserved = false;
+        continue;
+      }
+      if (![1, 2].includes(row.user_type)) {
         continue;
       }
       const texts = [];
       let images = 0;
       if (Array.isArray(row.content_block) && row.content_block.length) {
-        if (row.content_block.length > 10000) {
-          preserved = false;
-          continue;
-        }
         for (const block of row.content_block) {
           for (const kind of ["text_block", "markdown_block"]) {
             const value = block?.content?.[kind]?.text;
@@ -129,8 +164,7 @@ async function varyaiDoubaoHistory(input) {
       if (
         !texts.length &&
         row.content_type === 1 &&
-        typeof row.content === "string" &&
-        row.content.length <= 256 * 1024
+        typeof row.content === "string"
       ) {
         try {
           const content = JSON.parse(row.content);
@@ -141,21 +175,12 @@ async function varyaiDoubaoHistory(input) {
             content.text.trim()
           ) {
             texts.push(content.text);
-          } else {
-            preserved = false;
           }
         } catch {
-          preserved = false;
+          // Ignore non-JSON or unsupported bodies without leaking raw content.
         }
       }
       const text = texts.join("\n");
-      if (!text && !images) preserved = false;
-      const size = new TextEncoder().encode(text).length;
-      if (size > 128 * 1024 || bytes + size > 192 * 1024) {
-        preserved = false;
-        continue;
-      }
-      bytes += size;
       if (text || images)
         messages.push({
           role: row.user_type === 1 ? "user" : "assistant",
