@@ -130,16 +130,45 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
     let mut projects = HashMap::new();
     let mut project_ids = HashMap::new();
     let mut secondary = Vec::new();
-    for (seq, bytes) in super::store::current(home, &folder, budget)? {
-        let (root, heap) = super::store::payload(&bytes)?;
+    let mut unknown_schemas = Vec::new();
+    let mut seen_schemas = Vec::new();
+    for (seq, bytes) in super::store::current(home, &folder, budget).inspect_err(|&err| {
+        log::warn!(
+            "[DoubaoHistory] catalog store::current failed profile={profile:?}: {err}"
+        );
+    })? {
+        let (root, heap) = super::store::payload(&bytes).inspect_err(|&err| {
+            log::warn!(
+                "[DoubaoHistory] catalog store::payload failed profile={profile:?} seq={seq}: {err}"
+            );
+        })?;
         let row = Field(&heap, &root);
-        let schema = row.string("schema").ok_or(UNSUPPORTED)?;
-        let uid = row.string("uid").ok_or(UNSUPPORTED)?;
+        let schema = row.string("schema").ok_or_else(|| {
+            log::warn!("[DoubaoHistory] catalog row missing schema profile={profile:?} seq={seq}");
+            UNSUPPORTED
+        })?;
+        if !seen_schemas.contains(&schema) {
+            seen_schemas.push(schema.clone());
+        }
+        let uid = row.string("uid").ok_or_else(|| {
+            log::warn!(
+                "[DoubaoHistory] catalog row missing uid profile={profile:?} schema={schema} seq={seq}"
+            );
+            UNSUPPORTED
+        })?;
         if owner.as_ref().is_some_and(|old| old != &uid) {
+            log::warn!(
+                "[DoubaoHistory] catalog uid mismatch profile={profile:?} schema={schema} seq={seq}"
+            );
             return Err(UNSUPPORTED);
         }
         owner = Some(uid);
-        let data = row.get("data").ok_or(UNSUPPORTED)?;
+        let data = row.get("data").ok_or_else(|| {
+            log::warn!(
+                "[DoubaoHistory] catalog row missing data profile={profile:?} schema={schema} seq={seq}"
+            );
+            UNSUPPORTED
+        })?;
         if schema == "conversation-list-data-project-v4" {
             for group in data
                 .get("projects")
@@ -197,6 +226,9 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
             }
         } else if schema == "conversation-list-data-overall-v2" {
             if overall.is_some() {
+                log::warn!(
+                    "[DoubaoHistory] catalog duplicate overall-v2 profile={profile:?} seq={seq}"
+                );
                 return Err(UNSUPPORTED);
             }
             let mut refs = HashMap::new();
@@ -223,11 +255,22 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
             }
             result.complete = matches!(data.get("hasMore").map(|v| v.1), Some(Js::Bool(false)));
             overall = Some((seq, refs));
+        } else if !unknown_schemas.contains(&schema) {
+            unknown_schemas.push(schema);
         }
     }
+    if !unknown_schemas.is_empty() {
+        log::warn!(
+            "[DoubaoHistory] catalog ignored unknown schemas profile={profile:?}: {unknown_schemas:?}"
+        );
+    }
     let Some((overall_seq, refs)) = overall else {
+        log::warn!(
+            "[DoubaoHistory] catalog missing overall-v2 profile={profile:?} seen_schemas={seen_schemas:?}"
+        );
         return Ok(None);
     };
+    let secondary_count = secondary.len();
     secondary.sort_by_key(|(seq, _, _, _)| *seq);
     for (seq, id, archived, card) in secondary {
         if seq < overall_seq && result.complete {
@@ -245,5 +288,11 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
             .remove(id)
             .or_else(|| refs.get(id).and_then(|pid| project_ids.get(pid)).cloned());
     }
+    log::info!(
+        "[DoubaoHistory] catalog loaded profile={profile:?} schemas={seen_schemas:?} complete={} active={} archived={} secondary={secondary_count}",
+        result.complete,
+        result.active.len(),
+        result.archived.len()
+    );
     Ok(Some(result))
 }

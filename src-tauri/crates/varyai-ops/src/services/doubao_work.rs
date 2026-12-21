@@ -179,22 +179,39 @@ fn browser_endpoint(source: &str) -> Option<String> {
 async fn discover_in(paths: &[std::path::PathBuf]) -> Option<String> {
     let mut candidates = Vec::new();
     for (index, path) in paths.iter().enumerate() {
-        let Ok(metadata) = tokio::fs::symlink_metadata(path).await else {
-            continue;
+        let metadata = match tokio::fs::symlink_metadata(path).await {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
         };
         if !metadata.is_file() {
+            log::warn!(
+                "[DoubaoHistory] discover skipped non-file DevToolsActivePort index={index}"
+            );
             continue;
         }
-        let Ok(source) = tokio::fs::read_to_string(path).await else {
-            continue;
+        let source = match tokio::fs::read_to_string(path).await {
+            Ok(source) => source,
+            Err(err) => {
+                log::warn!(
+                    "[DoubaoHistory] discover failed to read DevToolsActivePort index={index}: {err}"
+                );
+                continue;
+            }
         };
         let Some(endpoint) = browser_endpoint(&source) else {
+            log::warn!(
+                "[DoubaoHistory] discover ignored invalid DevToolsActivePort index={index}"
+            );
             continue;
         };
         let modified = metadata.modified().ok();
         candidates.push((modified, index, endpoint));
     }
     if candidates.is_empty() {
+        log::warn!(
+            "[DoubaoHistory] discover found no valid DevToolsActivePort among {} paths",
+            paths.len()
+        );
         return None;
     }
     // Prefer the newest DevToolsActivePort while preserving deterministic priority on ties.
@@ -205,32 +222,59 @@ async fn discover_in(paths: &[std::path::PathBuf]) -> Option<String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(1))
         .build()
+        .map_err(|err| {
+            log::warn!("[DoubaoHistory] discover failed to build HTTP client: {err}");
+        })
         .ok()?;
     let mut seen = HashSet::new();
-    for (_, _, endpoint) in candidates {
+    for (_, index, endpoint) in candidates {
         if !seen.insert(endpoint.clone()) {
             continue;
         }
         let Some(port) = url::Url::parse(&endpoint).ok().and_then(|u| u.port()) else {
+            log::warn!("[DoubaoHistory] discover ignored endpoint without port index={index}");
             continue;
         };
-        let Ok(response) = client
+        let response = match client
             .get(format!("http://127.0.0.1:{port}/json/version"))
             .send()
             .await
-        else {
-            continue;
+        {
+            Ok(response) => response,
+            Err(err) => {
+                log::warn!(
+                    "[DoubaoHistory] discover /json/version failed on port={port} index={index}: {err}"
+                );
+                continue;
+            }
         };
-        let Ok(response) = response.error_for_status() else {
-            continue;
+        let response = match response.error_for_status() {
+            Ok(response) => response,
+            Err(err) => {
+                log::warn!(
+                    "[DoubaoHistory] discover /json/version bad status on port={port} index={index}: {err}"
+                );
+                continue;
+            }
         };
-        let Ok(version) = response.json::<Value>().await else {
-            continue;
+        let version = match response.json::<Value>().await {
+            Ok(version) => version,
+            Err(err) => {
+                log::warn!(
+                    "[DoubaoHistory] discover /json/version invalid JSON on port={port} index={index}: {err}"
+                );
+                continue;
+            }
         };
         if version["webSocketDebuggerUrl"].as_str() == Some(endpoint.as_str()) {
+            log::info!("[DoubaoHistory] discover connected to port={port} index={index}");
             return Some(endpoint);
         }
+        log::warn!(
+            "[DoubaoHistory] discover webSocketDebuggerUrl mismatch on port={port} index={index}"
+        );
     }
+    log::warn!("[DoubaoHistory] discover exhausted all DevToolsActivePort candidates");
     None
 }
 pub async fn discover() -> Option<String> {

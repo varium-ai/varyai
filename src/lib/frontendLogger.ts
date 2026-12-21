@@ -1,4 +1,5 @@
-import { error as writeErrorLog } from "@tauri-apps/plugin-log";
+import * as pluginLog from "@tauri-apps/plugin-log";
+const writeErrorLog = pluginLog.error;
 
 const MAX_LOG_MESSAGE_LENGTH = 12_000;
 const MAX_RAW_LOG_INPUT_LENGTH = 16_000;
@@ -320,6 +321,32 @@ export function reportFrontendError(
   // Web 开发/测试环境没有 Tauri invoke，日志上报失败不应再触发
   // console.error 或未处理 Promise，否则会形成错误循环。
   void writeErrorLog(message, { file: "frontend" }).catch(() => undefined);
+}
+
+export function reportFrontendDiagnostic(
+  level: "info" | "warn",
+  context: string,
+  details?: string,
+): void {
+  const writer = level === "warn" ? pluginLog.warn : pluginLog.info;
+  if (typeof writer !== "function") return;
+  const raw = truncateForProcessing(
+    [
+      `[frontend] ${truncateForProcessing(context, MAX_RAW_LOG_INPUT_LENGTH)}`,
+      details
+        ? truncateForProcessing(details, MAX_RAW_LOG_INPUT_LENGTH).trim()
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(" "),
+    MAX_RAW_LOG_INPUT_LENGTH,
+  );
+  const redacted = redactFrontendLogText(raw);
+  const message =
+    redacted.length > MAX_LOG_MESSAGE_LENGTH
+      ? `${redacted.slice(0, MAX_LOG_MESSAGE_LENGTH)}\n[truncated]`
+      : redacted;
+  void writer(message, { file: "frontend" }).catch(() => undefined);
 }
 
 export function installGlobalErrorHandlers(

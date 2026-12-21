@@ -7,6 +7,10 @@ import { HistoryScrollPane } from "./HistoryScrollPane";
 import { SelectionCopyMenu } from "./SelectionCopyMenu";
 import { HistoryHighlight } from "./HistoryHighlight";
 import { copyPendingText, copyText } from "@/lib/clipboard";
+import {
+  reportFrontendDiagnostic,
+  reportFrontendError,
+} from "@/lib/frontendLogger";
 import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
 import { HistoryExport } from "./HistoryExport";
@@ -222,8 +226,34 @@ function GrantedTranscript({
   });
   const account = useInfiniteQuery({
     queryKey: [...detailKey, "doubao-desktop-history"],
-    queryFn: ({ pageParam }) =>
-      nativeHistoryApi.readDoubaoAccount(row.reference, pageParam),
+    queryFn: async ({ pageParam }) => {
+      try {
+        const page = await nativeHistoryApi.readDoubaoAccount(
+          row.reference,
+          pageParam,
+        );
+        reportFrontendDiagnostic(
+          "info",
+          "[DoubaoHistory] fetch page ok",
+          JSON.stringify({
+            nativeId: row.nativeId,
+            cursor: pageParam,
+            messages: page.messages.length,
+            next: page.next,
+            complete: page.complete,
+            preserved: page.preserved,
+          }),
+        );
+        return page;
+      } catch (err) {
+        reportFrontendError(
+          "[DoubaoHistory] fetch page failed",
+          err,
+          JSON.stringify({ nativeId: row.nativeId, cursor: pageParam }),
+        );
+        throw err;
+      }
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (page, pages) =>
       page.next && !pages.slice(0, -1).some((prior) => prior.next === page.next)
@@ -266,8 +296,27 @@ function GrantedTranscript({
         !account.isError &&
         !account.hasNextPage &&
         desktopMessages?.length === 0
-      )
+      ) {
+        reportFrontendDiagnostic(
+          "info",
+          "[DoubaoHistory] hiding empty session",
+          JSON.stringify({ nativeId: row.nativeId }),
+        );
         onEmpty();
+      } else {
+        reportFrontendDiagnostic(
+          "info",
+          "[DoubaoHistory] empty check deferred",
+          JSON.stringify({
+            nativeId: row.nativeId,
+            desktopComplete,
+            isFetching: account.isFetching,
+            isError: account.isError,
+            hasNextPage: account.hasNextPage,
+            desktopMessageCount: desktopMessages?.length ?? null,
+          }),
+        );
+      }
     } else if (
       (first.complete && !first.bodyUnavailable) ||
       first.bodyUnavailable === "sessionHistory.bodyNoConversation"
@@ -836,6 +885,18 @@ function GrantedTranscript({
             className="history-more"
             disabled={account.isFetching}
             onClick={() => {
+              reportFrontendDiagnostic(
+                "info",
+                "[DoubaoHistory] loadEarlier clicked",
+                JSON.stringify({
+                  nativeId: row.nativeId,
+                  pages: desktopPages?.length ?? 0,
+                  hasNextPage: account.hasNextPage,
+                  isFetching: account.isFetching,
+                  isError: account.isError,
+                  desktopRoundLimit,
+                }),
+              );
               setExpanded(true);
               setDesktopRoundLimit((limit) => limit + 100);
               void account.fetchNextPage();

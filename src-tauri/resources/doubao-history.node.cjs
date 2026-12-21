@@ -267,6 +267,27 @@ test("discovers client runtime and history service across bundle format changes"
   assert.equal(result.outcome, "ok");
   assert.equal(result.messages[0].text, "Version resilient");
   assert.equal(result.complete, true);
+  assert.equal(result.diagnostics.callTier, "url_only");
+  assert.equal(result.diagnostics.runtimeKey, "chunk_@flow-web/desktop-next");
+});
+
+test("reports safe diagnostics when SDK request fails or returns an error code", async () => {
+  const bad = fixture({
+    response: { code: 40012, message: "conversation not found", data: null },
+  });
+  const badRes = await bad.read(input);
+  assert.equal(badRes.outcome, "unavailable");
+  assert.equal(badRes.diagnostics.stage, "sdk_bad_response");
+  assert.equal(badRes.diagnostics.sdkCode, 40012);
+  assert.equal(badRes.diagnostics.sdkMessage, "conversation not found");
+  assert.equal(JSON.stringify(badRes).includes("fixture-owner"), false);
+
+  const missing = fixture({
+    chunkGlobal: "other_global",
+  });
+  const missingRes = await missing.read(input);
+  assert.equal(missingRes.outcome, "unavailable");
+  assert.equal(missingRes.diagnostics.stage, "runtime_discovery");
 });
 
 test("ordinary desktop chats decode only the typed JSON text field", async () => {

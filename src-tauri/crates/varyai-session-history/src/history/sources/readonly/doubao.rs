@@ -205,8 +205,17 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
                     scan.partial |= !catalog.complete;
                     catalogs.insert(PathBuf::from(&name), catalog);
                 }
-                Ok(None) => (),
-                Err(_) => scan.partial = true,
+                Ok(None) => {
+                    log::info!(
+                        "[DoubaoHistory] entries no catalog loaded profile={name:?}"
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "[DoubaoHistory] entries catalog::read failed profile={name:?}: {err}"
+                    );
+                    scan.partial = true;
+                }
             }
             for filename in ["trajectory.jsonl", "assignment.md"] {
                 scan.walk(home, Path::new(&name), &layout(filename))?;
@@ -224,13 +233,26 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         }
     }
     let mut rows = Vec::new();
+    let mut skipped_archived = 0usize;
+    let mut skipped_not_in_catalog = 0usize;
+    let mut skipped_no_journal_or_prompt = 0usize;
+    let mut preview_errors = 0usize;
+    let local_candidates = latest.len();
     for (dir, (time, mut path)) in latest {
         let id = dir.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
         let profile = dir.components().next().ok_or(STALE)?.as_os_str();
         let mut card = None;
         if let Some(catalog) = catalogs.get_mut(Path::new(profile)) {
             card = catalog.active.remove(id);
-            if catalog.archived.contains(id) || (catalog.complete && card.is_none()) {
+            if catalog.archived.contains(id) {
+                skipped_archived += 1;
+                continue;
+            }
+            if catalog.complete && card.is_none() {
+                skipped_not_in_catalog += 1;
+                log::debug!(
+                    "[DoubaoHistory] entries skipped local task not in complete catalog profile={profile:?} conversation_id={id}"
+                );
                 continue;
             }
         }
@@ -251,7 +273,11 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         {
             path = journal;
         } else if prompt.is_none() {
+            skipped_no_journal_or_prompt += 1;
             scan.partial = true;
+            log::debug!(
+                "[DoubaoHistory] entries skipped local task without trajectory or prompt profile={profile:?} conversation_id={id}"
+            );
             continue;
         }
         let preview = if assignment.as_ref() == Some(&path) {
@@ -270,7 +296,11 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
                 row.summary = Some((prompt.or(p.title), None));
                 row.model = model;
             }
-            Err(_) => {
+            Err(err) => {
+                preview_errors += 1;
+                log::warn!(
+                    "[DoubaoHistory] entries preview failed profile={profile:?} conversation_id={id}: {err}"
+                );
                 scan.partial = true;
                 row.summary = Some((None, None));
             }
@@ -282,6 +312,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         }
         rows.push(row);
     }
+    let local_rows = rows.len();
     for (profile, catalog) in catalogs {
         let marker = profile.join(catalog::DATABASE).join(catalog::MARKER);
         for (id, card) in catalog.active {
@@ -290,6 +321,11 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
             rows.push(row);
         }
     }
+    let catalog_only_rows = rows.len().saturating_sub(local_rows);
+    log::info!(
+        "[DoubaoHistory] entries complete local_candidates={local_candidates} local_rows={local_rows} catalog_only_rows={catalog_only_rows} skipped_archived={skipped_archived} skipped_not_in_catalog={skipped_not_in_catalog} skipped_no_journal_or_prompt={skipped_no_journal_or_prompt} preview_errors={preview_errors} partial={}",
+        scan.partial
+    );
     Ok(rows)
 }
 
@@ -320,10 +356,20 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
     let mut parsed = if assignment_only {
         native::Parsed::empty(false, None)
     } else {
-        let (buf, whole) = bytes(home, &file.path, MAX_BYTES)?;
+        let (buf, whole) = bytes(home, &file.path, MAX_BYTES).inspect_err(|&err| {
+            log::warn!(
+                "[DoubaoHistory] load read trajectory failed conversation_id={}: {err}",
+                file.id
+            );
+        })?;
         hash.update((buf.len() as u64).to_be_bytes());
         hash.update(&buf);
-        dialogue(&buf, whole, false)?
+        dialogue(&buf, whole, false).inspect_err(|&err| {
+            log::warn!(
+                "[DoubaoHistory] load parse trajectory failed conversation_id={}: {err}",
+                file.id
+            );
+        })?
     };
     if let Some((turns, buf)) = assignment.and_then(|path| {
         let (buf, true) = bytes(home, &path, MAX_BYTES).ok()? else {
@@ -335,8 +381,17 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         hash.update(&buf);
     }
     if assignment_only && parsed.turns.is_empty() {
+        log::warn!(
+            "[DoubaoHistory] load assignment_only empty conversation_id={}",
+            file.id
+        );
         return Err(STALE);
     }
+    log::info!(
+        "[DoubaoHistory] load local conversation_id={} assignment_only={assignment_only} turns={}",
+        file.id,
+        parsed.turns.len()
+    );
     parsed.cwd = file.summary.as_ref().and_then(|s| s.1.clone());
     Ok((parsed, format!("{:x}", hash.finalize())))
 }
