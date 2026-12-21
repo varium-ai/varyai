@@ -384,6 +384,174 @@ fn shared_projection_preserves_native_text_for_every_history_agent() {
 }
 
 #[test]
+fn assistant_structured_image_blocks_are_projected_and_kept_non_handoff() {
+    let png = embedded("assistant-png");
+    let jpeg = format!(
+        "data:image/jpeg;base64,{}",
+        STANDARD.encode(b"\xff\xd8\xff\xe0fixture")
+    );
+    let bytes = format!(
+        "{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":"fixture","cwd":"/fixture"}}),
+        json!({
+            "type":"response_item",
+            "payload":{
+                "type":"message",
+                "role":"assistant",
+                "content":[
+                    {"type":"output_image","image_url":png},
+                    {"type":"input_image","image_url":{"url":jpeg}},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW52YWxpZA=="}}
+                ]
+            }
+        })
+    )
+    .into_bytes();
+    let parsed = native::decode(super::super::Agent::Codex, "fixture", &bytes, true).unwrap();
+    assert!(!parsed.complete);
+    let result = messages(parsed.turns.into_iter(), &[]);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].role, "assistant");
+    assert_eq!(result[0].images, 3);
+    assert_eq!(result[0].image_urls, [png, jpeg]);
+
+    // Claude / Pi / OMP / BosAgent / GrokBuild share native::Parsed::blocks.
+    for agent in super::super::Agent::ALL {
+        let mut parsed = native::Parsed::empty(true, None);
+        parsed.blocks(
+            "assistant",
+            &json!([
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":STANDARD.encode(b"\x89PNG\r\n\x1a\nreply")}},
+            ]),
+            "",
+            false,
+        );
+        assert!(!parsed.complete, "agent={}", agent.gateway_id());
+        let projected = messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(projected.len(), 1, "agent={}", agent.gateway_id());
+        assert_eq!(projected[0].role, "assistant");
+        assert_eq!(projected[0].images, 1);
+        assert_eq!(projected[0].image_urls.len(), 1);
+    }
+}
+
+#[test]
+fn codex_image_generation_call_emits_assistant_image_turn() {
+    let png_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\ngenerated");
+    let jpeg_b64 = STANDARD.encode(b"\xff\xd8\xff\xe0generated");
+    let webp_b64 = STANDARD.encode(b"RIFF\x10\x00\x00\x00WEBPVP8 ");
+    let bytes = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":"fixture","cwd":"/fixture"}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"ig_1","status":"completed","result":png_b64}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"ig_2","status":"completed","output_format":"jpeg","result":jpeg_b64}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"ig_3","status":"completed","output_format":"webp","result":webp_b64}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"ig_4","status":"completed","result":"not-a-raster-image"}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"ig_5","status":"in_progress"}}),
+    )
+    .into_bytes();
+    let parsed = native::decode(super::super::Agent::Codex, "fixture", &bytes, true).unwrap();
+    assert!(!parsed.complete);
+    let result = messages(parsed.turns.into_iter(), &[]);
+    assert_eq!(result.len(), 4);
+    assert_eq!(result[0].role, "assistant");
+    assert_eq!(
+        result[0].image_urls,
+        [format!("data:image/png;base64,{png_b64}")]
+    );
+    assert_eq!(
+        result[1].image_urls,
+        [format!("data:image/jpeg;base64,{jpeg_b64}")]
+    );
+    assert_eq!(
+        result[2].image_urls,
+        [format!("data:image/webp;base64,{webp_b64}")]
+    );
+    assert_eq!(result[3].images, 1);
+    assert!(result[3].image_urls.is_empty());
+
+    // Search and export modes must not emit raw image base64.
+    let found = native::search_records(
+        "fixture",
+        bytes
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| Ok(serde_json::from_slice(line).ok())),
+        "ig_1",
+    )
+    .unwrap();
+    assert!(!found);
+    let exported = native::decode_with_export(
+        super::super::Agent::Codex,
+        "fixture",
+        &bytes,
+        true,
+        Some(true),
+    )
+    .unwrap();
+    assert!(!exported.complete);
+    assert!(exported.turns.is_empty());
+}
+
+#[test]
+fn assistant_markdown_raster_images_resolve_only_from_allowed_roots_and_preserve_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(cwd.join("outputs")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let outside = outside.canonicalize().unwrap();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nassistant-markdown";
+    let expected_url = format!("data:image/png;base64,{}", STANDARD.encode(png_bytes));
+    let abs_img = cwd.join("outputs/preview.png");
+    let outside_img = outside.join("secret.png");
+    let fake_img = cwd.join("outputs/fake.png");
+    let svg_img = cwd.join("outputs/anim.svg");
+    std::fs::write(&abs_img, png_bytes).unwrap();
+    std::fs::write(&outside_img, png_bytes).unwrap();
+    std::fs::write(&fake_img, b"not a raster").unwrap();
+    std::fs::write(&svg_img, b"<svg></svg>").unwrap();
+
+    let text = format!(
+        "Before\n\n![rel](outputs/preview.png)\n\n![abs]({})\n\n![outside]({})\n\n![fake](outputs/fake.png)\n\n![svg](outputs/anim.svg)\n\n![remote](https://example.invalid/a.png)\n\n```\n![code](outputs/preview.png)\n```\n\n`![inline](outputs/preview.png)`\n\nAfter",
+        abs_img.display(),
+        outside_img.display()
+    );
+    let loaded = messages_with_assistant_roots(
+        std::iter::once(Turn::text("assistant", &text, "")),
+        &[],
+        Some(&cwd),
+        std::slice::from_ref(&cwd),
+    );
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].image_urls, [expected_url.clone(), expected_url]);
+    assert_eq!(loaded[0].images, 2);
+    assert!(loaded[0].text.contains("Before"));
+    assert!(loaded[0].text.contains("After"));
+    assert!(!loaded[0].text.contains("![rel](outputs/preview.png)"));
+    assert!(!loaded[0]
+        .text
+        .contains(&format!("![abs]({})", abs_img.display())));
+    // Blocked/non-raster/code references remain intact so UI shows fallback or literal code.
+    assert!(loaded[0]
+        .text
+        .contains(&format!("![outside]({})", outside_img.display())));
+    assert!(loaded[0].text.contains("![fake](outputs/fake.png)"));
+    assert!(loaded[0].text.contains("![svg](outputs/anim.svg)"));
+    assert!(loaded[0]
+        .text
+        .contains("![remote](https://example.invalid/a.png)"));
+    assert!(loaded[0].text.contains("![code](outputs/preview.png)"));
+    assert!(loaded[0].text.contains("`![inline](outputs/preview.png)`"));
+    assert_eq!(
+        markdown_local_path(r"\\?\C:\fixture\outputs\preview.png?v=1"),
+        Some(PathBuf::from(r"\\?\C:\fixture\outputs\preview.png"))
+    );
+}
+
+#[test]
 fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
     const CHILD: &str = "VARY_ATTACHMENT_DETAIL_FIXTURE";
     let Some(home) = std::env::var_os(CHILD) else {

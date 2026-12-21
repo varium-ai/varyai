@@ -242,7 +242,282 @@ async function varyaiDoubaoHistory(input) {
     let skippedRole = 0;
     let skippedEmpty = 0;
     let jsonParseErrors = 0;
+    const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    const MAX_IMAGE_DATA_LEN = 6 * 1024 * 1024;
+    let remainingImageBytes = 24 * 1024 * 1024;
     let totalTextBytes = 0;
+    const skippedShapes = [];
+    const imageAttachmentKeys = [];
+    const imageSrcShapes = [];
+    const imageFieldShapes = [];
+    const imageExtraInnerShapes = [];
+    let resolvedImages = 0;
+    let failedImages = 0;
+    const imageFailureReasons = {};
+    const countFailure = (reason) => {
+      failedImages += 1;
+      imageFailureReasons[reason] = (imageFailureReasons[reason] || 0) + 1;
+    };
+    const isImageAttachment = (value) =>
+      value?.type === "image" || value?.type === 8 || value?.type === "8";
+    const safeRasterDataUrl = (url) =>
+      typeof url === "string" &&
+      url.length <= MAX_IMAGE_DATA_LEN &&
+      /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+    const sniffRasterMime = (bytes) => {
+      if (
+        bytes.length >= 8 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      ) {
+        return "image/png";
+      }
+      if (
+        bytes.length >= 3 &&
+        bytes[0] === 0xff &&
+        bytes[1] === 0xd8 &&
+        bytes[2] === 0xff
+      ) {
+        return "image/jpeg";
+      }
+      if (
+        bytes.length >= 6 &&
+        bytes[0] === 0x47 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x38 &&
+        (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+        bytes[5] === 0x61
+      ) {
+        return "image/gif";
+      }
+      if (
+        bytes.length >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      ) {
+        return "image/webp";
+      }
+      return null;
+    };
+    const bytesToBase64 = (bytes) => {
+      if (typeof btoa !== "function") return null;
+      let binary = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
+      return btoa(binary);
+    };
+    const describeSrcShape = (value) => {
+      if (value == null) return "null";
+      if (typeof value === "string") {
+        if (!value.trim()) return "string:empty";
+        if (value.startsWith("data:image/")) return "string:data-image";
+        if (value.startsWith("https://")) return "string:https";
+        if (value.startsWith("http://")) return "string:http";
+        if (value.startsWith("blob:")) return "string:blob";
+        if (value.startsWith("/")) return "string:path";
+        return "string:other";
+      }
+      if (typeof value === "object") {
+        const keys = Object.keys(value)
+          .slice(0, 8)
+          .map((k) => safeText(k, 40))
+          .filter(Boolean);
+        return `object:${keys.join(",")}`;
+      }
+      return typeof value;
+    };
+    const safeParseObject = (value) => {
+      if (value && typeof value === "object") return value;
+      if (typeof value === "string" && value.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(value);
+          return parsed && typeof parsed === "object" ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+    const describeNestedShape = (value) => {
+      if (value == null) return "null";
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (!trimmed) return "string:empty";
+        if (trimmed.startsWith("{")) {
+          const parsed = safeParseObject(trimmed);
+          if (parsed) return `json-object:${Object.keys(parsed).slice(0, 10).map((k) => safeText(k, 32)).filter(Boolean).join(",")}`;
+        }
+        return describeSrcShape(trimmed);
+      }
+      if (typeof value === "object") {
+        const keys = Object.keys(value)
+          .slice(0, 10)
+          .map((k) => safeText(k, 32))
+          .filter(Boolean);
+        return `object:${keys.join(",")}`;
+      }
+      return typeof value;
+    };
+    const IMAGE_KEY_RE =
+      /(url|uri|src|image|thumb|preview|origin|main|cover|poster)/i;
+    const findNestedImageUrl = (node, depth = 0) => {
+      if (!node || depth > 3) return null;
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (
+          trimmed.startsWith("data:image/") ||
+          trimmed.startsWith("https://")
+        ) {
+          return trimmed;
+        }
+        const parsed = safeParseObject(trimmed);
+        return parsed ? findNestedImageUrl(parsed, depth + 1) : null;
+      }
+      if (typeof node !== "object") return null;
+      const entries = Object.entries(node);
+      for (const [key, val] of entries) {
+        if (!IMAGE_KEY_RE.test(key)) continue;
+        if (typeof val === "string") {
+          const trimmed = val.trim();
+          if (
+            trimmed.startsWith("data:image/") ||
+            trimmed.startsWith("https://")
+          ) {
+            return trimmed;
+          }
+        }
+      }
+      for (const [key, val] of entries) {
+        if (typeof val === "object" && val !== null) {
+          const found = findNestedImageUrl(val, depth + 1);
+          if (found) return found;
+        } else if (
+          typeof val === "string" &&
+          val.trim().startsWith("{") &&
+          IMAGE_KEY_RE.test(key)
+        ) {
+          const found = findNestedImageUrl(val, depth + 1);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    const extractImageSource = (attachment) => {
+      const candidates = [
+        attachment?.src,
+        attachment?.src?.url,
+        attachment?.src?.src,
+        attachment?.src?.main_url,
+        attachment?.src?.origin_url,
+        attachment?.src?.preview_url,
+        attachment?.src?.thumb_url,
+        attachment?.local_item?.src,
+        attachment?.local_item?.url,
+        attachment?.image?.url,
+        attachment?.url,
+      ];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) {
+          return candidate.trim();
+        }
+      }
+      return (
+        findNestedImageUrl(attachment?.local_item) ||
+        findNestedImageUrl(attachment?.extra) ||
+        findNestedImageUrl(attachment?.src) ||
+        null
+      );
+    };
+    const resolveRasterImage = async (source) => {
+      if (!source) {
+        countFailure("missing_src");
+        return null;
+      }
+      if (safeRasterDataUrl(source)) {
+        if (source.length > remainingImageBytes) {
+          countFailure("page_budget");
+          return null;
+        }
+        remainingImageBytes -= source.length;
+        resolvedImages += 1;
+        return source;
+      }
+      if (!source.startsWith("https://")) {
+        countFailure("unsupported_scheme");
+        return null;
+      }
+      if (typeof fetch !== "function") {
+        countFailure("no_fetch");
+        return null;
+      }
+      if (remainingImageBytes <= 0) {
+        countFailure("page_budget");
+        return null;
+      }
+      let timer;
+      try {
+        const controller =
+          typeof AbortController === "function" ? new AbortController() : null;
+        if (controller) {
+          timer = setTimeout(() => controller.abort(), 5000);
+        }
+        const response = await fetch(source, {
+          credentials: "omit",
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!response?.ok) {
+          countFailure(`http_${response?.status ?? "err"}`);
+          return null;
+        }
+        const buffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+          countFailure("image_size");
+          return null;
+        }
+        const mime = sniffRasterMime(bytes);
+        if (!mime) {
+          countFailure("non_raster");
+          return null;
+        }
+        const base64 = bytesToBase64(bytes);
+        if (!base64) {
+          countFailure("no_btoa");
+          return null;
+        }
+        const dataUrl = `data:${mime};base64,${base64}`;
+        if (
+          dataUrl.length > MAX_IMAGE_DATA_LEN ||
+          dataUrl.length > remainingImageBytes
+        ) {
+          countFailure("page_budget");
+          return null;
+        }
+        remainingImageBytes -= dataUrl.length;
+        resolvedImages += 1;
+        return dataUrl;
+      } catch (err) {
+        countFailure(err?.name === "AbortError" ? "timeout" : "fetch_error");
+        return null;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     const encoder = new TextEncoder();
     const messages = [];
     const badIndexRow = data.messages.find(
@@ -274,6 +549,8 @@ async function varyaiDoubaoHistory(input) {
         continue;
       }
       const texts = [];
+      const imageUrls = [];
+      const localImagePaths = [];
       let images = 0;
       if (Array.isArray(row.content_block) && row.content_block.length) {
         for (const block of row.content_block) {
@@ -282,10 +559,59 @@ async function varyaiDoubaoHistory(input) {
             if (typeof value === "string" && value.trim()) texts.push(value);
           }
           const attachments = block?.content?.attachment_block?.attachments;
-          if (Array.isArray(attachments))
-            images += attachments.filter(
-              (value) => value?.type === "image",
-            ).length;
+          if (Array.isArray(attachments)) {
+            for (const value of attachments) {
+              if (!isImageAttachment(value)) continue;
+              images += 1;
+              if (
+                imageAttachmentKeys.length < 5 &&
+                value &&
+                typeof value === "object"
+              ) {
+                const keys = Object.keys(value)
+                  .slice(0, 12)
+                  .map((k) => safeText(k, 40))
+                  .filter(Boolean);
+                const sig = keys.join(",");
+                if (!imageAttachmentKeys.some((item) => item.join(",") === sig)) {
+                  imageAttachmentKeys.push(keys);
+                }
+              }
+              if (imageSrcShapes.length < 8) {
+                const srcShape = describeSrcShape(value?.src);
+                if (!imageSrcShapes.includes(srcShape)) {
+                  imageSrcShapes.push(srcShape);
+                }
+              }
+              if (imageFieldShapes.length < 5) {
+                imageFieldShapes.push({
+                  src: describeNestedShape(value?.src),
+                  local_item: describeNestedShape(value?.local_item),
+                  extra: describeNestedShape(value?.extra),
+                  identifier: describeNestedShape(value?.identifier),
+                });
+              }
+              if (imageExtraInnerShapes.length < 5) {
+                const inner = describeNestedShape(value?.extra?.extra);
+                if (!imageExtraInnerShapes.includes(inner)) {
+                  imageExtraInnerShapes.push(inner);
+                }
+              }
+              const source = extractImageSource(value);
+              if (source) {
+                const resolved = await resolveRasterImage(source);
+                if (resolved) imageUrls.push(resolved);
+              } else if (
+                typeof value?.local_item?.abs_path === "string" &&
+                value.local_item.abs_path.trim()
+              ) {
+                localImagePaths.push(value.local_item.abs_path.trim());
+                countFailure("local_path_pending");
+              } else {
+                countFailure("missing_src");
+              }
+            }
+          }
         }
       }
       if (
@@ -314,9 +640,51 @@ async function varyaiDoubaoHistory(input) {
           role: row.user_type === 1 ? "user" : "assistant",
           text,
           images,
+          ...(imageUrls.length ? { imageUrls } : {}),
+          ...(localImagePaths.length ? { localImagePaths } : {}),
         });
       } else {
         skippedEmpty += 1;
+        if (skippedShapes.length < 10) {
+          const blockKeys = Array.isArray(row.content_block)
+            ? [
+                ...new Set(
+                  row.content_block.flatMap((block) =>
+                    block?.content && typeof block.content === "object"
+                      ? Object.keys(block.content)
+                      : [],
+                  ),
+                ),
+              ].slice(0, 8)
+            : [];
+          const attachmentTypes = Array.isArray(row.content_block)
+            ? [
+                ...new Set(
+                  row.content_block.flatMap((block) =>
+                    Array.isArray(block?.content?.attachment_block?.attachments)
+                      ? block.content.attachment_block.attachments.map((a) =>
+                          safeText(a?.type, 40),
+                        )
+                      : [],
+                  ),
+                ),
+              ]
+                .filter(Boolean)
+                .slice(0, 8)
+            : [];
+          skippedShapes.push({
+            userType: row.user_type,
+            contentType: row.content_type ?? null,
+            hasContent: Boolean(
+              typeof row.content === "string" && row.content.trim(),
+            ),
+            blockCount: Array.isArray(row.content_block)
+              ? row.content_block.length
+              : 0,
+            blockKeys,
+            attachmentTypes,
+          });
+        }
       }
     }
     const oldest = rows[0]?.index_in_conv;
@@ -370,6 +738,22 @@ async function varyaiDoubaoHistory(input) {
         skippedForeign,
         skippedRole,
         skippedEmpty,
+        ...(skippedShapes.length ? { skippedShapes } : {}),
+        ...(imageAttachmentKeys.length ? { imageAttachmentKeys } : {}),
+        ...(imageSrcShapes.length ? { imageSrcShapes } : {}),
+        ...(imageFieldShapes.length ? { imageFieldShapes } : {}),
+        ...(imageExtraInnerShapes.length ? { imageExtraInnerShapes } : {}),
+        ...(resolvedImages || failedImages
+          ? {
+              imageResolve: {
+                resolved: resolvedImages,
+                failed: failedImages,
+                ...(Object.keys(imageFailureReasons).length
+                  ? { reasons: imageFailureReasons }
+                  : {}),
+              },
+            }
+          : {}),
         jsonParseErrors,
         hasMore: data.has_more,
         nextIndex: safeText(data.next_index, 40),

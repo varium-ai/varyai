@@ -1,5 +1,55 @@
 # Agent feature coverage
 
+## Assistant reply image projection and Markdown fallback (2026-12-21)
+
+Pre-implementation inventory checked against frontend `APP_IDS`, backend connection
+`APPS` and native history `Agent::ALL` (22 native history identities, including
+`omp`, plus gateway-only `glm`).
+
+Fixed paths:
+
+- `native.rs` `Parsed::blocks()` now accepts `image`, `input_image`, and
+  `output_image` blocks (including `image_url` string, `image_url.url` object,
+  and Anthropic `source.{media_type,data}`) for assistant turns as well as user
+  turns, while keeping `complete = false` for assistant image turns so existing
+  handoff/export invariants remain intact.
+- `native.rs` `Parsed::response()` now projects OpenAI Responses
+  `image_generation_call` items (sniffing PNG/JPEG/GIF/WEBP magic bytes from
+  `result`, with invalid non-empty results surfaced as one unavailable image
+  slot) and keeps `complete = false`, skipping emission in search, export and
+  activity-only modes.
+- `sources/opencode.rs` `project_parts()` now forwards assistant `file` image
+  data URLs to the shared block parser (display only; `complete = false`).
+- `HistoryMarkdown.tsx` now renders inline Markdown raster data URLs
+  (`png`/`jpeg`/`gif`/`webp` via `safeRasterImageUrls` and `TranscriptImages`
+  with `inline` `<span>` wrapper to keep `<p>` nesting valid) and displays the
+  localized `sessionHistory.imagesUnavailable` fallback for unsupported Markdown
+  images (remote URLs, local paths, SVG, invalid data URLs) instead of
+  silently stripping them to blank space.
+
+Intentionally unchanged boundaries: remote image fetching, raw HTML/inline SVG
+rendering, and arbitrary local `cwd` file reads remain disabled. Native client
+acceptance and readonly text-only source image extraction remain pending.
+
+| Agent | Entry points / adapter | Assistant image behavior | Verification |
+| --- | --- | --- | --- |
+| `codex` | CLI/Desktop JSONL (`native.rs`) | `image`/`input_image`/`output_image`, `image_generation_call`, Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `claude` | CLI JSONL (`native.rs`) | Assistant `image`/`input_image`/`output_image` + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `pi` | CLI history (`sources/pi.rs` -> `native.rs`) | Assistant `image` normalized to `input_image` + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `omp` | oh-my-pi CLI history (`sources/pi.rs` -> `native.rs`) | Same shared projection + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `bosagent` | Legacy/CN/global journals (`sources/pi.rs` -> `native.rs`) | Same shared projection + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `grokbuild` | CLI history (`sources/grok.rs` -> `native.rs`) | Assistant `image` normalized to `input_image` + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `opencode` | CLI/Desktop files & SQLite (`sources/opencode.rs`) | Assistant `file` image data URLs (display only) + Markdown raster data URL + fallback | Synthetic Rust + UI passed; native pending |
+| `claude-desktop`, `gemini`, `hermes`, `openclaw`, `qoder`, `workbuddy`, `workbuddy-ai`, `trae`, `trae-intl`, `deepseek-harness`, `doubaowork`, `kimi`, `qwen`, `zcode`, `t3code` | Readonly file/index adapters | Markdown raster data URL + unavailable fallback in shared UI; native assistant image extraction not yet added | Shared UI synthetic tests passed; native extraction pending |
+| `glm` | Gateway-only identity | No native transcript | Not applicable |
+
+Verification (macOS arm64): `cargo test --lib -p varyai-session-history`,
+`HistoryMarkdown.test.tsx`, `TranscriptImages.test.tsx`, and
+`ExpandedHistory.test.tsx` (677 tests passed). Unverified: native macOS/Windows
+client reproduction (including confirming whether the reported Codex `svg-2d`
+turn contains a workspace SVG/PNG path, inline `<svg>`, or `image_generation_call`),
+Windows/Linux CI, and remote CI.
+
 ## Transcript image preview controls (2026-12-18)
 
 The [per-Agent matrix and verification record](2026-12-18-history-image-preview.md)

@@ -71,30 +71,18 @@ impl Parsed {
                 match field(b, "type") {
                     "input_text" | "output_text" | "text" => parts.push(field(b, "text")),
                     "thinking" | "redacted_thinking" => (),
-                    "image" | "input_image" => {
+                    "image" | "input_image" | "output_image" => {
                         if self.activity_only {
                             if role == "user" {
                                 images.push(String::new());
                             }
                             continue;
                         }
-                        let url = if let Some(url) = b["image_url"].as_str() {
-                            url.to_owned()
-                        } else {
-                            format!(
-                                "data:{};base64,{}",
-                                field(&b["source"], "media_type"),
-                                field(&b["source"], "data")
-                            )
-                        };
-                        if role == "user" {
-                            if !valid_image(&url) {
-                                self.complete = false;
-                            }
-                            images.push(url);
-                        } else {
+                        let url = image_data_url(b);
+                        if !valid_image(&url) || role != "user" {
                             self.complete = false;
                         }
+                        images.push(url);
                     }
                     "tool_use" | "tool_result" => {
                         self.flush_message(role, &mut parts, &mut images, at);
@@ -300,9 +288,73 @@ impl Parsed {
                     .then(|| shell::codex_output(&p["output"]))
                     .flatten(),
             ),
+            "image_generation_call" => {
+                // Handoff and export do not replay generated-image response items.
+                self.complete = false;
+                if !self.search_only && self.export_tools.is_none() && !self.activity_only {
+                    if let Some(url) = generated_image_url(p) {
+                        self.turns.push(Turn {
+                            role: "assistant".into(),
+                            text: String::new(),
+                            at: at.into(),
+                            images: vec![url],
+                            image_links: vec![],
+                            direct_codex_content: false,
+                            inline_body_end: None,
+                            tool: None,
+                        });
+                    }
+                }
+            }
             _ => self.complete = false,
         }
     }
+}
+
+const MAX_IMAGE_DATA_LEN: usize = 6 * 1024 * 1024;
+
+fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn image_data_url(block: &Value) -> String {
+    if let Some(url) = block["image_url"]
+        .as_str()
+        .or_else(|| block["image_url"]["url"].as_str())
+    {
+        url.to_owned()
+    } else {
+        format!(
+            "data:{};base64,{}",
+            field(&block["source"], "media_type"),
+            field(&block["source"], "data")
+        )
+    }
+}
+
+fn generated_image_url(payload: &Value) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let data = payload["result"].as_str().filter(|s| !s.is_empty())?;
+    if data.len() > MAX_IMAGE_DATA_LEN {
+        return Some(String::new());
+    }
+    let Ok(bytes) = STANDARD.decode(data) else {
+        return Some(String::new());
+    };
+    let Some(mime) = sniff_raster_mime(&bytes) else {
+        return Some(String::new());
+    };
+    Some(format!("data:{mime};base64,{data}"))
 }
 
 pub(super) fn valid_image(url: &str) -> bool {
@@ -310,19 +362,13 @@ pub(super) fn valid_image(url: &str) -> bool {
     let Some((mime, data)) = url.split_once(";base64,") else {
         return false;
     };
-    if data.len() > 6 * 1024 * 1024 {
+    if data.len() > MAX_IMAGE_DATA_LEN {
         return false;
     }
     let Ok(b) = STANDARD.decode(data) else {
         return false;
     };
-    match mime {
-        "data:image/png" => b.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "data:image/jpeg" => b.starts_with(b"\xff\xd8\xff"),
-        "data:image/gif" => b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a"),
-        "data:image/webp" => b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"),
-        _ => false,
-    }
+    sniff_raster_mime(&b).is_some_and(|detected| mime.strip_prefix("data:") == Some(detected))
 }
 
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {

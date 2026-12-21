@@ -193,6 +193,97 @@ pub(super) fn title(root: &Path, file: &FileEntry) -> Option<String> {
     titles(root)?.remove(project)
 }
 
+/// Resolve unambiguous BosAgent desktop titles keyed by both the `host/sessions.json`
+/// project session ID and each child OMP JSONL header session ID inside that folder.
+pub(crate) fn session_titles(root: &Path) -> Vec<(String, String)> {
+    let Some(project_titles) = titles(root) else {
+        return Vec::new();
+    };
+    let mut resolved = HashMap::new();
+    let mut conflicts = HashSet::new();
+    let mut record = |id: String, title: String| {
+        if conflicts.contains(&id) {
+            return;
+        }
+        if let Some(existing) = resolved.get(&id) {
+            if existing != &title {
+                resolved.remove(&id);
+                conflicts.insert(id);
+            }
+        } else {
+            resolved.insert(id, title);
+        }
+    };
+    let sessions_dir = store(root).ok();
+    let mut visited = 0usize;
+    let mut remaining = 4 * 1024 * 1024usize;
+    for (project, title) in project_titles {
+        record(project.clone(), title.clone());
+        let Some(ref sessions_dir) = sessions_dir else {
+            continue;
+        };
+        let Ok(project_dir) = pi::child(sessions_dir, Path::new(&project)) else {
+            continue;
+        };
+        let Ok(entries) = project_dir.entries() else {
+            continue;
+        };
+        for item in entries {
+            visited += 1;
+            if visited > 10_000 || remaining == 0 {
+                break;
+            }
+            let Ok(item) = item else { continue };
+            let Ok(ty) = item.file_type() else { continue };
+            if !ty.is_file() {
+                continue;
+            }
+            let name = PathBuf::from(item.file_name());
+            if !compression::logical(&name)
+                .extension()
+                .is_some_and(|ext| ext == "jsonl")
+            {
+                continue;
+            }
+            let Ok(file) = pi::regular(&project_dir, &name) else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else { continue };
+            let Ok(reader) = compression::reader(file, &name, meta.len()) else {
+                continue;
+            };
+            let mut reader = std::io::BufReader::new(reader.take(HEAD.min(remaining) as u64));
+            let mut line = Vec::new();
+            let read_ok = std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok();
+            remaining = remaining.saturating_sub(line.len());
+            if !read_ok {
+                continue;
+            }
+            let Ok(mut header) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if header["type"] == "title" {
+                line.clear();
+                let read_ok = std::io::BufRead::read_until(&mut reader, b'\n', &mut line).is_ok();
+                remaining = remaining.saturating_sub(line.len());
+                if !read_ok {
+                    continue;
+                }
+                let Ok(next) = serde_json::from_slice::<Value>(&line) else {
+                    continue;
+                };
+                header = next;
+            }
+            if header["type"] == "session" {
+                if let Some(omp_id) = header["id"].as_str().filter(|id| canonical_id(id)) {
+                    record(omp_id.to_owned(), title.clone());
+                }
+            }
+        }
+    }
+    resolved.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +397,87 @@ mod tests {
             current_input("Ordinary synthetic prompt"),
             "Ordinary synthetic prompt"
         );
+    }
+
+    #[test]
+    fn live_session_titles_map_project_and_omp_session_ids_across_editions() {
+        for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+            let temp = tempfile::tempdir().unwrap();
+            let profile = temp.path().join(edition);
+            let root = profile.join("runtime/sessions");
+            let project = Uuid::new_v4().to_string();
+            let omp_id = Uuid::new_v4().to_string();
+            let shared_conflict_id = Uuid::new_v4().to_string();
+            let other_project = Uuid::new_v4().to_string();
+            let dup_project = Uuid::new_v4().to_string();
+            std::fs::create_dir_all(root.join(&project)).unwrap();
+            std::fs::create_dir_all(root.join(&other_project)).unwrap();
+            std::fs::create_dir_all(profile.join("host")).unwrap();
+
+            std::fs::write(
+                root.join(&project).join(format!("stamp_{omp_id}.jsonl")),
+                format!(
+                    "{}\n{}\n",
+                    json!({"type":"title","v":1,"title":"Ignored fallback"}),
+                    json!({"type":"session","version":3,"id":omp_id})
+                ),
+            )
+            .unwrap();
+            // Same OMP id appearing under two differently-titled projects must be dropped.
+            std::fs::write(
+                root.join(&project)
+                    .join(format!("conflict_{shared_conflict_id}.jsonl")),
+                format!(
+                    "{}\n",
+                    json!({"type":"session","version":3,"id":shared_conflict_id})
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join(&other_project)
+                    .join(format!("conflict_{shared_conflict_id}.jsonl")),
+                format!(
+                    "{}\n",
+                    json!({"type":"session","version":3,"id":shared_conflict_id})
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                profile.join("host/sessions.json"),
+                json!({
+                    "version": 1,
+                    "sessions": [
+                        {"kind":"work","engine":"omp","sessionId":project,"title":"你好"},
+                        {"kind":"work","engine":"omp","sessionId":other_project,"title":"Other title"},
+                        {"kind":"work","engine":"omp","sessionId":dup_project,"title":"Dup A"},
+                        {"kind":"work","engine":"omp","sessionId":dup_project,"title":"Dup B"}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            let map: HashMap<_, _> = session_titles(&root).into_iter().collect();
+            assert_eq!(map.get(&project).map(String::as_str), Some("你好"));
+            assert_eq!(map.get(&omp_id).map(String::as_str), Some("你好"));
+            assert_eq!(
+                map.get(&other_project).map(String::as_str),
+                Some("Other title")
+            );
+            assert!(!map.contains_key(&shared_conflict_id));
+            assert!(!map.contains_key(&dup_project));
+
+            // Verify named_session_titles("bosagent") honors bosagent::root().
+            let previous = varyai_backend::services::agent_connections::bosagent::set_test_root(
+                Some(profile.clone()),
+            );
+            let via_manager: HashMap<_, _> =
+                crate::session_manager::named_session_titles("bosagent")
+                    .into_iter()
+                    .collect();
+            varyai_backend::services::agent_connections::bosagent::set_test_root(previous);
+            assert_eq!(via_manager.get(&project).map(String::as_str), Some("你好"));
+            assert_eq!(via_manager.get(&omp_id).map(String::as_str), Some("你好"));
+        }
     }
 }

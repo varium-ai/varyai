@@ -990,20 +990,23 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     } else {
         None
     };
+    let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
     let image_roots = images::roots(
         &std::iter::once(grant.root.clone())
             .chain(grant.additional_roots.iter().cloned())
             .collect::<Vec<_>>(),
     );
-    let messages = images::messages(
+    let assistant_roots = images::assistant_roots(&image_roots, cwd.map(Path::new));
+    let messages = images::messages_with_assistant_roots(
         s.parsed
             .turns
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset)),
         &image_roots,
+        cwd.map(Path::new),
+        &assistant_roots,
     );
-    let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
     let source_target = handoff::Target::for_source(r.agent);
     let original = cwd.and_then(|cwd| {
         let target = source_target?;

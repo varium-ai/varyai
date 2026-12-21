@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::history) mod bosagent;
+pub(crate) mod bosagent;
 mod grok;
 pub(super) mod opencode;
 pub(crate) mod pi;

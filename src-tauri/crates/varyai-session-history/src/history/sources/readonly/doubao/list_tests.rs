@@ -142,6 +142,84 @@ fn history_owner_rejects_absent_or_invalid_snapshot_identity() {
 }
 
 #[test]
+fn stale_secondary_row_from_previous_account_is_ignored_while_newer_conflict_is_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    // Simulate an account switch: seq=0 is a stale non-device snapshot from the previous account,
+    // while seq=1 is the newer overall-v2 snapshot from the active account.
+    write_catalogs(
+        root.path(),
+        "Default",
+        &[
+            json!({
+                "schema": "conversation-list-data-non-device-v1",
+                "uid": "previous-owner",
+                "data": {"conversations": [{"conversation_id": "999", "name": "Stale previous"}]}
+            }),
+            json!({
+                "schema": "conversation-list-data-overall-v2",
+                "uid": "active-owner",
+                "data": {
+                    "conversations": [{"conversation_id": "100", "name": "Active title"}],
+                    "hasMore": false
+                }
+            }),
+        ],
+    );
+    let home = store(root.path()).unwrap();
+    let path = root.path().join("Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_fixture/system/trajectory.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, br#"{"role":"user","content":"Hello"}"#).unwrap();
+
+    let (rows, partial) = super::super::entries(Agent::DoubaoWork, root.path(), &home).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "100");
+    assert_eq!(
+        rows[0].summary.as_ref().and_then(|s| s.0.as_deref()),
+        Some("Active title")
+    );
+    assert_eq!(account_owner(&home, &rows[0]), Ok("active-owner".into()));
+    assert!(rows.iter().all(|row| row.id != "999"));
+
+    // A stale row with an invalid/empty uid still fails envelope validation.
+    write_catalogs(
+        root.path(),
+        "Default",
+        &[
+            json!({
+                "schema": "conversation-list-data-non-device-v1",
+                "uid": "",
+                "data": {"conversations": []}
+            }),
+            doc(Some(false)),
+        ],
+    );
+    let file = entry(Agent::DoubaoWork, root.path(), "100".into(), PathBuf::from("Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_fixture/system/trajectory.jsonl"), 0);
+    assert!(account_owner(&home, &file).is_err());
+
+    // Without overall-v2, conflicting uids remain rejected.
+    write_catalogs(
+        root.path(),
+        "Default",
+        &[
+            json!({
+                "schema": "conversation-list-data-non-device-v1",
+                "uid": "previous-owner",
+                "data": {"conversations": []}
+            }),
+            json!({
+                "schema": "conversation-list-data-non-project-v2",
+                "uid": "active-owner",
+                "data": {"conversations": []}
+            }),
+        ],
+    );
+    assert!(account_owner(&home, &file).is_err());
+    let mut budget = MAX_DISCOVERY_BYTES;
+    assert!(catalog::read(&home, Path::new("Default"), &mut budget).is_err());
+}
+
+#[test]
 fn history_owner_rejects_conflicting_live_owners_and_missing_envelopes() {
     let root = tempfile::tempdir().unwrap();
     for docs in [

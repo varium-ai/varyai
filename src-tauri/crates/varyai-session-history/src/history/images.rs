@@ -163,7 +163,7 @@ fn attachment_roots(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
+pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
     if !path.is_absolute() {
         return None;
     }
@@ -177,7 +177,9 @@ fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<
         {
             return None;
         }
-        let dir: Dir = store(root).ok()?;
+        let Ok(dir): Result<Dir, _> = store(root) else {
+            continue;
+        };
         let mut file = dir.open(relative).ok()?;
         let meta = file.metadata().ok()?;
         let size = usize::try_from(meta.len()).ok()?;
@@ -209,12 +211,239 @@ fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<
     None
 }
 
+pub(super) fn is_raster_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp"
+            )
+        })
+}
+
+fn push_unique_root(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !candidate.is_absolute() {
+        return;
+    }
+    if let Ok(canonical) = candidate.canonicalize() {
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    if !roots.contains(&candidate) {
+        roots.push(candidate);
+    }
+}
+
+pub(super) fn assistant_roots(image_roots: &[PathBuf], cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for root in image_roots {
+        push_unique_root(&mut roots, root.clone());
+    }
+    if let Some(cwd) = cwd {
+        push_unique_root(&mut roots, cwd.to_path_buf());
+    }
+    push_unique_root(&mut roots, std::env::temp_dir());
+    #[cfg(target_os = "macos")]
+    {
+        push_unique_root(&mut roots, PathBuf::from("/private/tmp"));
+        push_unique_root(&mut roots, PathBuf::from("/tmp"));
+    }
+    roots
+}
+
+fn markdown_local_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let unquoted = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(trimmed);
+    fn strip_query(s: &str) -> &str {
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            let end = rest.find(['?', '#']).unwrap_or(rest.len());
+            &s[..4 + end]
+        } else {
+            s.split(['?', '#']).next().unwrap_or(s)
+        }
+    }
+    let path_str = if let Some(rest) = unquoted.strip_prefix("file://") {
+        let path = rest.strip_prefix("localhost").unwrap_or(rest);
+        // Reject non-local hosts or query/fragment noise.
+        let path = strip_query(path);
+        #[cfg(target_os = "windows")]
+        let path = path
+            .strip_prefix('/')
+            .filter(|s| matches!(s.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()))
+            .unwrap_or(path);
+        path
+    } else if unquoted.contains("://") || unquoted.starts_with("data:") {
+        return None;
+    } else {
+        // Strip optional Markdown link title: path "title"
+        let before_title = if unquoted.contains('"') || unquoted.contains('\'') {
+            unquoted
+                .split_once([' ', '\t'])
+                .map_or(unquoted, |(p, _)| p)
+        } else {
+            unquoted
+        };
+        strip_query(before_title)
+    };
+    if path_str.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(path_str);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || !is_raster_extension(&path)
+    {
+        return None;
+    }
+    Some(path)
+}
+
+/// Extract resolved assistant Markdown local raster images while preserving code spans/blocks
+/// and leaving unresolved or disallowed image references intact for the UI fallback.
+fn resolve_assistant_markdown_images(
+    text: &str,
+    cwd: Option<&Path>,
+    roots: &[PathBuf],
+    remaining: &mut usize,
+) -> (String, Vec<String>) {
+    if !text.contains("![") || roots.is_empty() {
+        return (text.to_owned(), Vec::new());
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut urls = Vec::new();
+    let mut i = 0;
+    let mut at_line_start = true;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut inline_ticks = 0usize;
+
+    while i < bytes.len() {
+        if at_line_start {
+            let line_end = text[i..].find('\n').map_or(bytes.len(), |off| i + off + 1);
+            let line = &text[i..line_end];
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            let first = trimmed.as_bytes().first().copied();
+            if let Some((ch, count)) = fence {
+                out.push_str(line);
+                if first == Some(ch) {
+                    let run = trimmed.bytes().take_while(|&b| b == ch).count();
+                    if run >= count && trimmed[run..].trim().is_empty() {
+                        fence = None;
+                    }
+                }
+                i = line_end;
+                continue;
+            }
+            if matches!(first, Some(b'`' | b'~')) && inline_ticks == 0 {
+                let ch = first.unwrap_or(b'`');
+                let run = trimmed.bytes().take_while(|&b| b == ch).count();
+                if run >= 3 {
+                    fence = Some((ch, run));
+                    out.push_str(line);
+                    i = line_end;
+                    continue;
+                }
+            }
+        }
+
+        if bytes[i] == b'`' {
+            let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            out.push_str(&text[i..i + run]);
+            i += run;
+            at_line_start = false;
+            if inline_ticks == 0 {
+                inline_ticks = run;
+            } else if inline_ticks == run {
+                inline_ticks = 0;
+            }
+            continue;
+        }
+
+        if inline_ticks == 0 && bytes[i..].starts_with(b"![") {
+            if let Some((close_bracket_rel, dest_end_rel)) =
+                text[i + 2..].find("](").and_then(|b| {
+                    let dest_start = i + 2 + b + 2;
+                    let mut depth = 0usize;
+                    for (off, ch) in text[dest_start..].char_indices() {
+                        match ch {
+                            '(' => depth += 1,
+                            ')' if depth == 0 => return Some((b, dest_start + off)),
+                            ')' => depth -= 1,
+                            '\n' => return None,
+                            _ => {}
+                        }
+                    }
+                    None
+                })
+            {
+                let dest_start = i + 2 + close_bracket_rel + 2;
+                let dest = &text[dest_start..dest_end_rel];
+                if let Some(parsed) = markdown_local_path(dest) {
+                    let candidate = if parsed.is_absolute() {
+                        Some(parsed)
+                    } else {
+                        cwd.map(|base| base.join(parsed))
+                    };
+                    if let Some(path) = candidate {
+                        let resolved = local_image(&path, roots, remaining);
+                        #[cfg(target_os = "macos")]
+                        let resolved = resolved.or_else(|| {
+                            let raw = path.to_str()?;
+                            (raw.starts_with("/tmp/") || raw.starts_with("/var/folders/"))
+                                .then(|| {
+                                    local_image(
+                                        Path::new(&format!("/private{raw}")),
+                                        roots,
+                                        remaining,
+                                    )
+                                })
+                                .flatten()
+                        });
+                        if let Some(data_url) = resolved {
+                            urls.push(data_url);
+                            i = dest_end_rel + 1;
+                            at_line_start = false;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        let ch = text[i..].chars().next().unwrap_or('\n');
+        out.push(ch);
+        i += ch.len_utf8();
+        at_line_start = ch == '\n';
+    }
+    (out, urls)
+}
+
+#[cfg(test)]
 pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> Vec<Message> {
+    messages_with_assistant_roots(turns, roots, None, &[])
+}
+
+pub(super) fn messages_with_assistant_roots(
+    turns: impl Iterator<Item = Turn>,
+    roots: &[PathBuf],
+    cwd: Option<&Path>,
+    assistant_image_roots: &[PathBuf],
+) -> Vec<Message> {
     let mut remaining = MAX_PAGE;
     turns
         .map(|turn| {
             let mut text = turn.text;
             let mut paths = Vec::new();
+            let mut markdown_urls = Vec::new();
             if turn.role == "user" {
                 let direct_images = turn.direct_codex_content.then_some(turn.images.len());
                 if let Some((body, attachments)) = envelope(&text, direct_images) {
@@ -222,6 +451,17 @@ pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> 
                     text = body.into();
                 } else if let Some(end) = turn.inline_body_end {
                     text.truncate(end);
+                }
+            } else if turn.role == "assistant" {
+                let (rewritten, resolved) = resolve_assistant_markdown_images(
+                    &text,
+                    cwd,
+                    assistant_image_roots,
+                    &mut remaining,
+                );
+                if !resolved.is_empty() {
+                    text = rewritten;
+                    markdown_urls = resolved;
                 }
             }
             let mut urls = Vec::new();
@@ -264,6 +504,7 @@ pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> 
                     missing += 1;
                 }
             }
+            urls.extend(markdown_urls);
             Message {
                 role: turn.role,
                 text: text.chars().take(65536).collect(),

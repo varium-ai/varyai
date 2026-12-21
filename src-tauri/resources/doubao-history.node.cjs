@@ -11,6 +11,7 @@ function fixture({
   readerSource = 'url:"/im/chain/single" pull_singe_chain_uplink_body downlinkKey',
   chunkGlobal = "chunk_@flow-web/desktop",
   extraChunks = [],
+  fetchImpl,
 } = {}) {
   const calls = [];
   const state = { userInfo: { user_id_str: account } };
@@ -38,6 +39,11 @@ function fixture({
   const globals = {
     module: { exports: {} },
     TextEncoder,
+    btoa,
+    fetch: fetchImpl,
+    AbortController,
+    setTimeout,
+    clearTimeout,
     [chunkGlobal]: chunks,
   };
   for (const name of extraChunks) {
@@ -348,4 +354,165 @@ test("ordinary desktop chats decode only the typed JSON text field", async () =>
     assert.equal(page.messages.length, 0);
     assert.equal(page.complete, true);
   }
+});
+
+test("numeric image attachment type 8 is preserved and logs secret-free keys", async () => {
+  const imageOnly = {
+    conversation_id: "123",
+    user_type: 1,
+    index_in_conv: "1",
+    content_type: 9999,
+    content: "",
+    content_block: [
+      {
+        content: {
+          attachment_block: {
+            attachments: [
+              {
+                type: 8,
+                secret_token_field: "https://private.invalid/signed-url",
+                image_key: "synthetic-key",
+              },
+            ],
+          },
+          pc_event_block: {},
+        },
+      },
+    ],
+  };
+  const f = fixture({
+    response: {
+      code: 0,
+      data: {
+        messages: [row(2, 3, "Synthetic reply"), row(1, 2, "这是你吗"), imageOnly],
+        has_more: false,
+      },
+    },
+  });
+  const result = await f.read(input);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages.length, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.messages[0])), {
+    role: "user",
+    text: "",
+    images: 1,
+  });
+  assert.equal(result.messages[1].text, "这是你吗");
+  assert.equal(result.messages[2].text, "Synthetic reply");
+  assert.equal(result.diagnostics.skippedEmpty, 0);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(result.diagnostics.imageAttachmentKeys)),
+    [["type", "secret_token_field", "image_key"]],
+  );
+  assert.equal(JSON.stringify(result).includes("private.invalid"), false);
+  assert.equal(JSON.stringify(result).includes("synthetic-key"), false);
+});
+
+test("image attachments resolve validated raster data URLs and fetch https URLs without leaking urls", async () => {
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02,
+  ]);
+  const pngDataUrl = `data:image/png;base64,${pngBytes.toString("base64")}`;
+  const notRaster = Buffer.from("<html>not an image</html>");
+  const fetchedUrls = [];
+  const f = fixture({
+    fetchImpl: async (url) => {
+      fetchedUrls.push(url);
+      if (url.includes("good.png")) {
+        return {
+          ok: true,
+          headers: { get: () => "image/png" },
+          arrayBuffer: async () =>
+            pngBytes.buffer.slice(
+              pngBytes.byteOffset,
+              pngBytes.byteOffset + pngBytes.byteLength,
+            ),
+        };
+      }
+      if (url.includes("bad-mime")) {
+        return {
+          ok: true,
+          headers: { get: () => "text/html" },
+          arrayBuffer: async () =>
+            notRaster.buffer.slice(
+              notRaster.byteOffset,
+              notRaster.byteOffset + notRaster.byteLength,
+            ),
+        };
+      }
+      return { ok: false, headers: { get: () => null } };
+    },
+    response: {
+      code: 0,
+      data: {
+        messages: [
+          {
+            conversation_id: "123",
+            user_type: 1,
+            index_in_conv: "1",
+            content_type: 9999,
+            content: "",
+            content_block: [
+              {
+                content: {
+                  attachment_block: {
+                    attachments: [
+                      { type: 8, src: "https://cdn.invalid/good.png?sig=secret" },
+                      { type: 8, src: { url: pngDataUrl } },
+                      { type: 8, src: "https://cdn.invalid/bad-mime?sig=secret" },
+                      { type: 8, src: "https://cdn.invalid/missing?sig=secret" },
+                      { type: 8, src: "http://insecure.invalid/nope.png" },
+                      {
+                        type: 8,
+                        src: "",
+                        extra: JSON.stringify({
+                          preview_url: "https://cdn.invalid/good.png?sig=nested",
+                        }),
+                      },
+                      {
+                        type: 8,
+                        src: "",
+                        local_item: {
+                          name: "shot.png",
+                          abs_path: "/private/tmp/shot.png",
+                          file_type: "image",
+                        },
+                        extra: { extra: "{}" },
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ],
+        has_more: false,
+      },
+    },
+  });
+  const result = await f.read(input);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.messages[0].images, 7);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(result.messages[0].imageUrls)),
+    [pngDataUrl, pngDataUrl, pngDataUrl],
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(result.messages[0].localImagePaths)),
+    ["/private/tmp/shot.png"],
+  );
+  assert.equal(
+    fetchedUrls.some((url) => url.startsWith("http://")),
+    false,
+  );
+  assert.equal(JSON.stringify(result).includes("sig=secret"), false);
+  assert.equal(JSON.stringify(result).includes("sig=nested"), false);
+  assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
+  assert.equal(JSON.stringify(result).includes("insecure.invalid"), false);
+  assert.equal(result.diagnostics.imageSrcShapes.includes("string:empty"), true);
+  assert.equal(
+    result.diagnostics.imageExtraInnerShapes.includes("json-object:"),
+    true,
+  );
 });

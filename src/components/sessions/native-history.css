@@ -1348,6 +1348,12 @@
   gap: 10px;
   margin-top: 8px;
 }
+.history-image-unavailable {
+  display: block;
+  color: var(--mp-muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
 .history-image-grid button {
   border: 1px solid var(--mp-line);
   border-radius: 10px;

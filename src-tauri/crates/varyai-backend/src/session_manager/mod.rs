@@ -77,6 +77,7 @@ pub fn has_named_sessions(agent: &str) -> bool {
             | "hermes"
             | "grokbuild"
             | "pi"
+            | "bosagent"
             | "deepseek-harness"
     )
 }

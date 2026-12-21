@@ -1,9 +1,10 @@
-import Markdown, { type ExtraProps } from "react-markdown";
+import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api/settings";
 import { splitHistoryMatch } from "./HistoryHighlight";
+import { safeRasterImageUrls, TranscriptImages } from "./TranscriptImages";
 
 type Element = NonNullable<ExtraProps["node"]>;
 
@@ -138,9 +139,25 @@ export function HistoryMarkdown({
       <Markdown
         remarkPlugins={[[remarkGfm, { singleTilde: false }], literalLinkText]}
         skipHtml
-        disallowedElements={["img"]}
-        unwrapDisallowed
+        urlTransform={(url, key) =>
+          key === "src" && safeRasterImageUrls([url]).length === 1
+            ? url
+            : defaultUrlTransform(url)
+        }
         components={{
+          img: ({ src }) => {
+            if (
+              typeof src === "string" &&
+              safeRasterImageUrls([src]).length === 1
+            ) {
+              return <TranscriptImages urls={[src]} inline />;
+            }
+            return (
+              <small className="history-image-unavailable">
+                {t("sessionHistory.imagesUnavailable", { count: 1 })}
+              </small>
+            );
+          },
           table: ({ children }) => (
             <div className="history-table-scroll" tabIndex={0}>
               <table>{children}</table>

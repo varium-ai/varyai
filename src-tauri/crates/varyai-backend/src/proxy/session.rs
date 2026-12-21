@@ -170,15 +170,25 @@ pub fn extract_client_session_id(
     body: &serde_json::Value,
     client_format: &str,
 ) -> Option<SessionIdResult> {
-    if client_format == "pi" {
-        for name in [
-            "x-vary-pi-session-id",
-            "x-session-id",
-            "session_id",
-            "session-id",
-            "x-session-affinity",
-        ] {
-            let values = headers.get_all(name);
+    if matches!(client_format, "pi" | "bosagent") {
+        let names: &[&str] = if client_format == "pi" {
+            &[
+                "x-vary-pi-session-id",
+                "x-session-id",
+                "session_id",
+                "session-id",
+                "x-session-affinity",
+            ]
+        } else {
+            &[
+                "x-session-id",
+                "session_id",
+                "session-id",
+                "x-session-affinity",
+            ]
+        };
+        for name in names {
+            let values = headers.get_all(*name);
             if values.iter().count() != 1 {
                 continue;
             }
@@ -529,6 +539,41 @@ fn generate_new_session_id() -> SessionIdResult {
 
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
+    #[test]
+    fn bosagent_native_session_headers_are_recognized_without_using_request_ids() {
+        for name in [
+            "x-session-id",
+            "session_id",
+            "session-id",
+            "x-session-affinity",
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(name, "synthetic-bosagent-session".parse().unwrap());
+            let session =
+                super::extract_client_session_id(&headers, &serde_json::json!({}), "bosagent");
+            assert_eq!(
+                session.map(|v| v.session_id).as_deref(),
+                Some("synthetic-bosagent-session"),
+                "{name}"
+            );
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "x-client-request-id",
+            "synthetic-request-only".parse().unwrap(),
+        );
+        assert!(
+            super::extract_client_session_id(&headers, &serde_json::json!({}), "bosagent")
+                .is_none()
+        );
+        headers.append("x-session-id", "one".parse().unwrap());
+        headers.append("x-session-id", "two".parse().unwrap());
+        assert!(
+            super::extract_client_session_id(&headers, &serde_json::json!({}), "bosagent")
+                .is_none()
+        );
+    }
+
     #[test]
     fn pi_native_session_headers_are_recognized_without_using_request_ids() {
         for name in [
