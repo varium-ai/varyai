@@ -389,19 +389,19 @@ fn resolve_assistant_markdown_images(
                         cwd.map(|base| base.join(parsed))
                     };
                     if let Some(path) = candidate {
-                        let resolved = local_image(&path, roots, remaining).or_else(|| {
-                            #[cfg(target_os = "macos")]
-                            {
-                                let raw = path.to_str()?;
-                                if raw.starts_with("/tmp/") || raw.starts_with("/var/folders/") {
-                                    return local_image(
+                        let resolved = local_image(&path, roots, remaining);
+                        #[cfg(target_os = "macos")]
+                        let resolved = resolved.or_else(|| {
+                            let raw = path.to_str()?;
+                            (raw.starts_with("/tmp/") || raw.starts_with("/var/folders/"))
+                                .then(|| {
+                                    local_image(
                                         Path::new(&format!("/private{raw}")),
                                         roots,
                                         remaining,
-                                    );
-                                }
-                            }
-                            None
+                                    )
+                                })
+                                .flatten()
                         });
                         if let Some(data_url) = resolved {
                             urls.push(data_url);
