@@ -45,9 +45,22 @@ pub async fn export_config_to_file(
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let db = state.db.clone();
+    let target_name = PathBuf::from(&filePath)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("?")
+        .to_owned();
+    let parent_exists = PathBuf::from(&filePath)
+        .parent()
+        .is_some_and(std::path::Path::exists);
+    log::info!("[ConfigExport] start file={target_name} parent_exists={parent_exists}");
     tauri::async_runtime::spawn_blocking(move || {
         let target_path = PathBuf::from(&filePath);
-        db.export_sql(&target_path)?;
+        db.export_sql(&target_path).inspect_err(|err| {
+            log::warn!("[ConfigExport] export_sql failed file={target_name}: {err}");
+        })?;
+        let size = std::fs::metadata(&target_path).map(|m| m.len()).ok();
+        log::info!("[ConfigExport] success file={target_name} bytes={size:?}");
         Ok::<_, AppError>(json!({
             "success": true,
             "message": "SQL exported successfully",
@@ -55,8 +68,14 @@ pub async fn export_config_to_file(
         }))
     })
     .await
-    .map_err(|e| format!("导出配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e| {
+        log::warn!("[ConfigExport] spawn_blocking join failed: {e}");
+        format!("导出配置失败: {e}")
+    })?
+    .map_err(|e: AppError| {
+        log::warn!("[ConfigExport] command failed: {e}");
+        e.to_string()
+    })
 }
 
 /// 从 SQL 备份导入数据库
@@ -67,21 +86,38 @@ pub async fn import_config_from_file(
 ) -> Result<Value, String> {
     let app_state_for_sync = state.inner().clone();
     let db = app_state_for_sync.db.clone();
+    let source_name = PathBuf::from(&filePath)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("?")
+        .to_owned();
+    let source_size = std::fs::metadata(&filePath).map(|m| m.len()).ok();
+    log::info!("[ConfigImport] start file={source_name} bytes={source_size:?}");
     run_with_database_restore_lock(move || {
         tauri::async_runtime::spawn_blocking(move || {
             let path_buf = PathBuf::from(&filePath);
-            let backup_id = run_database_restore(&db, |db| db.import_sql(&path_buf))?;
+            let backup_id =
+                run_database_restore(&db, |db| db.import_sql(&path_buf)).inspect_err(|err| {
+                    log::warn!("[ConfigImport] import_sql failed file={source_name}: {err}");
+                })?;
             let warning =
                 post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
             if let Some(msg) = warning.as_ref() {
-                log::warn!("[Import] post-import sync warning: {msg}");
+                log::warn!("[ConfigImport] post-import sync warning: {msg}");
             }
+            log::info!("[ConfigImport] success file={source_name} backup_id={backup_id}");
             Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
         })
     })
     .await
-    .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e| {
+        log::warn!("[ConfigImport] spawn_blocking join failed: {e}");
+        format!("导入配置失败: {e}")
+    })?
+    .map_err(|e: AppError| {
+        log::warn!("[ConfigImport] command failed: {e}");
+        e.to_string()
+    })
 }
 
 #[tauri::command]

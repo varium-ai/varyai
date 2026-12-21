@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
-use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    tungstenite::{protocol::WebSocketConfig, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 const SCRIPT: &str = include_str!("../../../../resources/doubao-checkin.js");
 const STORAGE_ERROR: &str = "doubaowork.checkin.storageError";
@@ -494,6 +497,27 @@ impl Manager {
     }
 }
 
+fn safe_log_text(input: &str, max_chars: usize) -> String {
+    input
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(max_chars)
+        .collect()
+}
+
+fn sanitize_target_url(raw: &str) -> String {
+    url::Url::parse(raw)
+        .map(|url| {
+            format!(
+                "{}://{}{}",
+                url.scheme(),
+                url.host_str().unwrap_or(""),
+                url.path()
+            )
+        })
+        .unwrap_or_else(|_| "<invalid-url>".into())
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 #[allow(clippy::result_unit_err)]
 pub async fn rpc(
@@ -504,26 +528,53 @@ pub async fn rpc(
     params: Value,
 ) -> Result<Value, ()> {
     *next += 1;
-    let mut command = json!({"id":next,"method":method,"params":params});
+    let id = *next;
+    let mut command = json!({"id":id,"method":method,"params":params});
     if let Some(session) = session {
         command["sessionId"] = session.into();
     }
-    socket
-        .send(Message::Text(command.to_string().into()))
-        .await
-        .map_err(|_| ())?;
-    while let Some(Ok(message)) = socket.next().await {
+    if let Err(err) = socket.send(Message::Text(command.to_string().into())).await {
+        log::warn!("[DoubaoHistory] CDP send failed method={method} id={id}: {err}");
+        return Err(());
+    }
+    while let Some(frame) = socket.next().await {
+        let message = match frame {
+            Ok(message) => message,
+            Err(err) => {
+                log::warn!("[DoubaoHistory] CDP receive failed method={method} id={id}: {err}");
+                return Err(());
+            }
+        };
         let Message::Text(raw) = message else {
             continue;
         };
-        if raw.len() > 1024 * 1024 {
+        let value: Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(err) => {
+                log::warn!(
+                    "[DoubaoHistory] CDP invalid JSON method={method} id={id} size={}: {err}",
+                    raw.len()
+                );
+                return Err(());
+            }
+        };
+        if value["id"].as_u64() == Some(id) {
+            if let Some(result) = value.get("result") {
+                return Ok(result.clone());
+            }
+            let err_code = value.pointer("/error/code").and_then(Value::as_i64);
+            let err_msg = value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(|s| safe_log_text(s, 300))
+                .unwrap_or_default();
+            log::warn!(
+                "[DoubaoHistory] CDP error method={method} id={id} code={err_code:?} message={err_msg}"
+            );
             return Err(());
         }
-        let value: Value = serde_json::from_str(&raw).map_err(|_| ())?;
-        if value["id"].as_u64() == Some(*next) {
-            return value.get("result").cloned().ok_or(());
-        }
     }
+    log::warn!("[DoubaoHistory] CDP socket closed before response method={method} id={id}");
     Err(())
 }
 
@@ -533,14 +584,24 @@ async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
 
 #[allow(clippy::result_unit_err)]
 pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Result<Value, ()> {
-    let (mut socket, _) = tokio_tungstenite::connect_async(endpoint)
-        .await
-        .map_err(|_| ())?;
+    let config = WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None);
+    let (mut socket, _) =
+        match tokio_tungstenite::connect_async_with_config(endpoint, Some(config), false).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!("[DoubaoHistory] CDP connect failed: {err}");
+                return Err(());
+            }
+        };
     let mut next = 0;
     let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({})).await?;
-    let target = targets["targetInfos"]
-        .as_array()
-        .ok_or(())?
+    let Some(target_infos) = targets["targetInfos"].as_array() else {
+        log::warn!("[DoubaoHistory] CDP Target.getTargets missing targetInfos array");
+        return Err(());
+    };
+    let target = target_infos
         .iter()
         .find(|target| {
             target["type"] == "page"
@@ -553,8 +614,23 @@ pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Resu
                             && (url.path() == "/chat" || url.path().starts_with("/chat/"))
                     })
         })
-        .and_then(|t| t["targetId"].as_str())
-        .ok_or(())?;
+        .and_then(|t| t["targetId"].as_str());
+    let Some(target) = target else {
+        let available: Vec<String> = target_infos
+            .iter()
+            .take(16)
+            .map(|t| {
+                let kind = t["type"].as_str().unwrap_or("?");
+                let url = t["url"]
+                    .as_str()
+                    .map(sanitize_target_url)
+                    .unwrap_or_default();
+                format!("{kind}:{url}")
+            })
+            .collect();
+        log::warn!("[DoubaoHistory] CDP chat target not found; available={available:?}");
+        return Err(());
+    };
     let attached = rpc(
         &mut socket,
         &mut next,
@@ -563,7 +639,10 @@ pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Resu
         json!({"targetId":target,"flatten":true}),
     )
     .await?;
-    let session = attached["sessionId"].as_str().ok_or(())?;
+    let Some(session) = attached["sessionId"].as_str() else {
+        log::warn!("[DoubaoHistory] CDP Target.attachToTarget missing sessionId");
+        return Err(());
+    };
     let result = rpc(&mut socket,&mut next,Some(session),"Runtime.evaluate",json!({"expression":format!("({script})(/* VARYAI_CHECKIN_INPUT */{input})"),"awaitPromise":true,"returnByValue":true})).await;
     let _ = rpc(
         &mut socket,
@@ -574,7 +653,30 @@ pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Resu
     )
     .await;
     let _ = socket.close(None).await;
-    result?.pointer("/result/value").cloned().ok_or(())
+    let payload = result?;
+    if let Some(exception) = payload.get("exceptionDetails") {
+        let text = exception["text"]
+            .as_str()
+            .map(|s| safe_log_text(s, 300))
+            .unwrap_or_default();
+        let desc = exception
+            .pointer("/exception/description")
+            .and_then(Value::as_str)
+            .map(|s| safe_log_text(s, 300))
+            .unwrap_or_default();
+        log::warn!("[DoubaoHistory] CDP Runtime.evaluate exception text={text} description={desc}");
+    }
+    match payload.pointer("/result/value").cloned() {
+        Some(value) => Ok(value),
+        None => {
+            log::warn!(
+                "[DoubaoHistory] CDP Runtime.evaluate missing result.value type={:?} subtype={:?}",
+                payload.pointer("/result/type").and_then(Value::as_str),
+                payload.pointer("/result/subtype").and_then(Value::as_str),
+            );
+            Err(())
+        }
+    }
 }
 
 #[cfg(test)]

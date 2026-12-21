@@ -129,13 +129,29 @@ fn prefix(key: &[u8]) -> Option<(IndexedDbKeyPrefix, &[u8])> {
 }
 
 fn bounded(home: &Dir, path: &Path, budget: &mut usize) -> Result<Vec<u8>> {
-    let (buf, whole) = bytes(home, path, (*budget).min(MAX_BYTES))?;
+    let limit = (*budget).min(MAX_BYTES);
+    let (buf, whole) = bytes(home, path, limit).inspect_err(|&err| {
+        log::warn!(
+            "[DoubaoHistory] store read failed file={:?} limit={limit}: {err}",
+            path.file_name()
+        );
+    })?;
     if !whole {
+        log::warn!(
+            "[DoubaoHistory] store file exceeded limit file={:?} size={} limit={limit}",
+            path.file_name(),
+            buf.len()
+        );
         return Err("sessionHistory.limit");
     }
-    *budget = budget
-        .checked_sub(buf.len().max(1))
-        .ok_or("sessionHistory.limit")?;
+    *budget = budget.checked_sub(buf.len().max(1)).ok_or_else(|| {
+        log::warn!(
+            "[DoubaoHistory] store budget exhausted file={:?} size={}",
+            path.file_name(),
+            buf.len()
+        );
+        "sessionHistory.limit"
+    })?;
     Ok(buf)
 }
 
@@ -255,10 +271,23 @@ pub(super) fn current(
             snapshots.entry((db, os)).or_default().push((seq, value));
         }
     }
-    Ok(snapshots
-        .into_values()
-        .max_by_key(|rows| rows.iter().map(|(seq, _)| *seq).max())
-        .unwrap_or_default())
+    let store_count = snapshots.len();
+    let selected = snapshots
+        .into_iter()
+        .max_by_key(|(_, rows)| rows.iter().map(|(seq, _)| *seq).max());
+    if let Some(((db, os), ref rows)) = selected {
+        let max_seq = rows.iter().map(|(seq, _)| *seq).max().unwrap_or(0);
+        log::info!(
+            "[DoubaoHistory] store selected db={db} os={os} rows={} max_seq={max_seq} total_stores={store_count}",
+            rows.len()
+        );
+    } else {
+        log::warn!(
+            "[DoubaoHistory] store found no conversationListDataSnapshots rows (matching_stores={})",
+            stores.len()
+        );
+    }
+    Ok(selected.map(|(_, rows)| rows).unwrap_or_default())
 }
 
 pub(super) fn payload(
@@ -267,17 +296,30 @@ pub(super) fn payload(
     varint(&mut raw)?;
     let inflated;
     let mut raw = if let Some(block) = raw.strip_prefix(&[255, 17, 2]) {
-        if snap::raw::decompress_len(block).map_err(|_| UNSUPPORTED)? > 2 << 20 {
+        let inflated_len = snap::raw::decompress_len(block).map_err(|err| {
+            log::warn!("[DoubaoHistory] store snappy decompress_len failed: {err}");
+            UNSUPPORTED
+        })?;
+        if inflated_len > 2 << 20 {
+            log::warn!("[DoubaoHistory] store payload exceeded 2MiB inflated_len={inflated_len}");
             return Err("sessionHistory.limit");
         }
         inflated = snap::raw::Decoder::new()
             .decompress_vec(block)
-            .map_err(|_| UNSUPPORTED)?;
+            .map_err(|err| {
+                log::warn!("[DoubaoHistory] store snappy decompress failed: {err}");
+                UNSUPPORTED
+            })?;
         inflated.as_slice()
     } else {
         raw
     };
     if raw.len() > 2 << 20 || raw.first() != Some(&255) {
+        log::warn!(
+            "[DoubaoHistory] store payload invalid header len={} first={:?}",
+            raw.len(),
+            raw.first()
+        );
         return Err(UNSUPPORTED);
     }
     raw = &raw[1..];
@@ -285,11 +327,18 @@ pub(super) fn payload(
     if version >= 21 {
         let (trailer, rest) = raw.split_at_checked(13).ok_or(UNSUPPORTED)?;
         if trailer[0] != 254 {
+            log::warn!(
+                "[DoubaoHistory] store payload invalid v{version} trailer={}",
+                trailer[0]
+            );
             return Err(UNSUPPORTED);
         }
         raw = rest;
     }
     v8_valueserializer::ValueDeserializer::default()
         .read(raw)
-        .map_err(|_| UNSUPPORTED)
+        .map_err(|err| {
+            log::warn!("[DoubaoHistory] store v8 deserialize failed version={version}: {err:?}");
+            UNSUPPORTED
+        })
 }

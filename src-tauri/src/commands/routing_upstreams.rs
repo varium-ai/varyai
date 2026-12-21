@@ -161,6 +161,11 @@ pub(crate) async fn preview_provider_import(
     magpie_path: Option<String>,
     cc_switch_path: Option<String>,
 ) -> Result<Vec<crate::services::provider_import::Source>, String> {
+    log::info!(
+        "[ProviderImport] command preview_provider_import custom_magpie={} custom_cc_switch={}",
+        magpie_path.is_some(),
+        cc_switch_path.is_some()
+    );
     let db = state.db.clone();
     let paths = crate::services::provider_import::ImportPaths::local(magpie_path, cc_switch_path);
     let copilot = copilot.0.read().await;
@@ -171,6 +176,9 @@ pub(crate) async fn preview_provider_import(
         paths,
     )
     .await
+    .inspect_err(|err| {
+        log::warn!("[ProviderImport] command preview_provider_import failed: {err}");
+    })
 }
 
 #[tauri::command]
@@ -181,6 +189,12 @@ pub(crate) async fn import_provider_sources(
     magpie_path: Option<String>,
     cc_switch_path: Option<String>,
 ) -> Result<crate::services::provider_import::ImportResult, String> {
+    log::info!(
+        "[ProviderImport] command import_provider_sources picks={} custom_magpie={} custom_cc_switch={}",
+        picks.len(),
+        magpie_path.is_some(),
+        cc_switch_path.is_some()
+    );
     let db = state.db.clone();
     let paths = crate::services::provider_import::ImportPaths::local(magpie_path, cc_switch_path);
     let copilot = copilot.0.read().await;
@@ -191,7 +205,10 @@ pub(crate) async fn import_provider_sources(
         paths,
         picks,
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        log::warn!("[ProviderImport] command import_provider_sources failed: {err}");
+    })?;
     drop(copilot);
     refresh(state.inner()).await;
     state.proxy_service.schedule_upstream_endpoint_backfill();

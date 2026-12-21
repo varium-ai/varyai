@@ -2748,34 +2748,34 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     );
     let overall = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"fixture","data":{"conversations":[{"conversation_id":"100","name":"Account fixture","project_reference":{"project_id":"22"}},{"conversation_id":"200","conversation_status":"8"}],"hasMore":false}});
     let projects = serde_json::json!({"schema":"conversation-list-data-project-v4","uid":"fixture","data":{"projects":[{"project":{"projectId":"22","name":"Test project"},"conversations":[]}]}});
-    let mut rows = vec![(
-        vec![0, 1, 0, 0, 50, 2, 0],
-        "conversationListDataSnapshots"
-            .encode_utf16()
-            .flat_map(u16::to_be_bytes)
-            .collect::<Vec<_>>(),
-    )];
+    let write_docs = |docs: &[(u8, &Value)]| {
+        let mut rows = vec![(
+            vec![0, 1, 0, 0, 50, 2, 0],
+            "conversationListDataSnapshots"
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>(),
+        )];
+        rows.push((vec![0, 2, 0, 0, 50, 2, 0], rows[0].1.clone()));
+        for (i, (db_id, doc)) in docs.iter().enumerate() {
+            let mut body = vec![1, 255, 21, 254];
+            body.extend([0; 12]);
+            body.extend([255, 15]);
+            value(doc, &mut body);
+            rows.push((vec![0, *db_id, 2, 1, i as u8], body));
+        }
+        fixture(root.path(), &format!("{db}/000003.log"), batch(&rows));
+    };
     let devices = serde_json::json!({"schema":"conversation-list-data-device-group-v1","uid":"fixture","data":{"devices":[{"conversations":[{"conversation_id":"400","name":"Device card"},{"conversation_id":"200","name":"Archived in overall"}]}],"hasMore":false}});
     let stale = serde_json::json!({"schema":"conversation-list-data-non-device-v1","uid":"fixture","data":{"conversations":[{"conversation_id":"300","name":"Removed before overall refresh"}],"hasMore":false}});
     let previous_account = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"previous","data":{"conversations":[{"conversation_id":"500","name":"Previous account only"}],"hasMore":false}});
-    rows.push((vec![0, 2, 0, 0, 50, 2, 0], rows[0].1.clone()));
-    for (i, (db_id, doc)) in [
-        (2, previous_account),
-        (1, stale),
-        (1, overall),
-        (1, projects),
-        (1, devices),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let mut body = vec![1, 255, 21, 254];
-        body.extend([0; 12]);
-        body.extend([255, 15]);
-        value(doc, &mut body);
-        rows.push((vec![0, *db_id, 2, 1, i as u8], body));
-    }
-    fixture(root.path(), &format!("{db}/000003.log"), batch(&rows));
+    write_docs(&[
+        (2, &previous_account),
+        (1, &stale),
+        (1, &overall),
+        (1, &projects),
+        (1, &devices),
+    ]);
     for id in ["200", "300"] {
         fixture(root.path(),&format!("Default/.doubaowork/agent_mode/workspace/.sessions/{id}/agents/m_run/system/trajectory.jsonl"),r#"{"role":"user","content":"Old question"}"#);
     }
@@ -2796,13 +2796,36 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
 
     fixture(root.path(), "Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_run/system/trajectory.jsonl",
         "{\"role\":\"user\",\"content\":\"Continued from a local folder\"}\n{\"role\":\"assistant\",\"content\":\"New reply\"}\n");
+    fixture(root.path(), "Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_run/system/assignment.md",
+        "# Assignment\n- Agent ID: m_run\n- Assigned by: user\n- Role: main\n> append-only: true\n\n## [2026-12-21T01:00:00Z] 需求\nContinued from assignment\n");
     let (rows, partial) = entries(Agent::DoubaoWork, root.path(), &home).unwrap();
     assert!(!partial);
     assert_eq!(rows.len(), 2);
     let row = rows.iter().find(|row| row.id == "100").unwrap();
+    assert_eq!(
+        row.summary.as_ref().unwrap(),
+        &(Some("Account fixture".into()), Some("Test project".into()))
+    );
     let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
+    assert_eq!(detail.title.as_deref(), Some("Account fixture"));
     assert_eq!(detail.turns[0].text, "Continued from a local folder");
     assert_eq!(detail.turns[1].text, "New reply");
+
+    // When the sidebar entry has an empty name, fall back to the local task title.
+    let unnamed = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"fixture","data":{"conversations":[{"conversation_id":"100","name":"","project_reference":{"project_id":"22"}},{"conversation_id":"200","conversation_status":"8"}],"hasMore":false}});
+    write_docs(&[(1, &unnamed), (1, &projects), (1, &devices)]);
+    let (rows, partial) = entries(Agent::DoubaoWork, root.path(), &home).unwrap();
+    assert!(!partial);
+    let row = rows.iter().find(|row| row.id == "100").unwrap();
+    assert_eq!(
+        row.summary.as_ref().unwrap(),
+        &(
+            Some("Continued from assignment".into()),
+            Some("Test project".into())
+        )
+    );
+    let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
+    assert_eq!(detail.title.as_deref(), Some("Continued from assignment"));
 }
 
 #[test]

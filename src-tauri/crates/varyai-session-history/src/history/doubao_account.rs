@@ -19,12 +19,22 @@ struct NativePage {
     outcome: String,
     reason: Option<String>,
     #[serde(default)]
+    diagnostics: Option<Value>,
+    #[serde(default)]
     messages: Vec<Message>,
     next: Option<String>,
     #[serde(default)]
     complete: bool,
     #[serde(default)]
     preserved: bool,
+}
+
+fn format_diagnostics(diagnostics: Option<&Value>) -> String {
+    let Some(value) = diagnostics else {
+        return "none".into();
+    };
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "<unserializable>".into());
+    text.chars().take(1500).collect()
 }
 
 fn cursor_valid(cursor: &str) -> bool {
@@ -37,32 +47,69 @@ fn cursor_valid(cursor: &str) -> bool {
 }
 
 fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
-    let page: NativePage = serde_json::from_value(value).map_err(|_| ACCOUNT_ERROR)?;
+    let page: NativePage = serde_json::from_value(value).map_err(|err| {
+        log::warn!("[DoubaoHistory] project failed to deserialize native page: {err}");
+        ACCOUNT_ERROR
+    })?;
     if page.outcome == "unavailable" && page.reason.as_deref() == Some("accountMismatch") {
+        log::warn!(
+            "[DoubaoHistory] project accountMismatch cursor={cursor:?} diagnostics={}",
+            format_diagnostics(page.diagnostics.as_ref())
+        );
         return Err("sessionHistory.doubaoAccountMismatch");
     }
-    if page.outcome != "ok"
-        || page.messages.len() > 20
-        || page.next.as_deref().is_some_and(|next| {
-            !cursor_valid(next)
-                || cursor
-                    .is_some_and(|cursor| next.parse::<u64>().ok() >= cursor.parse::<u64>().ok())
-        })
-        || (page.complete && (page.next.is_some() || !page.preserved))
-        || page.messages.iter().any(|message| {
-            !matches!(message.role.as_str(), "user" | "assistant")
-                || message.text.len() > 128 * 1024
-                || message.images > 1000
-        })
-        || page
-            .messages
-            .iter()
-            .map(|message| message.text.len())
-            .sum::<usize>()
-            > 192 * 1024
-    {
+    if page.outcome != "ok" {
+        log::warn!(
+            "[DoubaoHistory] project unavailable outcome={} reason={:?} cursor={cursor:?} diagnostics={}",
+            page.outcome,
+            page.reason,
+            format_diagnostics(page.diagnostics.as_ref())
+        );
         return Err(ACCOUNT_ERROR);
     }
+    if let Some(next) = page.next.as_deref() {
+        if !cursor_valid(next) {
+            log::warn!(
+                "[DoubaoHistory] project invalid next cursor next={next} cursor={cursor:?} diagnostics={}",
+                format_diagnostics(page.diagnostics.as_ref())
+            );
+            return Err(ACCOUNT_ERROR);
+        }
+        if cursor.is_some_and(|cursor| next.parse::<u64>().ok() >= cursor.parse::<u64>().ok()) {
+            log::warn!(
+                "[DoubaoHistory] project non-decreasing next cursor next={next} cursor={cursor:?} diagnostics={}",
+                format_diagnostics(page.diagnostics.as_ref())
+            );
+            return Err(ACCOUNT_ERROR);
+        }
+    }
+    if page.complete && (page.next.is_some() || !page.preserved) {
+        log::warn!(
+            "[DoubaoHistory] project inconsistent complete flag next={:?} preserved={} cursor={cursor:?}",
+            page.next,
+            page.preserved
+        );
+        return Err(ACCOUNT_ERROR);
+    }
+    if let Some(bad) = page
+        .messages
+        .iter()
+        .find(|message| !matches!(message.role.as_str(), "user" | "assistant"))
+    {
+        log::warn!(
+            "[DoubaoHistory] project invalid message role={} cursor={cursor:?}",
+            bad.role
+        );
+        return Err(ACCOUNT_ERROR);
+    }
+    log::info!(
+        "[DoubaoHistory] project ok cursor={cursor:?} messages={} next={:?} complete={} preserved={} diagnostics={}",
+        page.messages.len(),
+        page.next,
+        page.complete,
+        page.preserved,
+        format_diagnostics(page.diagnostics.as_ref())
+    );
     Ok(DesktopPage {
         messages: page.messages,
         next: page.next,
@@ -108,62 +155,132 @@ pub async fn read(
         .as_deref()
         .is_some_and(|cursor| !cursor_valid(cursor))
     {
+        log::warn!("[DoubaoHistory] read rejected invalid cursor={cursor:?}");
         return Err(STALE);
     }
     if !db
         .get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
         .unwrap_or(false)
     {
+        log::warn!("[DoubaoHistory] read blocked: local connection consent is disabled");
         return Err(ACCOUNT_ERROR);
     }
     let (grant, id, owner, reference) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-            let grant = Grant::acquire(Agent::DoubaoWork)?;
-            let home = store(&grant.root)?;
-            let file = locate(&home, &grant.root, &reference)?;
+            let grant = Grant::acquire(Agent::DoubaoWork).inspect_err(|&err| {
+                log::warn!("[DoubaoHistory] read Grant::acquire failed: {err}");
+            })?;
+            let home = store(&grant.root).inspect_err(|&err| {
+                log::warn!("[DoubaoHistory] read store() failed: {err}");
+            })?;
+            let file = locate(&home, &grant.root, &reference).inspect_err(|&err| {
+                log::warn!("[DoubaoHistory] read locate() failed: {err}");
+            })?;
             if file.id.is_empty()
                 || file.id.len() > 32
                 || !file.id.bytes().all(|byte| byte.is_ascii_digit())
             {
+                log::warn!(
+                    "[DoubaoHistory] read rejected non-decimal conversation id len={}",
+                    file.id.len()
+                );
                 return Err(STALE);
             }
-            let owner = sources::readonly::doubao_account_owner(&home, &file)?;
-            grant.finish(|| trash::ensure_visible(&grant, &file.id))?;
+            let owner =
+                sources::readonly::doubao_account_owner(&home, &file).inspect_err(|&err| {
+                    log::warn!(
+                        "[DoubaoHistory] read doubao_account_owner failed conversation_id={}: {err}",
+                        file.id
+                    );
+                })?;
+            grant
+                .finish(|| trash::ensure_visible(&grant, &file.id))
+                .inspect_err(|&err| {
+                    log::warn!(
+                        "[DoubaoHistory] read visibility check failed conversation_id={}: {err}",
+                        file.id
+                    );
+                })?;
             Ok((grant, file.id, owner, reference))
         })
         .await
-        .map_err(|_| FAILED)??;
+        .map_err(|err| {
+            log::warn!("[DoubaoHistory] read pre-check join failed: {err}");
+            FAILED
+        })??;
+    log::info!("[DoubaoHistory] read start conversation_id={id} cursor={cursor:?}");
     let endpoint = varyai_ops::services::doubao_work::discover()
         .await
-        .ok_or(ACCOUNT_ERROR)?;
+        .ok_or_else(|| {
+            log::warn!(
+                "[DoubaoHistory] read discover returned none conversation_id={id} cursor={cursor:?}"
+            );
+            ACCOUNT_ERROR
+        })?;
     let input = json!({"conversationId":id,"expectedAccountId":owner,"cursor":cursor});
     let value = tokio::time::timeout(
         std::time::Duration::from_secs(25),
         varyai_ops::services::doubao_checkin::evaluate_script(&endpoint, SCRIPT, input),
     )
     .await
-    .map_err(|_| ACCOUNT_ERROR)?
-    .map_err(|_| ACCOUNT_ERROR)?;
+    .map_err(|_| {
+        log::warn!(
+            "[DoubaoHistory] read evaluate_script timed out after 25s conversation_id={id} cursor={cursor:?}"
+        );
+        ACCOUNT_ERROR
+    })?
+    .map_err(|_| {
+        log::warn!(
+            "[DoubaoHistory] read evaluate_script failed conversation_id={id} cursor={cursor:?}"
+        );
+        ACCOUNT_ERROR
+    })?;
     let page = project(value, cursor.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         if !db
             .get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
             .unwrap_or(false)
         {
+            log::warn!(
+                "[DoubaoHistory] read post-check failed: consent disabled conversation_id={id}"
+            );
             return Err(ACCOUNT_ERROR);
         }
         grant.finish(|| {
-            trash::ensure_visible(&grant, &id)?;
-            let home = store(&grant.root)?;
-            let file = locate(&home, &grant.root, &reference)?;
-            if sources::readonly::doubao_account_owner(&home, &file)? != owner {
+            trash::ensure_visible(&grant, &id).inspect_err(|&err| {
+                log::warn!(
+                    "[DoubaoHistory] read post-check visibility failed conversation_id={id}: {err}"
+                );
+            })?;
+            let home = store(&grant.root).inspect_err(|&err| {
+                log::warn!(
+                    "[DoubaoHistory] read post-check store() failed conversation_id={id}: {err}"
+                );
+            })?;
+            let file = locate(&home, &grant.root, &reference).inspect_err(|&err| {
+                log::warn!(
+                    "[DoubaoHistory] read post-check locate() failed conversation_id={id}: {err}"
+                );
+            })?;
+            if sources::readonly::doubao_account_owner(&home, &file).inspect_err(|&err| {
+                log::warn!(
+                    "[DoubaoHistory] read post-check owner lookup failed conversation_id={id}: {err}"
+                );
+            })? != owner
+            {
+                log::warn!(
+                    "[DoubaoHistory] read post-check owner changed conversation_id={id}"
+                );
                 return Err(ACCOUNT_ERROR);
             }
             Ok(page)
         })
     })
     .await
-    .map_err(|_| FAILED)?
+    .map_err(|err| {
+        log::warn!("[DoubaoHistory] read post-check join failed: {err}");
+        FAILED
+    })?
 }
 
 #[cfg(test)]
@@ -212,5 +329,16 @@ mod tests {
         }
         assert!(!cursor_valid("9007199254740992"));
         assert!(!cursor_valid("-1"));
+        let large_text = "x".repeat(260 * 1024);
+        let large_messages: Vec<_> = (0..25)
+            .map(|_| json!({"role":"assistant","text":large_text,"images":1500}))
+            .collect();
+        let large = project(
+            json!({"outcome":"ok","messages":large_messages,"next":null,"complete":true,"preserved":true}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(large.messages.len(), 25);
+        assert!(large.complete);
     }
 }

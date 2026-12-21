@@ -1691,3 +1691,39 @@ fn daily_counter_metadata_survives_restart_without_live_rows(
     );
     Ok(())
 }
+
+#[test]
+fn retry_and_rejection_leave_streaming_state_and_clear_active_keys() {
+    let store = Arc::new(Store::default());
+    let mut first = candidate();
+    let provider_id = first.provider_id.clone();
+    first.key_id = Some("key-a".into());
+    let mut second = candidate();
+    second.key_id = Some("key-b".into());
+    let request = store.begin("codex", "auto/fixture", "Fixture", "pace", Instant::now());
+    request.plan(vec![first, second], None);
+
+    request.step(Kind::Attempt, Some(0), None);
+    request.step(Kind::Connected, Some(0), Some(200));
+    assert_eq!(store.snapshot()[0].state, State::Streaming);
+    assert_eq!(store.key_running(&provider_id, "key-a"), Some(1));
+
+    request.step(Kind::Rejected, Some(0), Some(429));
+    assert_eq!(store.snapshot()[0].state, State::Routing);
+    assert_eq!(store.key_running(&provider_id, "key-a"), Some(0));
+
+    request.step(Kind::Attempt, Some(1), None);
+    assert_eq!(store.snapshot()[0].state, State::Routing);
+    assert_eq!(store.key_running(&provider_id, "key-b"), Some(1));
+
+    request.step(Kind::Connected, Some(1), Some(200));
+    assert_eq!(store.snapshot()[0].state, State::Streaming);
+    request.step(Kind::FirstTokenTimeout, Some(1), None);
+    assert_eq!(store.snapshot()[0].state, State::Routing);
+    assert_eq!(store.key_running(&provider_id, "key-b"), Some(0));
+
+    request.step(Kind::Connected, Some(1), Some(200));
+    assert_eq!(store.snapshot()[0].state, State::Streaming);
+    request.step(Kind::Retry, None, None);
+    assert_eq!(store.snapshot()[0].state, State::Routing);
+}

@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api";
+import { reportFrontendDiagnostic } from "@/lib/frontendLogger";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
 
 export type ImportStatus =
@@ -147,6 +148,10 @@ export function useImportExport(
       const defaultName = `varyai-export-${stamp}.sql`;
       const destination = await settingsApi.saveFileDialog(defaultName);
       if (!destination) {
+        reportFrontendDiagnostic(
+          "info",
+          "[ConfigExport] save dialog cancelled or empty",
+        );
         toast.error(
           t("settings.selectFileFailed", {
             defaultValue: "请选择 SQL 备份保存路径",
@@ -157,6 +162,7 @@ export function useImportExport(
 
       const result = await settingsApi.exportConfigToFile(destination);
       if (result.success) {
+        reportFrontendDiagnostic("info", "[ConfigExport] export succeeded");
         const displayPath = result.filePath ?? destination;
         toast.success(
           t("settings.configExported", {
@@ -165,6 +171,11 @@ export function useImportExport(
           { closeButton: true },
         );
       } else {
+        reportFrontendDiagnostic(
+          "warn",
+          "[ConfigExport] export returned failure",
+          result.message ?? "",
+        );
         toast.error(
           t("settings.exportFailed", {
             defaultValue: "导出配置失败",
@@ -173,6 +184,11 @@ export function useImportExport(
       }
     } catch (error) {
       console.error("[useImportExport] Failed to export config", error);
+      reportFrontendDiagnostic(
+        "warn",
+        "[ConfigExport] export threw error",
+        error instanceof Error ? error.message : String(error ?? ""),
+      );
       toast.error(
         t("settings.exportFailedError", {
           defaultValue: "导出配置失败: {{message}}",

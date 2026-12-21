@@ -258,6 +258,14 @@ export function SecurityEventsPanel({
     resetUpdates();
     setRefreshRequest((request) => request + 1);
   };
+  const resetFilters = () => {
+    if (isLoading || manualRefresh.current) return;
+    onFilterChange({
+      view: filter.view,
+      eventType: filter.view === "tool_calls" ? "tool_risk" : undefined,
+    });
+    refresh();
+  };
   const changeFilter = (changes: Partial<SecurityEventFilter>) => {
     onFilterChange({ ...filter, ...changes });
     onPageChange(1);
@@ -447,14 +455,8 @@ export function SecurityEventsPanel({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  onFilterChange({
-                    view: filter.view,
-                    eventType:
-                      filter.view === "tool_calls" ? "tool_risk" : undefined,
-                  });
-                  onPageChange(1);
-                }}
+                onClick={resetFilters}
+                disabled={isLoading || isRefreshing}
               >
                 {t("security.resetFilters")}
               </Button>

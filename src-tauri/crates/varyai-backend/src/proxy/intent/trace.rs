@@ -808,8 +808,14 @@ impl Request {
                             .map(|key| (candidate.provider_id.clone(), key.clone()))
                     });
             }
-            if kind == Kind::Connected {
-                row.state = State::Streaming;
+            match kind {
+                Kind::Connected => row.state = State::Streaming,
+                Kind::Attempt | Kind::Retry | Kind::Rejected | Kind::FirstTokenTimeout
+                    if row.state == State::Streaming =>
+                {
+                    row.state = State::Routing;
+                }
+                _ => {}
             }
             // Keep the first decisions; finish reserves the final state.
             if row.steps.len() < 1023
@@ -823,6 +829,11 @@ impl Request {
                 });
             }
         });
+        if matches!(kind, Kind::Rejected | Kind::FirstTokenTimeout) {
+            if let Ok(mut active) = self.store.active_keys.try_write() {
+                active.remove(&self.id);
+            }
+        }
         if kind == Kind::Attempt {
             if let Ok(mut active) = self.store.active_keys.try_write() {
                 active.retain(|_, entry| !entry.finished.load(Ordering::Relaxed));

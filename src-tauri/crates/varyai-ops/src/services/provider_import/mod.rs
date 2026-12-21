@@ -54,12 +54,15 @@ impl ImportPaths {
         paths.claude = varyai_backend::config::get_claude_settings_path();
         paths.codex = varyai_backend::codex_config::get_codex_config_path();
         paths.opencode = varyai_backend::opencode_config::get_opencode_config_path();
+        let xdg_data_set = std::env::var_os("XDG_DATA_HOME").is_some_and(|v| !v.is_empty());
         if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
             paths.opencode_auth = PathBuf::from(data).join("opencode/auth.json");
         }
+        let xdg_config_set = std::env::var_os("XDG_CONFIG_HOME").is_some_and(|v| !v.is_empty());
         if let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             paths.provider_backup = PathBuf::from(config).join("magpie/providers.json");
         }
+        let custom_magpie = source_path.is_some();
         if let Some(path) = source_path {
             paths.provider_backup = PathBuf::from(path);
             if paths
@@ -70,6 +73,7 @@ impl ImportPaths {
                 paths.provider_backup.set_file_name("providers.json");
             }
         }
+        let custom_cc_switch = cc_switch_path.is_some();
         if let Some(path) = cc_switch_path {
             paths.cc_switch = PathBuf::from(path);
         } else if !paths.cc_switch.exists()
@@ -80,6 +84,23 @@ impl ImportPaths {
         if !paths.opencode.exists() && paths.opencode.with_extension("jsonc").exists() {
             paths.opencode = paths.opencode.with_extension("jsonc");
         }
+        log::info!(
+            "[ProviderImport] paths resolved custom_magpie={custom_magpie} custom_cc_switch={custom_cc_switch} xdg_config_set={xdg_config_set} xdg_data_set={xdg_data_set} cc_switch={}({}) claude={}({}) codex={}({}) opencode={}({}) opencode_auth={}({}) magpie={}({}) logins={}({})",
+            paths.display(&paths.cc_switch),
+            path_state(&paths.cc_switch),
+            paths.display(&paths.claude),
+            path_state(&paths.claude),
+            paths.display(&paths.codex),
+            path_state(&paths.codex),
+            paths.display(&paths.opencode),
+            path_state(&paths.opencode),
+            paths.display(&paths.opencode_auth),
+            path_state(&paths.opencode_auth),
+            paths.display(&paths.provider_backup),
+            path_state(&paths.provider_backup),
+            paths.display(&paths.provider_backup.with_file_name("logins.json")),
+            path_state(&paths.provider_backup.with_file_name("logins.json")),
+        );
         paths
     }
     fn at(home: &Path) -> Self {
@@ -158,17 +179,87 @@ struct PrivateSource {
     candidates: Vec<Candidate>,
 }
 
+fn path_state(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => format!("file:{}B", meta.len()),
+        Ok(meta) if meta.is_dir() => "dir".into(),
+        Ok(_) => "other".into(),
+        Err(err) => format!("err:{:?}", err.kind()),
+    }
+}
+
+fn safe_io(err: &std::io::Error) -> String {
+    format!("kind={:?} os={:?}", err.kind(), err.raw_os_error())
+}
+
+fn safe_serde_json(err: &serde_json::Error) -> String {
+    format!(
+        "category={:?} line={} col={}",
+        err.classify(),
+        err.line(),
+        err.column()
+    )
+}
+
+fn safe_json5(err: &json5::Error) -> String {
+    match err {
+        json5::Error::Message { location, .. } => match location {
+            Some(loc) => format!("syntax line={} col={}", loc.line, loc.column),
+            None => "syntax".into(),
+        },
+    }
+}
+
+fn safe_toml(err: &toml::de::Error) -> String {
+    // Avoid Display because toml::de::Error embeds source snippets that may contain secrets.
+    format!("message={} span={:?}", err.message(), err.span())
+}
+
+fn safe_url(raw: &str) -> String {
+    varyai_backend::url_for_log(raw).to_string()
+}
+
 fn bytes(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|_| FAILED)?;
-    if !file.metadata().map_err(|_| FAILED)?.is_file() {
+    let file = std::fs::File::open(path).map_err(|err| {
+        log::warn!(
+            "[ProviderImport] open failed path={} {}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+            safe_io(&err)
+        );
+        FAILED
+    })?;
+    let meta = file.metadata().map_err(|err| {
+        log::warn!(
+            "[ProviderImport] metadata failed path={} {}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+            safe_io(&err)
+        );
+        FAILED
+    })?;
+    if !meta.is_file() {
+        log::warn!(
+            "[ProviderImport] path is not a regular file path={}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+        );
         return Err(INVALID.into());
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| FAILED)?;
+        .map_err(|err| {
+            log::warn!(
+                "[ProviderImport] read failed path={} {}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                safe_io(&err)
+            );
+            FAILED
+        })?;
     if bytes.len() as u64 > MAX_FILE {
+        log::warn!(
+            "[ProviderImport] file exceeds max size path={} max={MAX_FILE}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+        );
         return Err(INVALID.into());
     }
     Ok(bytes)
@@ -176,9 +267,24 @@ fn bytes(path: &Path) -> Result<Vec<u8>, String> {
 fn json_file(path: &Path) -> Result<Value, String> {
     let raw = bytes(path)?;
     let text = std::str::from_utf8(&raw)
-        .map_err(|_| INVALID)?
+        .map_err(|err| {
+            log::warn!(
+                "[ProviderImport] invalid utf-8 path={} valid_up_to={}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                err.valid_up_to()
+            );
+            INVALID
+        })?
         .trim_start_matches('\u{feff}');
-    json5::from_str(text).map_err(|_| INVALID.into())
+    json5::from_str(text).map_err(|err| {
+        log::warn!(
+            "[ProviderImport] json5 parse failed path={} size={} {}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+            raw.len(),
+            safe_json5(&err)
+        );
+        INVALID.into()
+    })
 }
 fn text(value: &Value, keys: &[&str]) -> String {
     keys.iter()
@@ -322,7 +428,9 @@ fn scan(
     paths: &ImportPaths,
     have: &[RoutingUpstream],
 ) -> Result<Vec<PrivateSource>, String> {
-    let gateways = gateways::Gateways::load(db, paths)?;
+    let gateways = gateways::Gateways::load(db, paths).inspect_err(|err| {
+        log::warn!("[ProviderImport] scan Gateways::load failed: {err}");
+    })?;
     let definitions = [
         ("cc-switch", "CC Switch", &paths.cc_switch),
         ("claude-code", "Claude Code", &paths.claude),
@@ -333,13 +441,27 @@ fn scan(
     Ok(definitions
         .into_iter()
         .map(|(id, name, path)| {
-            let found = path.try_exists().unwrap_or(true)
-                || (id == "opencode" && paths.opencode_auth.try_exists().unwrap_or(true))
-                || (id == "magpie"
-                    && path
-                        .with_file_name("logins.json")
-                        .try_exists()
-                        .unwrap_or(true));
+            let main_exists = path.try_exists();
+            let opencode_auth_exists =
+                (id == "opencode").then(|| paths.opencode_auth.try_exists());
+            let logins_exists =
+                (id == "magpie").then(|| paths.provider_backup.with_file_name("logins.json").try_exists());
+            let found = main_exists.as_ref().copied().unwrap_or(true)
+                || opencode_auth_exists
+                    .as_ref()
+                    .and_then(|r| r.as_ref().copied().ok())
+                    .unwrap_or(matches!(opencode_auth_exists, Some(Err(_))))
+                || logins_exists
+                    .as_ref()
+                    .and_then(|r| r.as_ref().copied().ok())
+                    .unwrap_or(matches!(logins_exists, Some(Err(_))));
+            if let Err(err) = &main_exists {
+                log::warn!(
+                    "[ProviderImport] try_exists failed source={id} path={} {}",
+                    paths.display(path),
+                    safe_io(err)
+                );
+            }
             let result = if found {
                 match id {
                     "cc-switch" => readers::cc_switch(path),
@@ -363,30 +485,76 @@ fn scan(
             };
             let mut candidates = match result {
                 Ok(c) if c.len() <= MAX_ITEMS => c,
-                _ => {
+                Ok(c) => {
+                    log::warn!(
+                        "[ProviderImport] source exceeded item limit source={id} path={} count={} max={MAX_ITEMS}",
+                        paths.display(path),
+                        c.len()
+                    );
+                    public.error = Some(FAILED.into());
+                    vec![]
+                }
+                Err(err) => {
+                    log::warn!(
+                        "[ProviderImport] source read failed source={id} path={} err={err}",
+                        paths.display(path)
+                    );
                     public.error = Some(FAILED.into());
                     vec![]
                 }
             };
             public.detected_count = candidates.len();
-            candidates.retain(|candidate| !gateways.excludes(candidate));
+            candidates.retain(|candidate| {
+                let excluded = gateways.excludes(candidate);
+                if excluded {
+                    log::info!(
+                        "[ProviderImport] excluded gateway candidate source={id} ref={} from={} generated={}",
+                        candidate.reference,
+                        candidate.from,
+                        candidate.generated_gateway
+                    );
+                }
+                !excluded
+            });
             public.excluded_gateway_count = public.detected_count - candidates.len();
+            let mut same_count = 0usize;
+            let mut vendor_count = 0usize;
+            let mut taken_count = 0usize;
+            let mut skip_count = 0usize;
             for candidate in &mut candidates {
-                if candidate.skip.is_none() && candidate.record.validate().is_err() {
-                    candidate.skip = Some("unsupported".into());
+                if candidate.skip.is_none() {
+                    if let Err(err) = candidate.record.validate() {
+                        log::info!(
+                            "[ProviderImport] candidate unsupported source={id} ref={} from={} validate_err={err}",
+                            candidate.reference,
+                            candidate.from
+                        );
+                        candidate.skip = Some("unsupported".into());
+                    }
                 }
                 let same = have.iter().find(|r| already_added(r, &candidate.record));
                 let vendor = have.iter().find(|r| same_vendor(r, &candidate.record));
                 let collision = have.iter().find(|r| r.name == candidate.record.name);
                 let (status, existing) = if let Some(r) = same {
+                    same_count += 1;
                     ("same", Some(r.name.clone()))
                 } else if let Some(r) = vendor {
+                    vendor_count += 1;
                     ("vendor", Some(r.name.clone()))
                 } else if let Some(r) = collision {
+                    taken_count += 1;
                     ("taken", Some(r.name.clone()))
                 } else {
                     ("new", None)
                 };
+                if let Some(skip) = &candidate.skip {
+                    skip_count += 1;
+                    log::info!(
+                        "[ProviderImport] candidate skipped source={id} ref={} from={} reason={skip}",
+                        candidate.reference,
+                        candidate.from
+                    );
+                }
                 let host = endpoints(&candidate.record)
                     .first()
                     .and_then(|url| url::Url::parse(url).ok())
@@ -421,6 +589,14 @@ fn scan(
                     subscription: candidate.subscription.is_some(),
                 });
             }
+            log::info!(
+                "[ProviderImport] source scanned source={id} path={} found={found} error={:?} detected={} excluded_gateway={} items={} same={same_count} vendor={vendor_count} taken={taken_count} skipped={skip_count}",
+                paths.display(path),
+                public.error,
+                public.detected_count,
+                public.excluded_gateway_count,
+                public.items.len()
+            );
             PrivateSource { public, candidates }
         })
         .collect())
