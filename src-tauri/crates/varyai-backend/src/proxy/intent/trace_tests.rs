@@ -26,6 +26,51 @@ fn route_timeout_reason_is_bounded_and_keeps_the_terminal_http_status(
 }
 
 #[test]
+fn bosagent_and_compact_live_titles_resolve_without_polluting_history_ids(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "x-session-affinity",
+        http::HeaderValue::from_static("00000000-0000-4000-8000-000000000001"),
+    );
+    let body = serde_json::json!({});
+    assert_eq!(
+        super::identity::title_session("bosagent", &headers, &body, true).as_deref(),
+        Some("00000000-0000-4000-8000-000000000001")
+    );
+    assert_eq!(
+        super::identity::title_session("bosagent", &headers, &body, false),
+        None
+    );
+
+    let store = Arc::new(Store::default());
+    let compact = store.begin("bosagent", "fixture", "Fixture", "ordered", Instant::now());
+    compact.mark_kind("compact");
+    compact.native_session("00000000-0000-4000-8000-000000000001");
+    let live = store.live_requests(store.snapshot(), |agent| {
+        if agent == "bosagent" {
+            vec![(
+                "00000000-0000-4000-8000-000000000001".into(),
+                "Synthetic BosAgent title".into(),
+            )]
+        } else {
+            Vec::new()
+        }
+    });
+    let encoded = serde_json::to_value(live)?;
+    assert_eq!(encoded[0]["kind"], "compact");
+    assert_eq!(encoded[0]["sessionTitle"], "Synthetic BosAgent title");
+
+    // Compact requests must stay excluded from conversation history request matching.
+    let history_ids = store.history_native_request_ids(
+        crate::session_manager::access::Agent::Bosagent,
+        std::iter::once("00000000-0000-4000-8000-000000000001"),
+    );
+    assert!(history_ids.is_empty());
+    Ok(())
+}
+
+#[test]
 fn zcode_live_title_requires_one_local_native_session_header() {
     let body = serde_json::json!({"metadata": {"session_id": "synthetic-session"}});
     let mut headers = http::HeaderMap::new();

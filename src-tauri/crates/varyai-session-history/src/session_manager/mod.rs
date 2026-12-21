@@ -80,6 +80,14 @@ pub fn named_session_titles(agent: &str) -> Vec<(String, String)> {
             &varyai_backend::config::get_home_dir().join(".zcode/v2/tasks-index.sqlite"),
         );
     }
+    if agent == "bosagent" {
+        return varyai_backend::services::agent_connections::bosagent::root()
+            .ok()
+            .map(|root| {
+                crate::history::sources::bosagent::session_titles(&root.join("runtime/sessions"))
+            })
+            .unwrap_or_default();
+    }
     named_session_reader(agent).map_or_else(Vec::new, |read| {
         let mut titles = Vec::new();
         for session in read() {

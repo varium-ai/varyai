@@ -726,7 +726,7 @@ impl Request {
 
     pub(in crate::proxy) fn native_session(&self, id: &str) {
         self.update(|row| {
-            if row.kind.is_none() {
+            if row.kind.is_none() || row.kind.as_deref() == Some("compact") {
                 row.native_session = Some(self.store.native_session_digest(&row.agent, id));
             }
         });

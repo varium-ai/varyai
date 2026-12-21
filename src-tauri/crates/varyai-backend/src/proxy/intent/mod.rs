@@ -2679,9 +2679,7 @@ async fn execute(
             trace.observe_history(agent, &parts.headers, &original);
         }
         if let Some(id) = identity::title_session(agent, &parts.headers, &original, true) {
-            if !is_compact {
-                trace.native_session(&id);
-            }
+            trace.native_session(&id);
         } else if let Some(digest) = (!is_compact)
             .then(|| identity::trae_title_turn(agent, &parts.headers, &original))
             .flatten()
