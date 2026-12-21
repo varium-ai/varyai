@@ -307,7 +307,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         }
         if let Some(card) = card {
             let (title, _) = row.summary.take().unwrap_or_default();
-            row.summary = Some((title.or(card.name), card.project));
+            row.summary = Some((card.name.or(title), card.project));
             row.modified = row.modified.max(card.updated);
         }
         rows.push(row);
@@ -392,7 +392,10 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         file.id,
         parsed.turns.len()
     );
-    parsed.cwd = file.summary.as_ref().and_then(|s| s.1.clone());
+    if let Some((title, cwd)) = file.summary.as_ref() {
+        parsed.title = title.clone().or(parsed.title);
+        parsed.cwd = cwd.clone();
+    }
     Ok((parsed, format!("{:x}", hash.finalize())))
 }
 
