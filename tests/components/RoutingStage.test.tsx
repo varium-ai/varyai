@@ -1479,3 +1479,59 @@ it("shows a concurrent single classification badge on the group header, per seat
   );
   view.unmount();
 });
+
+it("shows cooldown instead of answering after a candidate returns 429 and waits on failover", () => {
+  const coolingAccount = {
+    ...row.candidates[0].account!,
+    restUntil: now / 1000 + 30,
+  };
+  const rateLimited: RoutingTrace = {
+    ...row,
+    state: "routing",
+    candidates: [
+      { ...row.candidates[0], account: coolingAccount },
+      row.candidates[1],
+    ],
+    steps: [
+      { kind: "attempt", candidate: 0, atMs: 1 },
+      { kind: "rejected", candidate: 0, atMs: 20, status: 429 },
+    ],
+  };
+  const view = show({
+    row: rateLimited,
+    now,
+    liveObservations: true,
+    currentAccounts: [coolingAccount],
+    animate: true,
+  });
+  const firstSeat = view.container.querySelectorAll(
+    ".rt-accts li:not(.rt-sub)",
+  )[0];
+  expect(firstSeat).toHaveTextContent("routingPage.seatResting");
+  expect(firstSeat).toHaveTextContent("429");
+  expect(firstSeat).not.toHaveTextContent("routingPage.seatAnswering");
+  expect(firstSeat).not.toHaveClass("replying");
+
+  const failingOver: RoutingTrace = {
+    ...rateLimited,
+    steps: [...rateLimited.steps, { kind: "attempt", candidate: 1, atMs: 25 }],
+  };
+  view.rerender(
+    <RoutingStage
+      row={failingOver}
+      accountName={(candidate) => candidate.providerName}
+      now={now}
+      liveObservations
+      currentAccounts={[coolingAccount]}
+      concurrent={[rateLimited]}
+      animate
+      replay={false}
+      speed={1}
+    />,
+  );
+  const seats = view.container.querySelectorAll(".rt-accts li:not(.rt-sub)");
+  expect(seats[0]).toHaveTextContent("routingPage.seatResting");
+  expect(seats[0]).not.toHaveTextContent("routingPage.seatAnsweringOther");
+  expect(seats[1]).toHaveTextContent("routingPage.awaitingUpstream");
+  expect(seats[1]).not.toHaveTextContent("routingPage.seatAnswering");
+});

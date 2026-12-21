@@ -4626,7 +4626,6 @@ async fn execute(
                 }
             };
             let record_retryable_rejection = |transient: &mut Vec<(usize, usize)>, status: u16| {
-                trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
                 if let Some(diag) = &diag {
                     let reason = if retry_protocol_variant(status) {
                         "protocol_variant_fallback"
@@ -4645,6 +4644,8 @@ async fn execute(
                         .scheduling
                         .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
                 }
+                trace.observe_account(candidate, &target.scheduling);
+                trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
                 if matches!(status, 429 | 500 | 502 | 503 | 504) {
                     transient.push((candidate, index));
                 }
@@ -5524,15 +5525,6 @@ async fn execute(
             }
         };
         let status = response.status();
-        trace.step(
-            if status.is_success() {
-                trace::Kind::Connected
-            } else {
-                trace::Kind::Rejected
-            },
-            Some(candidate),
-            Some(status.as_u16()),
-        );
         target
             .scheduling
             .observe_headers(response.headers(), chrono::Utc::now().timestamp());
@@ -5547,6 +5539,15 @@ async fn execute(
                 .failed(response.headers(), chrono::Utc::now().timestamp());
         }
         trace.observe_account(candidate, &target.scheduling);
+        trace.step(
+            if status.is_success() {
+                trace::Kind::Connected
+            } else {
+                trace::Kind::Rejected
+            },
+            Some(candidate),
+            Some(status.as_u16()),
+        );
         if !status.is_success() {
             last_failed = Some(FailedAttempt {
                 provider_id: target.provider_id.clone(),
@@ -5886,6 +5887,7 @@ async fn execute(
                         .scheduling
                         .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
                 }
+                trace.observe_account(candidate, &target.scheduling);
                 trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
                 continue;
             }
