@@ -5183,7 +5183,7 @@
     "retryEarlier": "加载失败，重试加载更早的消息",
     "doubaoReadAccount": "重试读取",
     "doubaoRefreshAccount": "刷新正文",
-    "doubaoAccountUnavailable": "打开豆包工作并登录此会话所属账号，在「工具 / Agent」中启用本地连接后重试。",
+    "doubaoAccountUnavailable": "请在「工具 / Agent」中点击“以审计模式打开豆包工作”，并登录此会话所属账号后重试。",
     "doubaoNoLocalTranscript": "暂无本地正文，将通过已连接的豆包工作读取。",
     "doubaoTaskHistory": "当前显示本地任务记录，可能不包含完整聊天。",
     "accessNeeded": "尚未授权读取本地对话",

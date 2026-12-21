@@ -5109,7 +5109,7 @@
     "retryEarlier": "以前のメッセージを読み込めませんでした。再試行",
     "doubaoReadAccount": "再試行",
     "doubaoRefreshAccount": "本文を更新",
-    "doubaoAccountUnavailable": "Doubao Work でこの会話のアカウントにログインし、「ツール / Agent」でローカル接続を有効にして再試行してください。",
+    "doubaoAccountUnavailable": "「ツール / Agent」で「監査モードで豆包工作を開く」をクリックし、この会話のアカウントにログインしてから再試行してください。",
     "doubaoNoLocalTranscript": "ローカル本文はありません。接続済みの Doubao Work から読み取ります。",
     "doubaoTaskHistory": "ローカルのタスク記録を表示しています。一部の会話は含まれない場合があります。",
     "accessNeeded": "ローカル履歴の読み取りは未許可です",

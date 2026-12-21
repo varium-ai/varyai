@@ -5110,7 +5110,7 @@
     "retryEarlier": "載入失敗，重試載入更早的訊息",
     "doubaoReadAccount": "重試讀取",
     "doubaoRefreshAccount": "重新整理正文",
-    "doubaoAccountUnavailable": "開啟豆包工作並登入此對話所屬帳號，在「工具 / Agent」中啟用本機連線後重試。",
+    "doubaoAccountUnavailable": "請在「工具 / Agent」中點選「以審計模式開啟豆包工作」，並登入此對話所屬帳號後重試。",
     "doubaoNoLocalTranscript": "暫無本機正文，將透過已連線的豆包工作讀取。",
     "doubaoTaskHistory": "目前顯示本機任務記錄，可能不包含完整對話。",
     "accessNeeded": "尚未授權讀取本機對話",
