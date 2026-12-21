@@ -40,6 +40,9 @@ fn is_compaction_system_prompt(text: &str) -> bool {
         "You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window.",
         "You are compacting a long conversation so it can continue WITHOUT losing context.",
         "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
+        // OMP / BosAgent (current and earlier summarization system prompts)
+        "Summarize user\u{2013}AI coding-assistant conversations in the exact specified structured format.",
+        "Summarize conversations between users and AI coding assistants. Produce structured summaries in the exact specified format.",
     ]
     .iter()
     .any(|prefix| leads(text, prefix))
@@ -80,6 +83,20 @@ fn is_compaction_user_prompt(text: &str) -> bool {
             .trim_start()
             .starts_with("Compact this conversation into a context summary:")
             && text.contains("END OF CONVERSATION TO COMPACT."))
+        // OMP / BosAgent user compaction prompts (may follow long <conversation> blocks)
+        || text.contains(
+            "You MUST summarize the conversation above into a structured handoff summary for another LLM to resume the task.",
+        )
+        || text.contains(
+            "Update existing handoff summary in <previous-summary> tags from new messages above for another LLM to resume.",
+        )
+        || leads(
+            text,
+            "Turn prefix too large; recent-work suffix retained.",
+        )
+        || text.contains(
+            "You MUST create a structured summary of the conversation branch for context when returning.",
+        )
 }
 
 fn item_text(content: &Value) -> String {
@@ -1656,6 +1673,43 @@ mod tests {
             json!({
                 "instructions": "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
                 "input": [{ "role": "user", "content": "Merge the previous summary with the new conversation." }]
+            }),
+            // OMP / BosAgent (current & earlier system prompts + user summary templates)
+            json!({
+                "input": [
+                    { "role": "system", "content": "Summarize user\u{2013}AI coding-assistant conversations in the exact specified structured format." },
+                    { "role": "user", "content": format!("{long_lead}<conversation>\nUser: hello\n</conversation>") }
+                ]
+            }),
+            json!({
+                "input": [
+                    { "role": "system", "content": "Summarize conversations between users and AI coding assistants. Produce structured summaries in the exact specified format." },
+                    { "role": "user", "content": "Synthetic history" }
+                ]
+            }),
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": format!("{long_lead}You MUST summarize the conversation above into a structured handoff summary for another LLM to resume the task.")
+                }]
+            }),
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": format!("{long_lead}Update existing handoff summary in <previous-summary> tags from new messages above for another LLM to resume.")
+                }]
+            }),
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": "Turn prefix too large; recent-work suffix retained."
+                }]
+            }),
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": "You MUST create a structured summary of the conversation branch for context when returning."
+                }]
             }),
         ] {
             assert!(is_prompt_compaction(&empty, &positive), "{positive}");
