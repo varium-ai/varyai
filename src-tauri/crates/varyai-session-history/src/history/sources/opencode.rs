@@ -982,7 +982,7 @@ fn project_parts(s: &mut Snapshot, role: &str, parts: &[Value], at: &str) -> Res
             "file" => {
                 let mime = field(p, "mime");
                 let url = field(p, "url");
-                if role == "user"
+                if matches!(role, "user" | "assistant")
                     && mime.starts_with("image/")
                     && url
                         .strip_prefix("data:")
@@ -2239,6 +2239,36 @@ mod tests {
             parsed_legacy.title.as_deref(),
             Some("First valid legacy prompt")
         );
+    }
+
+    #[test]
+    fn assistant_file_image_parts_project_without_enabling_handoff() {
+        let make = |export| Snapshot {
+            parsed: native::Parsed::empty(true, export),
+            export,
+            hash: Sha256::new(),
+            revert: None,
+            past_revert: false,
+            starts: HashMap::new(),
+            tails: HashMap::new(),
+            fallback_title: None,
+        };
+        let mut s = make(None);
+        let parts = vec![
+            json!({"type":"file","mime":"image/png","url":IMAGE}),
+            json!({"type":"file","mime":"image/svg+xml","url":"data:image/svg+xml;base64,PHN2Zz4="}),
+        ];
+        project_parts(&mut s, "assistant", &parts, "").unwrap();
+        assert!(!s.parsed.complete);
+        assert_eq!(s.parsed.turns.len(), 1);
+        assert_eq!(s.parsed.turns[0].role, "assistant");
+        assert_eq!(
+            s.parsed.turns[0].images,
+            [IMAGE, "data:image/svg+xml;base64,PHN2Zz4="]
+        );
+        let mut exported = make(Some(false));
+        project_parts(&mut exported, "assistant", &parts, "").unwrap();
+        assert!(exported.parsed.turns.is_empty());
     }
 }
 

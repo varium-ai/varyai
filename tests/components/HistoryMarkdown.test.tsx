@@ -152,6 +152,24 @@ it("supports reference links and autolinks without changing code or fetching ima
   );
   expect(container.querySelectorAll("a")).toHaveLength(2);
   expect(container.querySelector("img")).toBeNull();
+  expect(screen.getByText("sessionHistory.imagesUnavailable")).toBeVisible();
+});
+
+it("renders inline raster Markdown images with preview while keeping unsafe images inert", () => {
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const { container } = render(
+    <HistoryMarkdown
+      text={`![reply](${png})\n\n![svg](data:image/svg+xml;base64,PHN2Zy8+)\n\n![local](outputs/pelican-bicycle-2d.svg)\n\n![remote](https://example.invalid/image.png)`}
+    />,
+  );
+  const imgs = container.querySelectorAll("img");
+  expect(imgs).toHaveLength(1);
+  expect(imgs[0]).toHaveAttribute("src", png);
+  expect(screen.getAllByText("sessionHistory.imagesUnavailable")).toHaveLength(
+    3,
+  );
+  fireEvent.click(imgs[0].closest("button")!);
+  expect(screen.getByRole("dialog")).toBeVisible();
 });
 
 it.each([

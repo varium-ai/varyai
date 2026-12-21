@@ -12,14 +12,21 @@ export function safeRasterImageUrls(urls: string[]) {
   );
 }
 
-export function TranscriptImages({ urls }: { urls: string[] }) {
+export function TranscriptImages({
+  urls,
+  inline = false,
+}: {
+  urls: string[];
+  inline?: boolean;
+}) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<{ url: string; index: number }>();
   const opener = useRef<HTMLButtonElement | null>(null);
   const safeUrls = safeRasterImageUrls(urls);
+  const Grid = inline ? "span" : "div";
   return (
     <>
-      <div className="history-image-grid">
+      <Grid className="history-image-grid">
         {safeUrls.map((url, index) => (
           <button
             type="button"
@@ -37,7 +44,7 @@ export function TranscriptImages({ urls }: { urls: string[] }) {
             />
           </button>
         ))}
-      </div>
+      </Grid>
       <Dialog.Root
         open={!!selected}
         onOpenChange={(open) => {
