@@ -3,12 +3,26 @@ use varyai_backend::services::codex_provider::ModelMode;
 
 pub(super) fn claude(path: &Path) -> Result<Vec<Candidate>, String> {
     let settings = json_file(path)?;
-    Ok(vec![client(
+    let has_env = settings.get("env").is_some_and(Value::is_object);
+    let candidate = client(
         "settings".into(),
         "Claude Code",
         "Claude Code".into(),
         &settings,
-    )])
+    );
+    let has_base = matches!(
+        &candidate.record.source,
+        UpstreamSource::Api { base_url, .. } if !base_url.is_empty()
+    );
+    let has_key = matches!(
+        &candidate.record.source,
+        UpstreamSource::Api { api_key: Some(k), .. } if !k.is_empty()
+    );
+    log::info!(
+        "[ProviderImport] claude parsed has_env={has_env} has_base={has_base} has_key={has_key} skip={:?}",
+        candidate.skip
+    );
+    Ok(vec![candidate])
 }
 
 fn client(reference: String, app: &str, name: String, settings: &Value) -> Candidate {
@@ -195,21 +209,39 @@ fn set_headers(result: &mut Candidate, value: &Value) {
 
 pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
     let mut out = vec![];
-    if path.extension().is_some_and(|ext| ext == "db") {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let file_state = path_state(path);
+    if ext == "db" {
         let conn = rusqlite::Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(|_| FAILED)?;
+        .map_err(|err| {
+            log::warn!("[ProviderImport] cc_switch open db failed state={file_state}: {err}");
+            FAILED
+        })?;
         conn.busy_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| FAILED)?;
+            .map_err(|err| {
+                log::warn!("[ProviderImport] cc_switch busy_timeout failed: {err}");
+                FAILED
+            })?;
         let columns = conn
             .prepare("PRAGMA table_info(providers)")
-            .map_err(|_| FAILED)?
+            .map_err(|err| {
+                log::warn!("[ProviderImport] cc_switch pragma prepare failed: {err}");
+                FAILED
+            })?
             .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|_| FAILED)?
+            .map_err(|err| {
+                log::warn!("[ProviderImport] cc_switch pragma query failed: {err}");
+                FAILED
+            })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| FAILED)?;
+            .map_err(|err| {
+                log::warn!("[ProviderImport] cc_switch pragma collect failed: {err}");
+                FAILED
+            })?;
+        log::info!("[ProviderImport] cc_switch db opened state={file_state} columns={columns:?}");
         let meta = if columns.iter().any(|name| name == "meta") {
             "COALESCE(meta,'{}')"
         } else {
@@ -221,7 +253,10 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
             "''"
         };
         let sql = format!("SELECT id,app_type,name,settings_config,{meta},{icon} FROM providers ORDER BY app_type,id LIMIT 513");
-        let mut stmt = conn.prepare(&sql).map_err(|_| FAILED)?;
+        let mut stmt = conn.prepare(&sql).map_err(|err| {
+            log::warn!("[ProviderImport] cc_switch select prepare failed: {err}");
+            FAILED
+        })?;
         let entries = stmt
             .query_map([], |r| {
                 Ok((
@@ -233,24 +268,63 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
                     r.get::<_, String>(5)?,
                 ))
             })
-            .map_err(|_| FAILED)?;
-        for entry in entries {
-            let (id, app, name, raw, meta, icon) = entry.map_err(|_| FAILED)?;
+            .map_err(|err| {
+                log::warn!("[ProviderImport] cc_switch select query failed: {err}");
+                FAILED
+            })?;
+        let mut per_app = BTreeMap::<String, usize>::new();
+        for (row_index, entry) in entries.enumerate() {
+            let (id, app, name, raw, meta, icon) = entry.map_err(|err| {
+                log::warn!(
+                    "[ProviderImport] cc_switch row read failed row_index={row_index}: {err}"
+                );
+                FAILED
+            })?;
             if raw.len() as u64 > MAX_FILE {
+                log::warn!(
+                    "[ProviderImport] cc_switch settings_config too large app={app} id={id} size={}",
+                    raw.len()
+                );
                 return Err(INVALID.into());
             }
-            let settings: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
-            let meta: Value = serde_json::from_str(&meta).map_err(|_| INVALID)?;
+            let settings: Value = serde_json::from_str(&raw).map_err(|err| {
+                log::warn!(
+                    "[ProviderImport] cc_switch settings_config parse failed app={app} id={id} size={} {}",
+                    raw.len(),
+                    safe_serde_json(&err)
+                );
+                INVALID
+            })?;
+            let meta: Value = serde_json::from_str(&meta).map_err(|err| {
+                log::warn!(
+                    "[ProviderImport] cc_switch meta parse failed app={app} id={id} size={} {}",
+                    meta.len(),
+                    safe_serde_json(&err)
+                );
+                INVALID
+            })?;
+            *per_app.entry(app.clone()).or_default() += 1;
             let mut c = client(format!("{app}/{id}"), &app, name, &settings);
             c.record.icon = varyai_backend::services::provider_icons::imported(&icon, None);
             apply_meta(&mut c, &meta);
             out.push(c);
         }
+        log::info!(
+            "[ProviderImport] cc_switch db read total={} per_app={per_app:?}",
+            out.len()
+        );
     } else {
+        log::info!("[ProviderImport] cc_switch reading json ext={ext:?} state={file_state}");
         let value = json_file(path)?;
-        for (app, section) in value.as_object().ok_or(INVALID)? {
+        let Some(root) = value.as_object() else {
+            log::warn!("[ProviderImport] cc_switch json root is not an object state={file_state}");
+            return Err(INVALID.into());
+        };
+        let mut per_app = BTreeMap::<String, usize>::new();
+        for (app, section) in root {
             if let Some(providers) = section["providers"].as_object() {
                 for (id, provider) in providers {
+                    *per_app.entry(app.clone()).or_default() += 1;
                     let mut c = client(
                         format!("{app}/{id}"),
                         app,
@@ -266,6 +340,11 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
                 }
             }
         }
+        log::info!(
+            "[ProviderImport] cc_switch json read top_keys={} total={} per_app={per_app:?}",
+            root.len(),
+            out.len()
+        );
     }
     Ok(out)
 }
@@ -307,20 +386,41 @@ fn apply_meta(candidate: &mut Candidate, meta: &Value) {
 pub(super) fn codex(path: &Path, home: &Path) -> Result<Vec<Candidate>, String> {
     let raw = bytes(path)?;
     let value = std::str::from_utf8(&raw)
-        .map_err(|_| INVALID)?
+        .map_err(|err| {
+            log::warn!(
+                "[ProviderImport] codex config invalid utf-8 valid_up_to={}",
+                err.valid_up_to()
+            );
+            INVALID
+        })?
         .trim_start_matches('\u{feff}')
         .parse::<toml::Value>()
-        .map_err(|_| INVALID)?;
+        .map_err(|err| {
+            log::warn!(
+                "[ProviderImport] codex toml parse failed size={} {}",
+                raw.len(),
+                safe_toml(&err)
+            );
+            INVALID
+        })?;
     let auth_path = path.with_file_name("auth.json");
-    let auth = if auth_path.exists() {
+    let auth_exists = auth_path.exists();
+    let auth = if auth_exists {
         json_file(&auth_path)?
     } else {
         json!({})
     };
     let mut out = vec![];
     let Some(tables) = value.get("model_providers").and_then(toml::Value::as_table) else {
+        log::info!(
+            "[ProviderImport] codex parsed no model_providers table auth_exists={auth_exists}"
+        );
         return Ok(out);
     };
+    log::info!(
+        "[ProviderImport] codex parsed model_providers_count={} auth_exists={auth_exists}",
+        tables.len()
+    );
     for (id, table) in tables {
         let str_value = |field: &str| table.get(field).and_then(toml::Value::as_str).unwrap_or("");
         let base = str_value("base_url");
@@ -443,24 +543,32 @@ fn preset(id: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 pub(super) fn opencode(paths: &ImportPaths) -> Result<Vec<Candidate>, String> {
-    let settings = if paths.opencode.exists() {
+    let config_exists = paths.opencode.exists();
+    let auth_exists = paths.opencode_auth.exists();
+    let settings = if config_exists {
         json_file(&paths.opencode)?
     } else {
         json!({})
     };
-    let auth = if paths.opencode_auth.exists() {
+    let auth = if auth_exists {
         json_file(&paths.opencode_auth)?
     } else {
         json!({})
     };
     let mut out = vec![];
     let mut ids = std::collections::BTreeSet::new();
-    if let Some(providers) = settings["provider"].as_object() {
+    let provider_count = settings["provider"].as_object().map_or(0, |providers| {
         ids.extend(providers.keys().cloned());
-    }
-    if let Some(accounts) = auth.as_object() {
+        providers.len()
+    });
+    let auth_count = auth.as_object().map_or(0, |accounts| {
         ids.extend(accounts.keys().cloned());
-    }
+        accounts.len()
+    });
+    log::info!(
+        "[ProviderImport] opencode parsed config_exists={config_exists} auth_exists={auth_exists} provider_count={provider_count} auth_count={auth_count} unique_ids={}",
+        ids.len()
+    );
     for id in ids {
         let config = &settings["provider"][&id];
         let login = &auth[&id];
@@ -538,18 +646,33 @@ fn magpie_key_models(provider: &Value, key: &str) -> Option<Vec<String>> {
 pub(super) fn provider_backup(path: &Path) -> Result<Vec<Candidate>, String> {
     let value = json_file(path)?;
     let settings_path = path.with_file_name("settings.json");
-    let settings = if settings_path.try_exists().map_err(|_| FAILED)? {
+    let settings_exists = settings_path.try_exists().map_err(|err| {
+        log::warn!(
+            "[ProviderImport] magpie settings try_exists failed {}",
+            safe_io(&err)
+        );
+        FAILED
+    })?;
+    let settings = if settings_exists {
         json_file(&settings_path)?
     } else {
         json!({})
     };
     if !settings.is_object() {
+        log::warn!("[ProviderImport] magpie settings.json is not an object");
         return Err(INVALID.into());
     }
     let providers = value
         .get("providers")
         .and_then(Value::as_array)
-        .ok_or(INVALID)?;
+        .ok_or_else(|| {
+            log::warn!("[ProviderImport] magpie providers.json missing providers array");
+            INVALID
+        })?;
+    log::info!(
+        "[ProviderImport] magpie providers.json parsed raw_count={} settings_exists={settings_exists}",
+        providers.len()
+    );
     let mut out = vec![];
     for (index, p) in providers.iter().enumerate() {
         if p["hidden"] == true {

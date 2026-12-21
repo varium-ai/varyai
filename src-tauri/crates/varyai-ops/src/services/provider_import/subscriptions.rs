@@ -253,13 +253,25 @@ pub async fn preview_with_managers(
 ) -> Result<Vec<Source>, String> {
     let store = paths.subscription_store.clone();
     let (sources, have) = tokio::task::spawn_blocking(move || {
-        let have = db.private_routing_upstreams()?;
+        let have = db.private_routing_upstreams().inspect_err(|err| {
+            log::warn!("[ProviderImport] preview load existing upstreams failed: {err}");
+        })?;
+        log::info!(
+            "[ProviderImport] preview starting existing_upstreams={}",
+            have.len()
+        );
         Ok::<_, String>((scan(&db, &paths, &have)?, have))
     })
     .await
-    .map_err(|_| FAILED)??;
+    .map_err(|err| {
+        log::warn!("[ProviderImport] preview spawn_blocking join failed: {err}");
+        FAILED
+    })??;
     Ok(observe(&manager, copilot, &store, sources, &have)
-        .await?
+        .await
+        .inspect_err(|err| {
+            log::warn!("[ProviderImport] preview observe subscriptions failed: {err}");
+        })?
         .into_iter()
         .map(|s| s.public)
         .collect())
@@ -273,8 +285,13 @@ pub async fn import_with_managers(
     picks: Vec<Pick>,
 ) -> Result<ImportResult, String> {
     if picks.is_empty() || picks.len() > 256 {
+        log::warn!(
+            "[ProviderImport] import rejected invalid pick count={}",
+            picks.len()
+        );
         return Err(INVALID.into());
     }
+    log::info!("[ProviderImport] import starting picks={}", picks.len());
     let store = paths.subscription_store.clone();
     let (db, mut selected, auths, cc_switch_indices) = tokio::task::spawn_blocking(move || {
         let sources = scan(&db, &paths, &db.private_routing_upstreams()?)?;
@@ -284,23 +301,59 @@ pub async fn import_with_managers(
         let mut cc_switch_indices = vec![];
         for pick in picks {
             if !seen.insert((pick.source.clone(), pick.reference.clone())) {
+                log::warn!(
+                    "[ProviderImport] import duplicate pick source={} ref={}",
+                    pick.source,
+                    pick.reference
+                );
                 return Err(INVALID.into());
             }
             let candidate = sources
                 .iter()
                 .find(|s| s.public.id == pick.source)
                 .and_then(|s| s.candidates.iter().find(|c| c.reference == pick.reference))
-                .ok_or(CONFLICT)?;
-            if candidate.skip.is_some() || fingerprint(candidate)? != pick.fingerprint {
+                .ok_or_else(|| {
+                    log::warn!(
+                        "[ProviderImport] import candidate missing source={} ref={}",
+                        pick.source,
+                        pick.reference
+                    );
+                    CONFLICT
+                })?;
+            if let Some(skip) = &candidate.skip {
+                log::warn!(
+                    "[ProviderImport] import candidate skipped source={} ref={} skip={skip}",
+                    pick.source,
+                    pick.reference
+                );
+                return Err(CONFLICT.into());
+            }
+            if fingerprint(candidate)? != pick.fingerprint {
+                log::warn!(
+                    "[ProviderImport] import fingerprint mismatch source={} ref={}",
+                    pick.source,
+                    pick.reference
+                );
                 return Err(CONFLICT.into());
             }
             let mut record = candidate.record.clone();
             if let Some(name) = pick.name.filter(|name| !name.trim().is_empty()) {
                 record.name = name.trim().into();
             }
-            record.validate()?;
+            record.validate().inspect_err(|err| {
+                log::warn!(
+                    "[ProviderImport] import record validate failed source={} ref={} err={err}",
+                    pick.source,
+                    pick.reference
+                );
+            })?;
             if let Some(auth) = &candidate.subscription {
                 if matches!(pick.mode, ImportMode::Key) {
+                    log::warn!(
+                        "[ProviderImport] import subscription does not allow key mode source={} ref={}",
+                        pick.source,
+                        pick.reference
+                    );
                     return Err(INVALID.into());
                 }
                 auths.push((selected.len(), auth.clone()));
@@ -321,7 +374,10 @@ pub async fn import_with_managers(
         Ok::<_, String>((db, selected, auths, cc_switch_indices))
     })
     .await
-    .map_err(|_| FAILED)??;
+    .map_err(|err| {
+        log::warn!("[ProviderImport] import spawn_blocking join failed: {err}");
+        FAILED
+    })??;
     super::validate_models::filter_cc_switch_selections(&mut selected, &cc_switch_indices).await;
     let mut native_values = vec![];
     let mut copilot_values = vec![];
@@ -376,7 +432,10 @@ pub async fn import_with_managers(
                 if codex_values.is_empty() {
                     tokio::task::spawn_blocking(move || publish(vec![]))
                         .await
-                        .map_err(|_| FAILED)?
+                        .map_err(|err| {
+                            log::warn!("[ProviderImport] import publish join failed: {err}");
+                            FAILED
+                        })?
                 } else {
                     manager
                         .import_provider_accounts(codex_values, publish)
@@ -386,6 +445,17 @@ pub async fn import_with_managers(
             .await
     })
     .await
+    .inspect(|result| {
+        log::info!(
+            "[ProviderImport] import finished added={} skipped={} filtered_providers={}",
+            result.added,
+            result.skipped,
+            result.filtered_models.len()
+        );
+    })
+    .inspect_err(|err| {
+        log::warn!("[ProviderImport] import failed err={err}");
+    })
 }
 
 #[cfg(test)]

@@ -239,8 +239,36 @@ async fn fetch_vendor_catalog(record: &RoutingUpstream) -> Option<Vec<FetchedMod
     )
     .await
     {
-        Ok(Ok(fetched)) if !fetched.is_empty() => Some(fetched),
-        _ => None,
+        Ok(Ok(fetched)) if !fetched.is_empty() => {
+            log::info!(
+                "[ProviderImport] cc_switch vendor catalog fetched url={} api_format={api_format} count={}",
+                varyai_backend::url_for_log(base_url),
+                fetched.len()
+            );
+            Some(fetched)
+        }
+        Ok(Ok(_)) => {
+            log::info!(
+                "[ProviderImport] cc_switch vendor catalog empty url={} api_format={api_format}",
+                varyai_backend::url_for_log(base_url)
+            );
+            None
+        }
+        Ok(Err(err)) => {
+            log::warn!(
+                "[ProviderImport] cc_switch vendor catalog fetch failed url={} api_format={api_format} err={err}",
+                varyai_backend::url_for_log(base_url)
+            );
+            None
+        }
+        Err(_) => {
+            log::warn!(
+                "[ProviderImport] cc_switch vendor catalog fetch timed out url={} api_format={api_format} timeout_secs={}",
+                varyai_backend::url_for_log(base_url),
+                VALIDATION_TIMEOUT.as_secs()
+            );
+            None
+        }
     }
 }
 

@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { SearchEmptyState } from "@/components/ui/search-empty-state";
 import { ProviderImportSourceIcon } from "./ProviderImportSourceIcon";
 import { showProviderError } from "./providerErrorToast";
+import { reportFrontendDiagnostic } from "@/lib/frontendLogger";
 import "./providers.css";
 
 type Choice = { on: boolean; mode: "key" | "add"; name?: string };
@@ -101,6 +102,20 @@ export function ProviderImportDialog({
           }
         setSources(ordered);
         setChoices(initial);
+        const summary = ordered
+          .map(
+            (source) =>
+              `${source.id}:found=${source.found},err=${source.error ?? "none"},detected=${source.detectedCount ?? source.items.length},excluded=${source.excludedGatewayCount ?? 0},items=${source.items.length}`,
+          )
+          .join(" ");
+        const hasIssue = ordered.some(
+          (source) => Boolean(source.error) || !source.found,
+        );
+        reportFrontendDiagnostic(
+          hasIssue ? "warn" : "info",
+          "[ProviderImport] preview",
+          summary,
+        );
         setTab(
           preferredTab.current ??
             (embedded
@@ -112,6 +127,11 @@ export function ProviderImportDialog({
         );
       })
       .catch((cause) => {
+        reportFrontendDiagnostic(
+          "warn",
+          "[ProviderImport] preview rejected",
+          cause instanceof Error ? cause.message : String(cause ?? ""),
+        );
         if (active) showProviderError(t, "importProviders", cause);
       })
       .finally(() => {
@@ -210,6 +230,11 @@ export function ProviderImportDialog({
         setPreviewVersion((version) => version + 1);
       }
     } catch (cause) {
+      reportFrontendDiagnostic(
+        "warn",
+        "[ProviderImport] import rejected",
+        `source=${tab} count=${picks.length} err=${cause instanceof Error ? cause.message : String(cause ?? "")}`,
+      );
       showProviderError(t, "importProviders", cause);
     } finally {
       saving.current = false;
@@ -239,6 +264,11 @@ export function ProviderImportDialog({
         else setSourcePath(path);
       }
     } catch (cause) {
+      reportFrontendDiagnostic(
+        "warn",
+        "[ProviderImport] browse rejected",
+        `source=${source} err=${cause instanceof Error ? cause.message : String(cause ?? "")}`,
+      );
       showProviderError(t, "importProviders", cause);
     } finally {
       setBusy(false);

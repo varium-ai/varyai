@@ -53,40 +53,74 @@ fn loopback(url: &url::Url) -> bool {
 impl Gateways {
     pub(super) fn load(db: &Database, paths: &ImportPaths) -> Result<Self, String> {
         let mut gateways = Self::default();
-        {
-            let conn = db.conn.lock().map_err(|_| FAILED)?;
-            gateways.ports.extend(ports(&conn).map_err(|_| FAILED)?);
-        }
+        let db_ports = {
+            let conn = db.conn.lock().map_err(|_| {
+                log::warn!("[ProviderImport] gateways db lock poisoned");
+                FAILED
+            })?;
+            ports(&conn).map_err(|err| {
+                log::warn!("[ProviderImport] gateways query proxy_config ports failed: {err}");
+                FAILED
+            })?
+        };
+        let db_port_count = db_ports.len();
+        gateways.ports.extend(db_ports);
         // Release the application database before reading external configuration.
+        let mut magpie_port = None;
         if let Ok(settings) = json_file(&paths.provider_backup.with_file_name("settings.json")) {
             if let Some(port) = settings["port"]
                 .as_u64()
                 .and_then(|port| u16::try_from(port).ok())
                 .filter(|port| *port >= 1024)
             {
+                magpie_port = Some(port);
                 gateways.ports.insert(port);
             }
         }
+        let mut env_port = None;
         if let Ok(address) = std::env::var("MAGPIE_ADDR") {
             if let Ok(url) = url::Url::parse(&format!("http://{address}")) {
                 if let Some(port) = url.port().filter(|port| *port != 0) {
+                    env_port = Some(port);
                     gateways.ports.insert(port);
                 }
             }
         }
+        let mut cc_switch_port_count = 0usize;
         if paths.cc_switch.extension().is_some_and(|ext| ext == "db") {
-            if let Ok(conn) = rusqlite::Connection::open_with_flags(
+            match rusqlite::Connection::open_with_flags(
                 &paths.cc_switch,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                     | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
             ) {
-                if conn.busy_timeout(std::time::Duration::from_secs(2)).is_ok() {
-                    if let Ok(ports) = ports(&conn) {
-                        gateways.ports.extend(ports);
+                Ok(conn) => {
+                    if let Err(err) = conn.busy_timeout(std::time::Duration::from_secs(2)) {
+                        log::warn!(
+                            "[ProviderImport] gateways cc-switch db busy_timeout failed: {err}"
+                        );
+                    } else {
+                        match ports(&conn) {
+                            Ok(cc_ports) => {
+                                cc_switch_port_count = cc_ports.len();
+                                gateways.ports.extend(cc_ports);
+                            }
+                            Err(err) => {
+                                log::warn!(
+                                    "[ProviderImport] gateways cc-switch proxy_config query failed: {err}"
+                                );
+                            }
+                        }
                     }
+                }
+                Err(err) => {
+                    log::warn!("[ProviderImport] gateways cc-switch db open failed: {err}");
                 }
             }
         }
+        log::info!(
+            "[ProviderImport] gateways loaded total_ports={} db_port_count={db_port_count} magpie_port={magpie_port:?} env_port={env_port:?} cc_switch_port_count={cc_switch_port_count}",
+            gateways.ports.len()
+        );
         Ok(gateways)
     }
 
@@ -112,8 +146,17 @@ impl Gateways {
                 matches!(*key, "PROXY_MANAGED" | "magpie") || key.starts_with("magpie-")
             });
         protocol_endpoints(&candidate.record).values().any(|raw| {
-            self.matches_url(raw)
-                || (generated && url::Url::parse(raw).is_ok_and(|url| loopback(&url)))
+            let url_match = self.matches_url(raw);
+            let generated_loopback =
+                generated && url::Url::parse(raw).is_ok_and(|url| loopback(&url));
+            if url_match || generated_loopback {
+                log::info!(
+                    "[ProviderImport] gateway rule matched ref={} url={} url_match={url_match} generated_loopback={generated_loopback}",
+                    candidate.reference,
+                    safe_url(raw)
+                );
+            }
+            url_match || generated_loopback
         })
     }
 }
