@@ -242,8 +242,198 @@ async function varyaiDoubaoHistory(input) {
     let skippedRole = 0;
     let skippedEmpty = 0;
     let jsonParseErrors = 0;
+    const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    const MAX_IMAGE_DATA_LEN = 6 * 1024 * 1024;
+    let remainingImageBytes = 24 * 1024 * 1024;
     let totalTextBytes = 0;
     const skippedShapes = [];
+    const imageAttachmentKeys = [];
+    const imageSrcShapes = [];
+    let resolvedImages = 0;
+    let failedImages = 0;
+    const imageFailureReasons = {};
+    const countFailure = (reason) => {
+      failedImages += 1;
+      imageFailureReasons[reason] = (imageFailureReasons[reason] || 0) + 1;
+    };
+    const isImageAttachment = (value) =>
+      value?.type === "image" || value?.type === 8 || value?.type === "8";
+    const safeRasterDataUrl = (url) =>
+      typeof url === "string" &&
+      url.length <= MAX_IMAGE_DATA_LEN &&
+      /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+    const sniffRasterMime = (bytes) => {
+      if (
+        bytes.length >= 8 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47 &&
+        bytes[4] === 0x0d &&
+        bytes[5] === 0x0a &&
+        bytes[6] === 0x1a &&
+        bytes[7] === 0x0a
+      ) {
+        return "image/png";
+      }
+      if (
+        bytes.length >= 3 &&
+        bytes[0] === 0xff &&
+        bytes[1] === 0xd8 &&
+        bytes[2] === 0xff
+      ) {
+        return "image/jpeg";
+      }
+      if (
+        bytes.length >= 6 &&
+        bytes[0] === 0x47 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x38 &&
+        (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+        bytes[5] === 0x61
+      ) {
+        return "image/gif";
+      }
+      if (
+        bytes.length >= 12 &&
+        bytes[0] === 0x52 &&
+        bytes[1] === 0x49 &&
+        bytes[2] === 0x46 &&
+        bytes[3] === 0x46 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      ) {
+        return "image/webp";
+      }
+      return null;
+    };
+    const bytesToBase64 = (bytes) => {
+      if (typeof btoa !== "function") return null;
+      let binary = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
+      return btoa(binary);
+    };
+    const describeSrcShape = (value) => {
+      if (value == null) return "null";
+      if (typeof value === "string") {
+        if (value.startsWith("data:image/")) return "string:data-image";
+        if (value.startsWith("https://")) return "string:https";
+        if (value.startsWith("http://")) return "string:http";
+        if (value.startsWith("blob:")) return "string:blob";
+        if (value.startsWith("/")) return "string:path";
+        return "string:other";
+      }
+      if (typeof value === "object") {
+        const keys = Object.keys(value)
+          .slice(0, 8)
+          .map((k) => safeText(k, 40))
+          .filter(Boolean);
+        return `object:${keys.join(",")}`;
+      }
+      return typeof value;
+    };
+    const extractImageSource = (attachment) => {
+      const candidates = [
+        attachment?.src,
+        attachment?.src?.url,
+        attachment?.src?.src,
+        attachment?.src?.main_url,
+        attachment?.src?.origin_url,
+        attachment?.src?.preview_url,
+        attachment?.src?.thumb_url,
+        attachment?.local_item?.src,
+        attachment?.local_item?.url,
+        attachment?.image?.url,
+        attachment?.url,
+      ];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) {
+          return candidate.trim();
+        }
+      }
+      return null;
+    };
+    const resolveRasterImage = async (source) => {
+      if (!source) {
+        countFailure("missing_src");
+        return null;
+      }
+      if (safeRasterDataUrl(source)) {
+        if (source.length > remainingImageBytes) {
+          countFailure("page_budget");
+          return null;
+        }
+        remainingImageBytes -= source.length;
+        resolvedImages += 1;
+        return source;
+      }
+      if (!source.startsWith("https://")) {
+        countFailure("unsupported_scheme");
+        return null;
+      }
+      if (typeof fetch !== "function") {
+        countFailure("no_fetch");
+        return null;
+      }
+      if (remainingImageBytes <= 0) {
+        countFailure("page_budget");
+        return null;
+      }
+      let timer;
+      try {
+        const controller =
+          typeof AbortController === "function" ? new AbortController() : null;
+        if (controller) {
+          timer = setTimeout(() => controller.abort(), 5000);
+        }
+        const response = await fetch(source, {
+          credentials: "omit",
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!response?.ok) {
+          countFailure(`http_${response?.status ?? "err"}`);
+          return null;
+        }
+        const buffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+          countFailure("image_size");
+          return null;
+        }
+        const mime = sniffRasterMime(bytes);
+        if (!mime) {
+          countFailure("non_raster");
+          return null;
+        }
+        const base64 = bytesToBase64(bytes);
+        if (!base64) {
+          countFailure("no_btoa");
+          return null;
+        }
+        const dataUrl = `data:${mime};base64,${base64}`;
+        if (
+          dataUrl.length > MAX_IMAGE_DATA_LEN ||
+          dataUrl.length > remainingImageBytes
+        ) {
+          countFailure("page_budget");
+          return null;
+        }
+        remainingImageBytes -= dataUrl.length;
+        resolvedImages += 1;
+        return dataUrl;
+      } catch (err) {
+        countFailure(err?.name === "AbortError" ? "timeout" : "fetch_error");
+        return null;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
     const encoder = new TextEncoder();
     const messages = [];
     const badIndexRow = data.messages.find(
@@ -275,6 +465,7 @@ async function varyaiDoubaoHistory(input) {
         continue;
       }
       const texts = [];
+      const imageUrls = [];
       let images = 0;
       if (Array.isArray(row.content_block) && row.content_block.length) {
         for (const block of row.content_block) {
@@ -283,10 +474,36 @@ async function varyaiDoubaoHistory(input) {
             if (typeof value === "string" && value.trim()) texts.push(value);
           }
           const attachments = block?.content?.attachment_block?.attachments;
-          if (Array.isArray(attachments))
-            images += attachments.filter(
-              (value) => value?.type === "image",
-            ).length;
+          if (Array.isArray(attachments)) {
+            for (const value of attachments) {
+              if (!isImageAttachment(value)) continue;
+              images += 1;
+              if (
+                imageAttachmentKeys.length < 5 &&
+                value &&
+                typeof value === "object"
+              ) {
+                const keys = Object.keys(value)
+                  .slice(0, 12)
+                  .map((k) => safeText(k, 40))
+                  .filter(Boolean);
+                const sig = keys.join(",");
+                if (!imageAttachmentKeys.some((item) => item.join(",") === sig)) {
+                  imageAttachmentKeys.push(keys);
+                }
+              }
+              if (imageSrcShapes.length < 8) {
+                const srcShape = describeSrcShape(value?.src);
+                if (!imageSrcShapes.includes(srcShape)) {
+                  imageSrcShapes.push(srcShape);
+                }
+              }
+              const resolved = await resolveRasterImage(
+                extractImageSource(value),
+              );
+              if (resolved) imageUrls.push(resolved);
+            }
+          }
         }
       }
       if (
@@ -315,6 +532,7 @@ async function varyaiDoubaoHistory(input) {
           role: row.user_type === 1 ? "user" : "assistant",
           text,
           images,
+          ...(imageUrls.length ? { imageUrls } : {}),
         });
       } else {
         skippedEmpty += 1;
@@ -412,6 +630,19 @@ async function varyaiDoubaoHistory(input) {
         skippedRole,
         skippedEmpty,
         ...(skippedShapes.length ? { skippedShapes } : {}),
+        ...(imageAttachmentKeys.length ? { imageAttachmentKeys } : {}),
+        ...(imageSrcShapes.length ? { imageSrcShapes } : {}),
+        ...(resolvedImages || failedImages
+          ? {
+              imageResolve: {
+                resolved: resolvedImages,
+                failed: failedImages,
+                ...(Object.keys(imageFailureReasons).length
+                  ? { reasons: imageFailureReasons }
+                  : {}),
+              },
+            }
+          : {}),
         jsonParseErrors,
         hasMore: data.has_more,
         nextIndex: safeText(data.next_index, 40),

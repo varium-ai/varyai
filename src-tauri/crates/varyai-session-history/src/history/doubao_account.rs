@@ -102,16 +102,29 @@ fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
         );
         return Err(ACCOUNT_ERROR);
     }
+    let mut remaining_image_bytes = 24 * 1024 * 1024usize;
+    let mut messages = page.messages;
+    for message in &mut messages {
+        let mut valid = Vec::new();
+        for url in message.image_urls.drain(..) {
+            if native::valid_image(&url) && url.len() <= remaining_image_bytes {
+                remaining_image_bytes -= url.len();
+                valid.push(url);
+            }
+        }
+        message.images = message.images.max(valid.len());
+        message.image_urls = valid;
+    }
     log::info!(
         "[DoubaoHistory] project ok cursor={cursor:?} messages={} next={:?} complete={} preserved={} diagnostics={}",
-        page.messages.len(),
+        messages.len(),
         page.next,
         page.complete,
         page.preserved,
         format_diagnostics(page.diagnostics.as_ref())
     );
     Ok(DesktopPage {
-        messages: page.messages,
+        messages,
         next: page.next,
         complete: page.complete,
         preserved: page.preserved,
@@ -340,5 +353,29 @@ mod tests {
         .unwrap();
         assert_eq!(large.messages.len(), 25);
         assert!(large.complete);
+
+        let valid_png = "data:image/png;base64,iVBORw0KGgo=";
+        let img_page = project(
+            json!({
+                "outcome": "ok",
+                "messages": [{
+                    "role": "user",
+                    "text": "",
+                    "images": 3,
+                    "imageUrls": [
+                        valid_png,
+                        "https://cdn.invalid/raw.png",
+                        "data:image/svg+xml;base64,PHN2Zz4="
+                    ]
+                }],
+                "next": null,
+                "complete": true,
+                "preserved": true
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(img_page.messages[0].images, 3);
+        assert_eq!(img_page.messages[0].image_urls, vec![valid_png]);
     }
 }
