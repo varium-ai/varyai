@@ -133,9 +133,37 @@ fn merge_requests(parsed: &mut native::Parsed, saved: Vec<Turn>) {
     }
 }
 
+fn content_shape(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Bool(_) => "bool".into(),
+        Value::Number(_) => "number".into(),
+        Value::String(s) if s.trim().is_empty() => "empty_string".into(),
+        Value::String(_) => "string".into(),
+        Value::Array(items) => {
+            let kinds: Vec<String> = items
+                .iter()
+                .take(6)
+                .map(|item| {
+                    item.get("type")
+                        .and_then(Value::as_str)
+                        .map(|t| format!("type:{t}"))
+                        .unwrap_or_else(|| content_shape(item))
+                })
+                .collect();
+            format!("array(len={},items={kinds:?})", items.len())
+        }
+        Value::Object(map) => {
+            let keys: Vec<&str> = map.keys().take(8).map(String::as_str).collect();
+            format!("object(keys={keys:?})")
+        }
+    }
+}
+
 fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
     let mut parsed = native::Parsed::empty(false, None);
     let mut first_reply = None;
+    let mut skipped_shapes: Vec<String> = Vec::new();
     for (index, line) in buf.split_inclusive(|b| *b == b'\n').enumerate() {
         if index >= MAX_RECORDS {
             return Err("sessionHistory.limit");
@@ -156,6 +184,12 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
+            if !preview && skipped_shapes.len() < 5 {
+                let shape = format!("role={role} content={}", content_shape(&value["content"]));
+                if !skipped_shapes.contains(&shape) {
+                    skipped_shapes.push(shape);
+                }
+            }
             continue;
         };
         if role == "user" && parsed.title.is_none() {
@@ -185,6 +219,9 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
                 .unwrap_or_default();
             parsed.turns.push(Turn::text(role, text, &at));
         }
+    }
+    if !skipped_shapes.is_empty() {
+        log::info!("[DoubaoHistory] dialogue skipped non-text content shapes={skipped_shapes:?}");
     }
     parsed.title = parsed.title.or(first_reply);
     Ok(parsed)

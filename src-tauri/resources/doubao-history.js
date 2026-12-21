@@ -243,6 +243,7 @@ async function varyaiDoubaoHistory(input) {
     let skippedEmpty = 0;
     let jsonParseErrors = 0;
     let totalTextBytes = 0;
+    const skippedShapes = [];
     const encoder = new TextEncoder();
     const messages = [];
     const badIndexRow = data.messages.find(
@@ -317,6 +318,46 @@ async function varyaiDoubaoHistory(input) {
         });
       } else {
         skippedEmpty += 1;
+        if (skippedShapes.length < 10) {
+          const blockKeys = Array.isArray(row.content_block)
+            ? [
+                ...new Set(
+                  row.content_block.flatMap((block) =>
+                    block?.content && typeof block.content === "object"
+                      ? Object.keys(block.content)
+                      : [],
+                  ),
+                ),
+              ].slice(0, 8)
+            : [];
+          const attachmentTypes = Array.isArray(row.content_block)
+            ? [
+                ...new Set(
+                  row.content_block.flatMap((block) =>
+                    Array.isArray(block?.content?.attachment_block?.attachments)
+                      ? block.content.attachment_block.attachments.map((a) =>
+                          safeText(a?.type, 40),
+                        )
+                      : [],
+                  ),
+                ),
+              ]
+                .filter(Boolean)
+                .slice(0, 8)
+            : [];
+          skippedShapes.push({
+            userType: row.user_type,
+            contentType: row.content_type ?? null,
+            hasContent: Boolean(
+              typeof row.content === "string" && row.content.trim(),
+            ),
+            blockCount: Array.isArray(row.content_block)
+              ? row.content_block.length
+              : 0,
+            blockKeys,
+            attachmentTypes,
+          });
+        }
       }
     }
     const oldest = rows[0]?.index_in_conv;
@@ -370,6 +411,7 @@ async function varyaiDoubaoHistory(input) {
         skippedForeign,
         skippedRole,
         skippedEmpty,
+        ...(skippedShapes.length ? { skippedShapes } : {}),
         jsonParseErrors,
         hasMore: data.has_more,
         nextIndex: safeText(data.next_index, 40),
