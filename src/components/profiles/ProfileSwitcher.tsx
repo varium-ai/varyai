@@ -614,7 +614,6 @@ export function ProfileSwitcher({
         }}
       />
       <ProfileManageDialog
-        selectedApps={selectedApps}
         isOpen={isManageOpen}
         onClose={() => setIsManageOpen(false)}
       />

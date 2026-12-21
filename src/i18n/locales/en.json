@@ -2876,7 +2876,7 @@
     },
     "manage": "Manage profiles…",
     "manageTitle": "Manage Profiles",
-    "manageDescription": "New profiles do not save automatically. “Refresh snapshot from current configuration” replaces the profile with all currently selected, configured agents and their current configuration. Legacy single-tool profiles still save automatically when switching.",
+    "manageDescription": "New profiles do not save automatically. “Refresh snapshot from current configuration” updates the snapshot using the latest configuration of the available agents already included in that profile. Legacy single-tool profiles still save automatically when switching.",
     "name": "Profile name",
     "namePlaceholder": "e.g. Work, Personal",
     "rename": "Rename",

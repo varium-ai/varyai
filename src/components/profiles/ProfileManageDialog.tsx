@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ProfileNameInput } from "./ProfileNameInput";
-import type { AppId } from "@/lib/api/types";
 import {
   Tooltip,
   TooltipContent,
@@ -34,7 +33,6 @@ import { truncateProfileName } from "@/utils/profileErrors";
 interface ProfileManageDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  selectedApps: AppId[];
 }
 
 type PendingConfirm = {
@@ -51,7 +49,6 @@ type PendingConfirm = {
 export function ProfileManageDialog({
   isOpen,
   onClose,
-  selectedApps,
 }: ProfileManageDialogProps) {
   const { t } = useTranslation();
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -71,13 +68,21 @@ export function ProfileManageDialog({
     setRefreshingId(profile.id);
     try {
       const latest = await profilesApi.list();
+      const latestProfile = latest.profiles.find(
+        (item) => item.id === profile.id,
+      );
+      const target = latestProfile ?? profile;
+      const savedApps = (
+        target.payload.bundle ?? profile.payload.bundle
+      ).selections.map((selection) => selection.app);
       const apps =
         latest.agents
-          ?.filter(
-            (agent) => selectedApps.includes(agent.app) && agent.available,
-          )
+          ?.filter((agent) => savedApps.includes(agent.app) && agent.available)
           .map((agent) => agent.app) ?? [];
-      await profilesApi.captureBundle(profile.name, apps, profile.id);
+      if (apps.length === 0) {
+        throw new Error("profiles.bundle.selectAgents");
+      }
+      await profilesApi.captureBundle(target.name, apps, target.id);
       toast.success(t("profiles.updateSuccess"));
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
     } catch {

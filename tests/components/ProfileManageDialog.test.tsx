@@ -64,11 +64,7 @@ it("explains explicit snapshot updates and edits a named bundle without applying
   const invalidate = vi.spyOn(client, "invalidateQueries");
   render(
     <QueryClientProvider client={client}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   expect(screen.getByText(/新建方案不会自动保存/)).toBeInTheDocument();
@@ -85,7 +81,7 @@ it("explains explicit snapshot updates and edits a named bundle without applying
   await waitFor(() =>
     expect(profilesApi.captureBundle).toHaveBeenCalledWith(
       "工作",
-      ["claude", "codex", "kimi"],
+      ["claude", "codex"],
       "work",
     ),
   );
@@ -103,11 +99,7 @@ it("shows progress immediately and prevents duplicate snapshot refreshes", async
   );
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   const refresh = screen.getByRole("button", {
@@ -123,14 +115,10 @@ it("shows progress immediately and prevents duplicate snapshot refreshes", async
   expect(refresh).toHaveAttribute("aria-busy", "false");
 });
 
-it("replaces the old snapshot scope with all currently selected configured agents", async () => {
+it("updates only the agents already included in a multi-agent profile", async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   fireEvent.click(
@@ -139,11 +127,79 @@ it("replaces the old snapshot scope with all currently selected configured agent
   await waitFor(() =>
     expect(profilesApi.captureBundle).toHaveBeenCalledWith(
       "工作",
-      ["codex", "kimi"],
+      ["claude", "codex"],
       "work",
     ),
   );
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+});
+
+it("updates only the single saved agent instead of expanding to other selected agents", async () => {
+  const data = vi.mocked(useProfilesQuery)().data!;
+  const singleProfile = {
+    ...data,
+    profiles: [
+      {
+        id: "kimi-only",
+        name: "Kimi 单方案",
+        payload: {
+          bundle: {
+            selections: [{ app: "kimi" }],
+          },
+        },
+      },
+    ],
+  } as ReturnType<typeof useProfilesQuery>["data"];
+  vi.mocked(useProfilesQuery).mockReturnValue({
+    data: singleProfile,
+  } as ReturnType<typeof useProfilesQuery>);
+  vi.mocked(profilesApi.list).mockResolvedValue(singleProfile!);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: zh.profiles.bundle.recapture }),
+  );
+  await waitFor(() =>
+    expect(profilesApi.captureBundle).toHaveBeenCalledWith(
+      "Kimi 单方案",
+      ["kimi"],
+      "kimi-only",
+    ),
+  );
+});
+
+it("uses the latest profile selections and skips capture when no saved agent is available", async () => {
+  const data = vi.mocked(useProfilesQuery)().data!;
+  vi.mocked(profilesApi.list).mockResolvedValue({
+    ...data,
+    profiles: [
+      {
+        ...data.profiles[0],
+        payload: {
+          bundle: {
+            selections: [{ app: "kimi" }],
+          },
+        },
+      },
+    ],
+    agents: data.agents!.map((agent) =>
+      agent.app === "kimi" ? { ...agent, available: false } : agent,
+    ),
+  } as NonNullable<ReturnType<typeof useProfilesQuery>["data"]>);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  const refresh = screen.getByRole("button", {
+    name: zh.profiles.bundle.recapture,
+  });
+  fireEvent.click(refresh);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(profilesApi.captureBundle).not.toHaveBeenCalled();
 });
 
 it("preserves the snapshot if the current agent state cannot be read", async () => {
@@ -152,11 +208,7 @@ it("preserves the snapshot if the current agent state cannot be read", async () 
   );
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   const refresh = screen.getByRole("button", {
@@ -180,11 +232,7 @@ it("keeps the rename editor open and explains duplicate profile names", () => {
   } as ReturnType<typeof useProfilesQuery>);
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   fireEvent.click(
@@ -209,11 +257,7 @@ it("keeps a long profile name identifiable and allows cancelling deletion", asyn
   } as ReturnType<typeof useProfilesQuery>);
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   expect(screen.getByTitle(name)).toBeInTheDocument();
@@ -230,11 +274,7 @@ it("keeps a long profile name identifiable and allows cancelling deletion", asyn
 it("shows the snapshot refresh hint on hover without the native tooltip delay", async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   const refresh = screen.getByRole("button", {
@@ -251,11 +291,7 @@ it("opens management without displaying an action tooltip and keeps keyboard hin
   const user = userEvent.setup();
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
   await waitFor(() =>
@@ -283,11 +319,7 @@ it.each([zh.profiles.rename, zh.profiles.delete])(
   async (label) => {
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <ProfileManageDialog
-          isOpen
-          onClose={vi.fn()}
-          selectedApps={["claude", "codex", "kimi"]}
-        />
+        <ProfileManageDialog isOpen onClose={vi.fn()} />
       </QueryClientProvider>,
     );
     const action = screen.getByRole("button", { name: label });
@@ -309,11 +341,7 @@ it("truncates renamed profile names without splitting supplementary characters",
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ProfileManageDialog
-        isOpen
-        onClose={vi.fn()}
-        selectedApps={["claude", "codex", "kimi"]}
-      />
+      <ProfileManageDialog isOpen onClose={vi.fn()} />
     </QueryClientProvider>,
   );
 
