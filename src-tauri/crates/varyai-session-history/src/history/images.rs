@@ -262,10 +262,18 @@ fn markdown_local_path(raw: &str) -> Option<PathBuf> {
         .strip_prefix('<')
         .and_then(|s| s.strip_suffix('>'))
         .unwrap_or(trimmed);
+    fn strip_query(s: &str) -> &str {
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            let end = rest.find(['?', '#']).unwrap_or(rest.len());
+            &s[..4 + end]
+        } else {
+            s.split(['?', '#']).next().unwrap_or(s)
+        }
+    }
     let path_str = if let Some(rest) = unquoted.strip_prefix("file://") {
         let path = rest.strip_prefix("localhost").unwrap_or(rest);
         // Reject non-local hosts or query/fragment noise.
-        let path = path.split(['?', '#']).next().unwrap_or(path);
+        let path = strip_query(path);
         #[cfg(target_os = "windows")]
         let path = path
             .strip_prefix('/')
@@ -283,10 +291,7 @@ fn markdown_local_path(raw: &str) -> Option<PathBuf> {
         } else {
             unquoted
         };
-        before_title
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(before_title)
+        strip_query(before_title)
     };
     if path_str.is_empty() {
         return None;

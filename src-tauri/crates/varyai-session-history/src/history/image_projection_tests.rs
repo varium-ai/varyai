@@ -545,6 +545,10 @@ fn assistant_markdown_raster_images_resolve_only_from_allowed_roots_and_preserve
         .contains("![remote](https://example.invalid/a.png)"));
     assert!(loaded[0].text.contains("![code](outputs/preview.png)"));
     assert!(loaded[0].text.contains("`![inline](outputs/preview.png)`"));
+    assert_eq!(
+        markdown_local_path(r"\\?\C:\fixture\outputs\preview.png?v=1"),
+        Some(PathBuf::from(r"\\?\C:\fixture\outputs\preview.png"))
+    );
 }
 
 #[test]
