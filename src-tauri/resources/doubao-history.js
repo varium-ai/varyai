@@ -250,6 +250,7 @@ async function varyaiDoubaoHistory(input) {
     const imageAttachmentKeys = [];
     const imageSrcShapes = [];
     const imageFieldShapes = [];
+    const imageExtraInnerShapes = [];
     let resolvedImages = 0;
     let failedImages = 0;
     const imageFailureReasons = {};
@@ -549,6 +550,7 @@ async function varyaiDoubaoHistory(input) {
       }
       const texts = [];
       const imageUrls = [];
+      const localImagePaths = [];
       let images = 0;
       if (Array.isArray(row.content_block) && row.content_block.length) {
         for (const block of row.content_block) {
@@ -589,10 +591,25 @@ async function varyaiDoubaoHistory(input) {
                   identifier: describeNestedShape(value?.identifier),
                 });
               }
-              const resolved = await resolveRasterImage(
-                extractImageSource(value),
-              );
-              if (resolved) imageUrls.push(resolved);
+              if (imageExtraInnerShapes.length < 5) {
+                const inner = describeNestedShape(value?.extra?.extra);
+                if (!imageExtraInnerShapes.includes(inner)) {
+                  imageExtraInnerShapes.push(inner);
+                }
+              }
+              const source = extractImageSource(value);
+              if (source) {
+                const resolved = await resolveRasterImage(source);
+                if (resolved) imageUrls.push(resolved);
+              } else if (
+                typeof value?.local_item?.abs_path === "string" &&
+                value.local_item.abs_path.trim()
+              ) {
+                localImagePaths.push(value.local_item.abs_path.trim());
+                countFailure("local_path_pending");
+              } else {
+                countFailure("missing_src");
+              }
             }
           }
         }
@@ -624,6 +641,7 @@ async function varyaiDoubaoHistory(input) {
           text,
           images,
           ...(imageUrls.length ? { imageUrls } : {}),
+          ...(localImagePaths.length ? { localImagePaths } : {}),
         });
       } else {
         skippedEmpty += 1;
@@ -724,6 +742,7 @@ async function varyaiDoubaoHistory(input) {
         ...(imageAttachmentKeys.length ? { imageAttachmentKeys } : {}),
         ...(imageSrcShapes.length ? { imageSrcShapes } : {}),
         ...(imageFieldShapes.length ? { imageFieldShapes } : {}),
+        ...(imageExtraInnerShapes.length ? { imageExtraInnerShapes } : {}),
         ...(resolvedImages || failedImages
           ? {
               imageResolve: {

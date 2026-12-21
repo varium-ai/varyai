@@ -15,13 +15,24 @@ pub struct DesktopPage {
 }
 
 #[derive(Deserialize)]
+struct NativeMessage {
+    role: String,
+    text: String,
+    images: usize,
+    #[serde(default, rename = "imageUrls")]
+    image_urls: Vec<String>,
+    #[serde(default, rename = "localImagePaths")]
+    local_image_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct NativePage {
     outcome: String,
     reason: Option<String>,
     #[serde(default)]
     diagnostics: Option<Value>,
     #[serde(default)]
-    messages: Vec<Message>,
+    messages: Vec<NativeMessage>,
     next: Option<String>,
     #[serde(default)]
     complete: bool,
@@ -46,7 +57,42 @@ fn cursor_valid(cursor: &str) -> bool {
             .is_ok_and(|value| value <= 9_007_199_254_740_991)
 }
 
+fn classify_local_path(path: &Path, grant_roots: &[PathBuf]) -> &'static str {
+    if grant_roots.iter().any(|root| path.starts_with(root)) {
+        return "grant_root";
+    }
+    if path.starts_with(std::env::temp_dir())
+        || path.starts_with("/tmp")
+        || path.starts_with("/private/tmp")
+    {
+        return "temp";
+    }
+    let home = varyai_backend::config::get_home_dir();
+    if path.starts_with(home.join("Downloads")) {
+        return "downloads";
+    }
+    if path.starts_with(home.join("Desktop")) {
+        return "desktop";
+    }
+    if path.starts_with(home.join("Pictures")) {
+        return "pictures";
+    }
+    if path.starts_with(home.join("Documents")) {
+        return "documents";
+    }
+    "other"
+}
+
+#[cfg(test)]
 fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
+    project_with_roots(value, cursor, &[])
+}
+
+fn project_with_roots(
+    value: Value,
+    cursor: Option<&str>,
+    local_roots: &[PathBuf],
+) -> Result<DesktopPage> {
     let page: NativePage = serde_json::from_value(value).map_err(|err| {
         log::warn!("[DoubaoHistory] project failed to deserialize native page: {err}");
         ACCOUNT_ERROR
@@ -103,24 +149,66 @@ fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
         return Err(ACCOUNT_ERROR);
     }
     let mut remaining_image_bytes = 24 * 1024 * 1024usize;
-    let mut messages = page.messages;
-    for message in &mut messages {
+    let mut local_resolved = 0usize;
+    let mut local_rejected: Vec<&'static str> = Vec::new();
+    let mut messages = Vec::with_capacity(page.messages.len());
+    for message in page.messages {
         let mut valid = Vec::new();
-        for url in message.image_urls.drain(..) {
+        for url in message.image_urls {
             if native::valid_image(&url) && url.len() <= remaining_image_bytes {
                 remaining_image_bytes -= url.len();
                 valid.push(url);
             }
         }
-        message.images = message.images.max(valid.len());
-        message.image_urls = valid;
+        for raw in message.local_image_paths {
+            let path = Path::new(&raw);
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || !images::is_raster_extension(path)
+            {
+                if local_rejected.len() < 8 {
+                    local_rejected.push("invalid_path_or_ext");
+                }
+                continue;
+            }
+            let resolved = images::local_image(path, local_roots, &mut remaining_image_bytes);
+            #[cfg(target_os = "macos")]
+            let resolved = resolved.or_else(|| {
+                let s = path.to_str()?;
+                (s.starts_with("/tmp/") || s.starts_with("/var/folders/"))
+                    .then(|| {
+                        images::local_image(
+                            Path::new(&format!("/private{s}")),
+                            local_roots,
+                            &mut remaining_image_bytes,
+                        )
+                    })
+                    .flatten()
+            });
+            if let Some(data_url) = resolved {
+                local_resolved += 1;
+                valid.push(data_url);
+            } else if local_rejected.len() < 8 {
+                local_rejected.push(classify_local_path(path, local_roots));
+            }
+        }
+        messages.push(Message {
+            role: message.role,
+            text: message.text,
+            images: message.images.max(valid.len()),
+            image_urls: valid,
+        });
     }
     log::info!(
-        "[DoubaoHistory] project ok cursor={cursor:?} messages={} next={:?} complete={} preserved={} diagnostics={}",
+        "[DoubaoHistory] project ok cursor={cursor:?} messages={} next={:?} complete={} preserved={} local_resolved={} local_rejected={:?} diagnostics={}",
         messages.len(),
         page.next,
         page.complete,
         page.preserved,
+        local_resolved,
+        local_rejected,
         format_diagnostics(page.diagnostics.as_ref())
     );
     Ok(DesktopPage {
@@ -248,7 +336,13 @@ pub async fn read(
         );
         ACCOUNT_ERROR
     })?;
-    let page = project(value, cursor.as_deref())?;
+    let image_roots = images::roots(
+        &std::iter::once(grant.root.clone())
+            .chain(grant.additional_roots.iter().cloned())
+            .collect::<Vec<_>>(),
+    );
+    let local_roots = images::assistant_roots(&image_roots, None);
+    let page = project_with_roots(value, cursor.as_deref(), &local_roots)?;
     tauri::async_runtime::spawn_blocking(move || {
         if !db
             .get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
@@ -377,5 +471,42 @@ mod tests {
         .unwrap();
         assert_eq!(img_page.messages[0].images, 3);
         assert_eq!(img_page.messages[0].image_urls, vec![valid_png]);
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let png = root.join("local.png");
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("secret.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\ndoubao-local";
+        std::fs::write(&png, png_bytes).unwrap();
+        std::fs::write(&outside, png_bytes).unwrap();
+        let local_page = project_with_roots(
+            json!({
+                "outcome": "ok",
+                "messages": [{
+                    "role": "user",
+                    "text": "",
+                    "images": 2,
+                    "localImagePaths": [png.to_string_lossy(), outside.to_string_lossy()]
+                }],
+                "next": null,
+                "complete": true,
+                "preserved": true
+            }),
+            None,
+            &[root],
+        )
+        .unwrap();
+        assert_eq!(local_page.messages[0].images, 2);
+        assert_eq!(local_page.messages[0].image_urls.len(), 1);
+        assert!(local_page.messages[0].image_urls[0].starts_with("data:image/png;base64,"));
+        let serialized = serde_json::to_string(&local_page).unwrap();
+        assert!(!serialized.contains("localImagePaths"));
+        assert!(!serialized.contains(&png.to_string_lossy().to_string()));
+        assert!(!serialized.contains(&outside.to_string_lossy().to_string()));
     }
 }

@@ -163,7 +163,7 @@ fn attachment_roots(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
+pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
     if !path.is_absolute() {
         return None;
     }
@@ -211,7 +211,7 @@ fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<
     None
 }
 
-fn is_raster_extension(path: &Path) -> bool {
+pub(super) fn is_raster_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
