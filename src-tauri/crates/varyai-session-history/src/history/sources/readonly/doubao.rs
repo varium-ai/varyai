@@ -206,9 +206,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
                     catalogs.insert(PathBuf::from(&name), catalog);
                 }
                 Ok(None) => {
-                    log::info!(
-                        "[DoubaoHistory] entries no catalog loaded profile={name:?}"
-                    );
+                    log::info!("[DoubaoHistory] entries no catalog loaded profile={name:?}");
                 }
                 Err(err) => {
                     log::warn!(

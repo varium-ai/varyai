@@ -199,9 +199,7 @@ async fn discover_in(paths: &[std::path::PathBuf]) -> Option<String> {
             }
         };
         let Some(endpoint) = browser_endpoint(&source) else {
-            log::warn!(
-                "[DoubaoHistory] discover ignored invalid DevToolsActivePort index={index}"
-            );
+            log::warn!("[DoubaoHistory] discover ignored invalid DevToolsActivePort index={index}");
             continue;
         };
         let modified = metadata.modified().ok();

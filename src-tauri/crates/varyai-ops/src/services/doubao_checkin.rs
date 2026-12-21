@@ -589,12 +589,12 @@ pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Resu
         .max_frame_size(None);
     let (mut socket, _) =
         match tokio_tungstenite::connect_async_with_config(endpoint, Some(config), false).await {
-        Ok(pair) => pair,
-        Err(err) => {
-            log::warn!("[DoubaoHistory] CDP connect failed: {err}");
-            return Err(());
-        }
-    };
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!("[DoubaoHistory] CDP connect failed: {err}");
+                return Err(());
+            }
+        };
     let mut next = 0;
     let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({})).await?;
     let Some(target_infos) = targets["targetInfos"].as_array() else {
@@ -621,13 +621,14 @@ pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Resu
             .take(16)
             .map(|t| {
                 let kind = t["type"].as_str().unwrap_or("?");
-                let url = t["url"].as_str().map(sanitize_target_url).unwrap_or_default();
+                let url = t["url"]
+                    .as_str()
+                    .map(sanitize_target_url)
+                    .unwrap_or_default();
                 format!("{kind}:{url}")
             })
             .collect();
-        log::warn!(
-            "[DoubaoHistory] CDP chat target not found; available={available:?}"
-        );
+        log::warn!("[DoubaoHistory] CDP chat target not found; available={available:?}");
         return Err(());
     };
     let attached = rpc(

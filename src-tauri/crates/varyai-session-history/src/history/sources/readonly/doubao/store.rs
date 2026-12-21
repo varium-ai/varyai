@@ -144,16 +144,14 @@ fn bounded(home: &Dir, path: &Path, budget: &mut usize) -> Result<Vec<u8>> {
         );
         return Err("sessionHistory.limit");
     }
-    *budget = budget
-        .checked_sub(buf.len().max(1))
-        .ok_or_else(|| {
-            log::warn!(
-                "[DoubaoHistory] store budget exhausted file={:?} size={}",
-                path.file_name(),
-                buf.len()
-            );
-            "sessionHistory.limit"
-        })?;
+    *budget = budget.checked_sub(buf.len().max(1)).ok_or_else(|| {
+        log::warn!(
+            "[DoubaoHistory] store budget exhausted file={:?} size={}",
+            path.file_name(),
+            buf.len()
+        );
+        "sessionHistory.limit"
+    })?;
     Ok(buf)
 }
 

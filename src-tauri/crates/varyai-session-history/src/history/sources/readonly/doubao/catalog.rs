@@ -133,9 +133,7 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
     let mut unknown_schemas = Vec::new();
     let mut seen_schemas = Vec::new();
     for (seq, bytes) in super::store::current(home, &folder, budget).inspect_err(|&err| {
-        log::warn!(
-            "[DoubaoHistory] catalog store::current failed profile={profile:?}: {err}"
-        );
+        log::warn!("[DoubaoHistory] catalog store::current failed profile={profile:?}: {err}");
     })? {
         let (root, heap) = super::store::payload(&bytes).inspect_err(|&err| {
             log::warn!(
