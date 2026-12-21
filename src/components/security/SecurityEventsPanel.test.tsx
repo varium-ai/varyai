@@ -825,6 +825,103 @@ describe("manual refresh feedback", () => {
     expect(toast.error).toHaveBeenCalledWith("security.refreshFailed");
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it.each(["security_events", "tool_calls"] as const)(
+    "refreshes with loading feedback and clears filters when reset is clicked in %s",
+    async (view) => {
+      vi.useFakeTimers();
+      render(<Harness />);
+      if (view === "tool_calls") {
+        fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
+        choose("toolRisk.eventVerdictFilter", "toolRisk.verdict.uncertain");
+      } else {
+        choose("securityEvents.source", "securityEvents.dlp");
+        fireEvent.change(
+          screen.getByPlaceholderText("security.searchPlaceholder"),
+          { target: { value: "token" } },
+        );
+      }
+      choose("security.allApps", "Codex");
+      choose("security.allRisks", "security.levelHighShort");
+      fireEvent.click(
+        screen.getByRole("button", { name: "security.nextPage" }),
+      );
+      expect(state.query.mock.calls.at(-1)![1]).toBe(2);
+
+      const resetButton = screen.getByRole("button", {
+        name: "security.resetFilters",
+      });
+      const refreshButton = screen.getByRole("button", {
+        name: "security.refreshLogs",
+      });
+      fireEvent.click(resetButton);
+
+      expect(resetButton).toBeDisabled();
+      expect(refreshButton).toBeDisabled();
+      expect(refreshButton).toHaveAttribute("aria-busy", "true");
+      expect(refreshButton.querySelector("svg")).toHaveClass(
+        "lucide-refresh-cw",
+        "animate-spin",
+      );
+      expect(screen.getByTestId("security-events-loading")).toBeInTheDocument();
+      expect(state.reset).toHaveBeenCalledTimes(1);
+      expect(state.refetch).toHaveBeenCalledTimes(1);
+      expect(state.summaryRefetch).toHaveBeenCalledTimes(1);
+      expect(state.countRefetch).toHaveBeenCalledTimes(1);
+      expect(state.query.mock.calls.at(-1)![1]).toBe(1);
+      expect(latestFilter()).toMatchObject({
+        view,
+        eventType: view === "tool_calls" ? "tool_risk" : undefined,
+      });
+      expect(latestFilter().appType).toBeUndefined();
+      expect(latestFilter().riskLevel).toBeUndefined();
+      expect(latestFilter().keyword).toBeUndefined();
+      expect(latestFilter().toolVerdict).toBeUndefined();
+
+      fireEvent.click(resetButton);
+      expect(state.refetch).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(299));
+      expect(resetButton).toBeDisabled();
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(resetButton).toBeEnabled();
+      expect(refreshButton).toBeEnabled();
+      expect(refreshButton).toHaveAttribute("aria-busy", "false");
+      expect(screen.queryByTestId("security-events-loading")).toBeNull();
+    },
+  );
+
+  it("refreshes the list even when reset is clicked with default filters on page one", async () => {
+    vi.useFakeTimers();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(new Date(2026, 9, 21, 23, 59).getTime());
+    const { rerender } = render(<Harness initialRange={{ preset: "today" }} />);
+    const before = { ...latestFilter() };
+    clock.mockReturnValue(new Date(2026, 9, 22, 0, 1).getTime());
+    state.hasUpdates = true;
+    rerender(<Harness initialRange={{ preset: "today" }} />);
+
+    const resetButton = screen.getByRole("button", {
+      name: "security.resetFilters",
+    });
+    const refreshButton = screen.getByRole("button", {
+      name: "security.refreshLogs",
+    });
+    fireEvent.click(resetButton);
+
+    expect(refreshButton).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("security-events-loading")).toBeInTheDocument();
+    expect(state.reset).toHaveBeenCalledTimes(1);
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    expect(state.summaryRefetch).toHaveBeenCalledTimes(1);
+    expect(state.countRefetch).toHaveBeenCalledTimes(1);
+    expect(latestFilter().startTimestamp).toBeGreaterThan(
+      before.startTimestamp!,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(resetButton).toBeEnabled();
+    expect(screen.queryByTestId("security-events-loading")).toBeNull();
+  });
 });
 
 describe("clear action feedback", () => {
