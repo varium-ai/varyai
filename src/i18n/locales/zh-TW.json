@@ -4693,7 +4693,7 @@
     "noUsage": "尚未觀察到請求。請綁定已開啟本機路由的 agent，或使用閘道金鑰傳送請求。",
     "usageRow": "{{requests}} 次請求 · {{tokens}} Token · {{unmetered}} 次未回報用量",
     "lastUsed": "最近請求：{{time}}",
-    "connectHint": "外部客戶端要呼叫共用模型，請先將路由群組發佈到閘道，再為此金鑰授權該路由群組（或包含其成員的模型/其他路由群組）。已接管的客戶端可在「本機 agent」中綁定金鑰。",
+    "connectHint": "外部客戶端可呼叫此金鑰允許的直連供應商模型（vary-provider/...）以及已發佈到閘道的路由群組（可透過 GET /gateway/v1/models 取得清單）。未發佈的路由群組不會暴露。已接管的客戶端可在「本機 agent」中綁定金鑰。",
     "chooseKey": "選擇金鑰",
     "clientProtocol": "客戶端請求協定",
     "exampleHint": "將 YOUR_GATEWAY_KEY 替換為已儲存的金鑰，將 MODEL_ID 替換為允許的模型 ID。",

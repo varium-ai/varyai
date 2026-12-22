@@ -2279,14 +2279,20 @@ pub async fn handle_global(
     let session = match state.intent_runtime.global_snapshot() {
         Ok(Some(menu)) => side_alias
             .as_deref()
-            .and_then(|effective| menu.resolve_group(effective))
-            .filter(|session| {
-                (ingress == RequestIngress::Direct || session.group.enabled)
+            .and_then(|effective| menu.resolve_group_entry(effective))
+            .filter(|(resolved, session)| {
+                (ingress == RequestIngress::Direct
+                    || super::gateway::gateway_exposed(resolved, session))
                     && group_policy.is_none_or(|policy| policy.permits_session(session))
             })
+            .map(|(_, session)| session)
             .or_else(|| {
-                menu.resolve_group(alias)
-                    .filter(|session| ingress == RequestIngress::Direct || session.group.enabled)
+                menu.resolve_group_entry(alias)
+                    .filter(|(resolved, session)| {
+                        ingress == RequestIngress::Direct
+                            || super::gateway::gateway_exposed(resolved, session)
+                    })
+                    .map(|(_, session)| session)
             }),
         Ok(None) => None,
         Err(_) => {

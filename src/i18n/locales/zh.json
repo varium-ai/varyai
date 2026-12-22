@@ -4766,7 +4766,7 @@
     "noUsage": "还没有观察到请求。请绑定已开启本地路由的 agent，或使用网关密钥发送请求。",
     "usageRow": "{{requests}} 次请求 · {{tokens}} Token · {{unmetered}} 次未上报用量",
     "lastUsed": "最近请求：{{time}}",
-    "connectHint": "外部客户端要调用共享模型，请先将路由组发布到网关，再为此密钥授权该路由组（或包含其成员的模型/其他路由组）。已接管的客户端可在「本机 agent」中绑定密钥。",
+    "connectHint": "外部客户端可调用此密钥允许的直连供应商模型（vary-provider/...）以及已发布到网关的路由组（可通过 GET /gateway/v1/models 获取列表）。未发布的路由组不会暴露。已接管的客户端可在「本机 agent」中绑定密钥。",
     "chooseKey": "选择一把密钥",
     "clientProtocol": "客户端请求协议",
     "exampleHint": "把 YOUR_GATEWAY_KEY 替换为保存的密钥，把 MODEL_ID 替换为允许的模型 ID。",

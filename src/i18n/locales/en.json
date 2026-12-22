@@ -4767,7 +4767,7 @@
     "noUsage": "No observed requests yet. Bind an agent with local routing enabled, or send a request with a gateway key.",
     "usageRow": "{{requests}} requests · {{tokens}} tokens · {{unmetered}} without reported usage",
     "lastUsed": "Last request: {{time}}",
-    "connectHint": "To use shared models from an external client, publish a routing group to the gateway and allow the group (or any member model / group containing its members) on this key. For managed agents, bind the key in Local agents.",
+    "connectHint": "External clients can call listed direct provider models (vary-provider/...) and routing groups published to the gateway that this key permits (fetch them with GET /gateway/v1/models). Unpublished routing groups remain excluded. For managed agents, bind the key in Local agents.",
     "chooseKey": "Choose a key",
     "clientProtocol": "Client request protocol",
     "exampleHint": "Replace YOUR_GATEWAY_KEY with the saved secret and MODEL_ID with an allowed model ID.",

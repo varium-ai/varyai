@@ -13,6 +13,7 @@ pub use ingress::{error_code, meter as meter_response, policy_error_for};
 mod bindings;
 mod secrets;
 pub use bindings::{agent_policy_catalog, catalog, codex_model_changed, GroupMemberPolicy};
+pub(crate) use bindings::{display_name, gateway_exposed};
 pub use bindings::{enforce_agent, GatewayCatalog, GatewayUsage};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -440,7 +441,7 @@ impl Database {
             .unwrap_or(0);
         drop(conn);
         let exact = policy.models.iter().any(|m| m == model);
-        let managed = route.filter(|s| s.group.enabled);
+        let managed = route.filter(|s| bindings::gateway_exposed(model, s));
         let group_members = if policy.all_models {
             None
         } else if let Some(session) = managed {
