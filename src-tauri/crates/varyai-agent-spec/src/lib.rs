@@ -6,14 +6,14 @@
 //! `varyai-backend`, `varyai-session-history`) and the renderer manifest IPC
 //! can share one authoritative Agent catalog.
 
-mod catalog;
+mod agents;
 mod error;
 mod flags;
 mod id;
 mod manifest;
 mod security;
 
-pub use catalog::{all_specs, spec_by_id, SPECS};
+pub use agents::{all_specs, spec_by_id, SPECS};
 pub use error::{PluginError, PluginErrorKind, UnknownAgentIdError};
 pub use flags::{AgentFlags, AgentMap};
 pub use id::{AgentId, AgentLifecycle};
@@ -23,5 +23,5 @@ pub use manifest::{
 };
 pub use security::{
     ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle, ToolFieldRule,
-    ToolRiskSchemaEntry, ToolSemanticKind,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
 };

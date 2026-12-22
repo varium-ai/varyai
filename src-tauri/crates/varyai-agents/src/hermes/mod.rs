@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
-    ProjectionContext, SecurityAuditSpec,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter, ProjectionContext,
 };
 use varyai_backend::app_config::MultiAppConfig;
 use varyai_backend::config::ConfigStatus;
@@ -20,7 +19,6 @@ use varyai_backend::services::agent_connections::native::model_string;
 use crate::shared::{config_status_for_file, projections, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["model", "provider"], &["model", "default"]];
-const PRIVATE_HEADERS: &[&str] = &["x-vary-hermes-session-id"];
 
 pub struct HermesPlugin;
 
@@ -35,16 +33,6 @@ impl AgentPlugin for HermesPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: Some("hermes_"),
-            audit_session_prefix: Some("hermes_"),
-            headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
-            private_headers_to_strip: PRIVATE_HEADERS,
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {

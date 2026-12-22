@@ -1,0 +1,75 @@
+use crate::{
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
+    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
+    ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
+    TrashEffectKind,
+};
+
+const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
+    ToolRiskSchemaEntry {
+        tool_name: "Shell",
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "Bash",
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
+    },
+];
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Kimi,
+    aliases: &[],
+    lifecycle: AgentLifecycle::Active,
+    family: None,
+    capabilities: AgentCapabilities {
+        integration: IntegrationKind::ConfigProjection,
+        config_write_mode: ConfigWriteMode::Additive,
+        default_model: ModelControlMode::ConfigField,
+        trash_default: TrashEffectKind::NativeArchive,
+        local_proxy: false,
+        takeover: true,
+        routing_switch: true,
+        shared_catalog: true,
+        mcp: false,
+        skills: false,
+        history_read: true,
+        desktop_restart: true,
+        managed_agent_app: true,
+        default_visible: false,
+    },
+    desktop: Some(DesktopIdentitySpec {
+        macos_bundle_ids: &["com.kimi.code.desktop"],
+        windows_layouts: &[
+            ("Kimi Code", "Kimi Code.exe"),
+            ("KimiCode", "KimiCode.exe"),
+            ("Kimi-Code", "Kimi Code.exe"),
+            ("Kimi-Code", "KimiCode.exe"),
+            ("Kimi Code", "KimiCode.exe"),
+            ("KimiCode", "Kimi Code.exe"),
+        ],
+        launch_arguments: &[],
+    }),
+    gateway: GatewayProfileSpec {
+        gateway_id: "kimi",
+        supports_shared_route: true,
+        dedicated_proxy: true,
+        session_label_prefix: None,
+    },
+    extensions: &[],
+};
+
+pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
+    &SPEC,
+    Some("kimi_"),
+    SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
+    &[],
+    ToolRiskSupport::ProxySchemas {
+        schema_id: "builtin:kimi:tools:v1",
+        schemas: TOOL_SCHEMAS,
+    },
+    ToolCatalogStyle::Standard,
+    true,
+    RuntimeNoticePolicy::SystemReminder,
+);

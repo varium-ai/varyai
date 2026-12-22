@@ -304,30 +304,6 @@ pub fn is_known_client(client: &str) -> bool {
     crate::adapters::schema_for_client(client).is_some()
 }
 
-pub const KNOWN_CLIENTS: &[&str] = &[
-    "claude",
-    "claude_code",
-    "claude-desktop",
-    "codex",
-    "gemini",
-    "openai",
-    "pi",
-    "workbuddy",
-    "workbuddy-ai",
-    "qoder",
-    "kimi",
-    "qwen",
-    "zcode",
-    "deepseek-harness",
-    "t3code",
-    "opencode",
-    "openclaw",
-    "hermes",
-    "grokbuild",
-    "trae",
-    "trae-intl",
-    "doubaowork",
-];
 pub const KNOWN_SOURCES: &[&str] = &["model_response", "client_hook", "mcp_rpc", "client_report"];
 pub const OPERATION_FIELDS: &[&str] = &[
     "/target_path",

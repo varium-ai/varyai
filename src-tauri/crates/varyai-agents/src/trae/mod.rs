@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
-    SecurityAuditSpec,
 };
 use varyai_backend::config::{self, ConfigStatus};
 use varyai_backend::services::agent_connections::{Manager, Status, FAILED};
@@ -38,18 +37,6 @@ impl AgentPlugin for TraeFamilyPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: Some(match self.edition {
-                Edition::China => "trae_cn_",
-                Edition::International => "trae_",
-            }),
-            headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
-            private_headers_to_strip: &[],
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {
