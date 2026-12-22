@@ -12,6 +12,7 @@ export interface AgentConnection {
     | "bridge_pending"
     | "bridge_setup_required"
     | "bridge_sign_in_required"
+    | "bridge_foreign_conflict"
     | "bridge_model_rejected"
     | "bridge_selection_pending"
     | null;
@@ -68,6 +69,13 @@ export interface AgentModelControl {
   pending: boolean;
   applying?: boolean;
 }
+export interface TraeForeignModel {
+  id: string;
+  name?: string | null;
+  displayName?: string | null;
+  baseUrl?: string | null;
+  provider?: string | null;
+}
 export const agentConnectionsApi = {
   get: (app: string) =>
     invoke<AgentConnection>("get_agent_connection", { app }),
@@ -91,4 +99,8 @@ export const agentConnectionsApi = {
     invoke<AgentModelVisibility>("get_agent_model_visibility", { app }),
   setModelVisibility: (app: string, visibility: AgentModelVisibility) =>
     invoke<void>("set_agent_model_visibility", { app, visibility }),
+  listTraeForeignModels: (app: string) =>
+    invoke<TraeForeignModel[]>("list_trae_foreign_models", { app }),
+  removeTraeForeignModels: (app: string, ids: string[]) =>
+    invoke<string[]>("remove_trae_foreign_models", { app, ids }),
 };

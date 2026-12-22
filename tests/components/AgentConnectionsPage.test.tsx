@@ -79,6 +79,8 @@ vi.mock("@/lib/api/agentConnections", () => ({
     restart: vi.fn(),
     modelVisibility: vi.fn(),
     setModelVisibility: vi.fn(),
+    listTraeForeignModels: vi.fn(async () => []),
+    removeTraeForeignModels: vi.fn(async () => []),
   },
 }));
 vi.mock("@/lib/api/proxy", () => ({
