@@ -932,17 +932,22 @@ impl Manager {
                     .transpose()?;
             }
         }
-        if app == "qwen" {
+        if let Some(upgrade) = varyai_agent_spec::AgentId::parse(app)
+            .and_then(|id| id.spec().connection.legacy_json_upgrade)
+        {
             for file in &mut receipt.files {
-                if matches!(file.format, Format::Json) {
-                    file.format = Format::Jsonc;
-                }
-            }
-        }
-        if app == "opencode" {
-            for file in &mut receipt.files {
-                if matches!(file.format, Format::Json5) {
-                    file.format = Format::Jsonc;
+                match upgrade {
+                    varyai_agent_spec::LegacyJsonUpgrade::JsonToJsonc
+                        if matches!(file.format, Format::Json) =>
+                    {
+                        file.format = Format::Jsonc;
+                    }
+                    varyai_agent_spec::LegacyJsonUpgrade::Json5ToJsonc
+                        if matches!(file.format, Format::Json5) =>
+                    {
+                        file.format = Format::Jsonc;
+                    }
+                    _ => {}
                 }
             }
         }

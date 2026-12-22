@@ -1,6 +1,6 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    ConnectionSpec, DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
     RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
     ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
@@ -49,6 +49,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         session_label_prefix: Some("hermes_"),
         security_display_prefix: Some("hermes_"),
     },
+    connection: ConnectionSpec::DEFAULT,
     prompt_filename: Some("SOUL.md"),
     env_conflict_keywords: &[],
     extensions: &["hermes-memory"],

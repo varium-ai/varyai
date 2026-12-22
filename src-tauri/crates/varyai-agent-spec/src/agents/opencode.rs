@@ -1,8 +1,8 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport,
-    ToolSemanticKind, TrashEffectKind,
+    ConnectionSpec, GatewayProfileSpec, IntegrationKind, LegacyJsonUpgrade, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
@@ -46,6 +46,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         dedicated_proxy: false,
         session_label_prefix: Some("opencode_"),
         security_display_prefix: Some("opencode_"),
+    },
+    connection: ConnectionSpec {
+        legacy_json_upgrade: Some(LegacyJsonUpgrade::Json5ToJsonc),
+        ..ConnectionSpec::DEFAULT
     },
     prompt_filename: Some("AGENTS.md"),
     env_conflict_keywords: &[],

@@ -1,8 +1,9 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    DesktopIdentitySpec, EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode,
-    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
-    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
+    ConnectionSpec, DesktopIdentitySpec, EnvConflictKeyword, GatewayProfileSpec, IntegrationKind,
+    ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec,
+    ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
+    TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
@@ -71,6 +72,14 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         dedicated_proxy: false,
         session_label_prefix: Some("codex_"),
         security_display_prefix: None,
+    },
+    connection: ConnectionSpec {
+        profile_files: &[
+            "codex-intent.json",
+            "codex-desktop-freshness.json",
+            "codex-startup-freshness.json",
+        ],
+        ..ConnectionSpec::DEFAULT
     },
     prompt_filename: Some("AGENTS.md"),
     env_conflict_keywords: &[EnvConflictKeyword::Prefix("OPENAI")],

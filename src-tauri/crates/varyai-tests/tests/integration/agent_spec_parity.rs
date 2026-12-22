@@ -120,6 +120,20 @@ fn agent_connections_registries_match_agent_spec() {
             "model_control::supports mismatch for {}",
             id
         );
+        if spec.capabilities.default_model == ModelControlMode::DesktopHelper {
+            assert!(
+                spec.connection.desktop_helper_revision.is_some(),
+                "DesktopHelper agent {} must declare connection.desktop_helper_revision",
+                id
+            );
+        } else {
+            assert!(
+                spec.connection.desktop_helper_revision.is_none()
+                    && spec.connection.desktop_profile_root.is_none(),
+                "non-DesktopHelper agent {} must not declare desktop helper connection metadata",
+                id
+            );
+        }
     }
 }
 

@@ -102,6 +102,48 @@ pub enum EnvConflictKeyword {
     Prefix(&'static str),
 }
 
+/// How a desktop default-model helper locates this Agent's user profile root directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopProfileRoot {
+    /// Shared WorkBuddy configuration directory (respects test overrides).
+    WorkBuddyDir,
+    /// Relative subpath under the user's home directory.
+    HomeSubpath(&'static str),
+}
+
+/// Legacy configuration file format migration performed when loading receipts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyJsonUpgrade {
+    JsonToJsonc,
+    Json5ToJsonc,
+}
+
+/// Declarative client-connection storage and migration metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionSpec {
+    /// Override list of connection profile files relative to `agent-connections/`.
+    /// Empty means the default single `<app>.json` receipt file.
+    pub profile_files: &'static [&'static str],
+    /// Optional model-visibility policy filename relative to `agent-connections/`.
+    pub visibility_file: Option<&'static str>,
+    /// Required adapter revision for desktop default-model helpers.
+    pub desktop_helper_revision: Option<u32>,
+    /// Profile root lookup rule passed to desktop default-model helpers.
+    pub desktop_profile_root: Option<DesktopProfileRoot>,
+    /// Legacy receipt format migration applied when loading existing receipts.
+    pub legacy_json_upgrade: Option<LegacyJsonUpgrade>,
+}
+
+impl ConnectionSpec {
+    pub const DEFAULT: Self = Self {
+        profile_files: &[],
+        visibility_file: None,
+        desktop_helper_revision: None,
+        desktop_profile_root: None,
+        legacy_json_upgrade: None,
+    };
+}
+
 /// Static specification for a single Agent identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentSpec {
@@ -112,6 +154,7 @@ pub struct AgentSpec {
     pub capabilities: AgentCapabilities,
     pub desktop: Option<DesktopIdentitySpec>,
     pub gateway: GatewayProfileSpec,
+    pub connection: ConnectionSpec,
     pub prompt_filename: Option<&'static str>,
     pub env_conflict_keywords: &'static [EnvConflictKeyword],
     pub extensions: &'static [&'static str],
@@ -126,6 +169,11 @@ impl AgentSpec {
     /// Environment variable names/prefixes that can conflict with Vary AI configuration.
     pub const fn env_conflict_keywords(&self) -> &'static [EnvConflictKeyword] {
         self.env_conflict_keywords
+    }
+
+    /// Declarative client-connection storage and migration metadata.
+    pub const fn connection(&self) -> &ConnectionSpec {
+        &self.connection
     }
 }
 

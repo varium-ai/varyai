@@ -1,8 +1,8 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode, ReportToolSchema,
-    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle,
-    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
+    ConnectionSpec, DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec,
+    ToolCatalogStyle, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 use super::shared;
@@ -49,6 +49,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         session_label_prefix: Some("doubaowork_"),
         security_display_prefix: None,
     },
+    connection: ConnectionSpec::DEFAULT,
     prompt_filename: None,
     env_conflict_keywords: &[],
     extensions: &["doubao-checkin"],

@@ -1,6 +1,6 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    ConnectionSpec, DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
     RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
     ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
@@ -52,6 +52,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         session_label_prefix: None,
         security_display_prefix: None,
     },
+    connection: ConnectionSpec::DEFAULT,
     prompt_filename: None,
     env_conflict_keywords: &[],
     extensions: &[],

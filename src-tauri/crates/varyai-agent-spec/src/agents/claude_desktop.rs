@@ -1,6 +1,6 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    ConnectionSpec, DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
     RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport,
     TrashEffectKind,
 };
@@ -39,6 +39,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         dedicated_proxy: false,
         session_label_prefix: None,
         security_display_prefix: None,
+    },
+    connection: ConnectionSpec {
+        visibility_file: Some("claude-desktop-model-visibility.json"),
+        ..ConnectionSpec::DEFAULT
     },
     prompt_filename: None,
     env_conflict_keywords: &[],

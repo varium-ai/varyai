@@ -18,8 +18,9 @@ pub use error::{PluginError, PluginErrorKind, UnknownAgentIdError};
 pub use flags::{AgentFlags, AgentMap};
 pub use id::{AgentId, AgentLifecycle};
 pub use manifest::{
-    AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
+    AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, ConnectionSpec,
+    DesktopIdentitySpec, DesktopProfileRoot, EnvConflictKeyword, GatewayProfileSpec,
+    IntegrationKind, LegacyJsonUpgrade, ModelControlMode, TrashEffectKind,
 };
 pub use security::{
     ClientSessionPolicy, ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec,

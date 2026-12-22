@@ -1,7 +1,7 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, GatewayProfileSpec,
-    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec,
-    ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, ConnectionSpec,
+    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
+    SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
 };
 
 pub(super) const SPEC: AgentSpec = AgentSpec {
@@ -33,6 +33,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         session_label_prefix: None,
         security_display_prefix: None,
     },
+    connection: ConnectionSpec::DEFAULT,
     prompt_filename: None,
     env_conflict_keywords: &[],
     extensions: &[],

@@ -1,7 +1,8 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
-    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy,
-    SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
+    ConnectionSpec, EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport,
+    TrashEffectKind,
 };
 
 use super::shared;
@@ -34,6 +35,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         session_label_prefix: None,
         security_display_prefix: None,
     },
+    connection: ConnectionSpec::DEFAULT,
     prompt_filename: Some("CLAUDE.md"),
     env_conflict_keywords: &[EnvConflictKeyword::Prefix("ANTHROPIC")],
     extensions: &[],
