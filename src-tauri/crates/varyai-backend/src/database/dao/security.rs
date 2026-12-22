@@ -139,6 +139,10 @@ fn validate_security_rule_action(action: &str) -> Result<(), AppError> {
     }
 }
 
+/// Resolves placeholder custom-rule names recorded by the reversible redaction
+/// audit path without relaxing what `restoration_audit` persists.
+pub(super) const RESOLVED_DLP_RULE_NAME_SQL: &str = "COALESCE(CASE WHEN security_audit_logs.rule_category = 'custom' AND security_audit_logs.rule_name = 'Custom security rule' THEN NULLIF((SELECT name FROM security_custom_rules WHERE id = security_audit_logs.rule_id), '') END, security_audit_logs.rule_name)";
+
 impl Database {
     /// Link a native ACK to committed audit rows without changing their original session.
     pub fn link_native_audit_session(
@@ -248,6 +252,8 @@ impl Database {
 
         let mut where_clauses = Vec::new();
         let mut query_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        let keyword_clause =
+            format!("({RESOLVED_DLP_RULE_NAME_SQL} LIKE ? OR matched_snippet_masked LIKE ?)");
 
         if let Some(ref app) = filter.app_type {
             if !app.is_empty() {
@@ -292,7 +298,7 @@ impl Database {
         }
         if let Some(ref kw) = filter.keyword {
             if !kw.is_empty() {
-                where_clauses.push("(rule_name LIKE ? OR matched_snippet_masked LIKE ?)");
+                where_clauses.push(keyword_clause.as_str());
                 let pattern = format!("%{kw}%");
                 query_params.push(Box::new(pattern.clone()));
                 query_params.push(Box::new(pattern));
@@ -321,7 +327,7 @@ impl Database {
 
         let data_sql = format!(
             "SELECT id, timestamp, request_id, app_type, provider_id,
-                    rule_id, rule_name, rule_category, risk_level,
+                    rule_id, {RESOLVED_DLP_RULE_NAME_SQL}, rule_category, risk_level,
                     action_taken, matched_snippet_masked, location,
                     datetime(created_at, 'localtime'), trigger_count, COALESCE(last_seen_at, timestamp), session_id
              FROM security_audit_logs
@@ -722,16 +728,17 @@ impl Database {
             ));
         }
         let conn = lock_conn!(self.extension_connection());
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, timestamp, request_id, app_type, provider_id,
-                    rule_id, rule_name, rule_category, risk_level,
+        let sql = format!(
+            "SELECT id, timestamp, request_id, app_type, provider_id,
+                    rule_id, {RESOLVED_DLP_RULE_NAME_SQL}, rule_category, risk_level,
                     action_taken, matched_snippet_masked, location,
                     datetime(created_at, 'localtime'), trigger_count, COALESCE(last_seen_at, timestamp), session_id
              FROM security_audit_logs
              WHERE id > ?1 AND timestamp >= ?2
-             ORDER BY id ASC LIMIT ?3",
-            )
+             ORDER BY id ASC LIMIT ?3"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
             .map_err(|e| AppError::Database(e.to_string()))?;
         let rows = stmt
             .query_map(params![since_id, mounted_at, limit], |row| {
@@ -1015,6 +1022,70 @@ mod redact_restore_tests {
             Some("redact_restore")
         );
         assert_eq!(db.get_custom_security_rules()?[0].action, "redact_restore");
+        Ok(())
+    }
+
+    #[test]
+    fn custom_rule_placeholder_name_resolves_in_audit_queries_and_notifications(
+    ) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.save_custom_security_rule(&CustomSecurityRule {
+            id: "custom-uuid-1".into(),
+            name: "Custom Test Rule".into(),
+            rule_type: "keyword".into(),
+            pattern: "synthetic-marker".into(),
+            risk_level: "HIGH".into(),
+            action: "redact".into(),
+            enabled: true,
+            description: None,
+            updated_at: 10,
+        })?;
+        db.insert_audit_logs_batch(&[
+            AuditLogEvent {
+                timestamp: 1000,
+                request_id: Some("req-1".into()),
+                session_id: Some("s-1".into()),
+                app_type: "bosagent".into(),
+                provider_id: "p".into(),
+                rule_id: "custom-uuid-1".into(),
+                rule_name: "Custom security rule".into(),
+                rule_category: "custom".into(),
+                risk_level: "HIGH".into(),
+                action_taken: "redact".into(),
+                matched_snippet_masked: "[redacted]".into(),
+                location: None,
+            },
+            AuditLogEvent {
+                timestamp: 1001,
+                request_id: Some("req-2".into()),
+                session_id: Some("s-2".into()),
+                app_type: "bosagent".into(),
+                provider_id: "p".into(),
+                rule_id: "deleted-uuid".into(),
+                rule_name: "Custom security rule".into(),
+                rule_category: "custom".into(),
+                risk_level: "HIGH".into(),
+                action_taken: "redact".into(),
+                matched_snippet_masked: "[redacted]".into(),
+                location: None,
+            },
+        ])?;
+        let filtered = db.get_security_audit_logs(
+            &AuditLogFilter {
+                keyword: Some("Custom Test Rule".into()),
+                ..Default::default()
+            },
+            1,
+            10,
+        )?;
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.items[0].rule_name, "Custom Test Rule");
+        let all = db.get_security_audit_logs(&AuditLogFilter::default(), 1, 10)?;
+        assert_eq!(all.items[0].rule_name, "Custom security rule");
+        assert_eq!(all.items[1].rule_name, "Custom Test Rule");
+        let notified = db.get_security_audit_notification_batch(0, 0, 10)?;
+        assert_eq!(notified[0].rule_name, "Custom Test Rule");
+        assert_eq!(notified[1].rule_name, "Custom security rule");
         Ok(())
     }
 }

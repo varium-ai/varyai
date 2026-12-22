@@ -321,7 +321,10 @@ impl Queries {
                 .replace('_', "\\_");
             let pattern = format!("%{escaped}%");
             dlp.bind(
-                "(rule_name LIKE ? ESCAPE '\\' OR matched_snippet_masked LIKE ? ESCAPE '\\')",
+                &format!(
+                    "({} LIKE ? ESCAPE '\\' OR matched_snippet_masked LIKE ? ESCAPE '\\')",
+                    super::security::RESOLVED_DLP_RULE_NAME_SQL
+                ),
                 pattern.clone(),
             );
             dlp.values.push(Value::Text(pattern));
@@ -570,9 +573,12 @@ fn hydrate(
         }
         let placeholders = vec!["?"; ids.len()].join(",");
         let (table, columns) = if kind == "dlp" {
-            ("security_audit_logs", DLP_COLUMNS)
+            (
+                "security_audit_logs",
+                DLP_COLUMNS.replace("rule_name", super::security::RESOLVED_DLP_RULE_NAME_SQL),
+            )
         } else {
-            ("tool_risk_events", EVENT_COLUMNS)
+            ("tool_risk_events", EVENT_COLUMNS.to_owned())
         };
         let mut stmt = conn.prepare(&format!(
             "SELECT {columns} FROM {table} WHERE id IN ({placeholders})"

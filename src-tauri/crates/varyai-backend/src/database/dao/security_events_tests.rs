@@ -518,3 +518,58 @@ fn redact_restore_is_request_redaction_without_losing_raw_action() {
     assert_eq!(summary.redacted, 1);
     assert_eq!(summary.other, 0);
 }
+
+#[test]
+fn custom_rule_placeholder_resolves_to_rule_name_across_events_and_search() {
+    let db = Database::memory().unwrap();
+    db.save_custom_security_rule(&crate::database::CustomSecurityRule {
+        id: "rule-uuid-bosagent".into(),
+        name: "Synthetic Custom Rule".into(),
+        rule_type: "keyword".into(),
+        pattern: "synthetic-pattern".into(),
+        risk_level: "HIGH".into(),
+        action: "redact".into(),
+        enabled: true,
+        description: None,
+        updated_at: 10,
+    })
+    .unwrap();
+    {
+        let conn = db.extension_connection().lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO security_audit_logs (id, timestamp, app_type, provider_id, rule_id, rule_name, rule_category, risk_level, action_taken, matched_snippet_masked)
+             VALUES
+               (1, 1000, 'bosagent', 'p', 'rule-uuid-bosagent', 'Custom security rule', 'custom', 'HIGH', 'redact', '[redacted]'),
+               (2, 1001, 'codex', 'p', 'rule-uuid-bosagent', 'Synthetic Custom Rule', 'custom', 'HIGH', 'redact', '[redacted]'),
+               (3, 1002, 'bosagent', 'p', 'removed-rule-id', 'Custom security rule', 'custom', 'HIGH', 'redact', '[redacted]'),
+               (4, 1003, 'bosagent', 'p', 'rule-uuid-bosagent', 'Custom security rule', 'pii', 'HIGH', 'redact', '[redacted]');",
+        )
+        .unwrap();
+    }
+    let page = db.get_security_events(&default_filter(), 1, 100).unwrap();
+    let names: Vec<_> = page
+        .items
+        .iter()
+        .map(|item| match &item.record {
+            crate::database::SecurityEventRecord::Dlp(log) => log.rule_name.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "Custom security rule",
+            "Custom security rule",
+            "Synthetic Custom Rule",
+            "Synthetic Custom Rule"
+        ]
+    );
+    let searched = db
+        .get_security_events(
+            &filter(json!({"view":"security_events","keyword":"Synthetic Custom Rule"})),
+            1,
+            100,
+        )
+        .unwrap();
+    assert_eq!(searched.total, 2);
+}
