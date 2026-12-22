@@ -15,7 +15,6 @@ use varyai_backend::services::agent_connections::FAILED;
 
 use crate::shared::{config_status_for_file, projections};
 
-const QODER_MODEL_CONTROL_REVISION: u32 = 2;
 const SELECTION_PATHS: &[&[&str]] = &[&["providers", "varyai", "model"]];
 
 pub struct QoderPlugin;
@@ -78,7 +77,7 @@ impl DefaultModelAdapter for QoderPlugin {
 
     fn desktop_helper(&self) -> Option<DesktopHelperSpec> {
         Some(DesktopHelperSpec {
-            adapter_revision: QODER_MODEL_CONTROL_REVISION,
+            adapter_revision: self.id().spec().connection.desktop_helper_revision?,
             profile_root: None,
         })
     }

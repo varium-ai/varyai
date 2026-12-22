@@ -51,19 +51,19 @@ fn checked_accounting_id<'a>(
     headers: &'a HeaderMap,
     body: &'a Value,
 ) -> Result<Option<&'a str>, ()> {
-    let specific: &[&str] = match agent {
-        "claude" => &["x-claude-code-session-id", "claude-code-session-id"],
-        "claude-desktop" => &["x-claude-code-session-id", "thread-id", "thread_id"],
-        "codex" | "t3code" => &["thread-id"],
-        // Grok's conversation ID survives individual CLI session changes.
-        "grokbuild" if headers.contains_key("x-grok-conv-id") => &["x-grok-conv-id"],
-        "grokbuild" => &["x-grok-session-id"],
-        "opencode" => &["x-opencode-session-id", "x-opencode-session"],
-        "hermes" => &["x-hermes-session-id", "x-vary-hermes-session-id"],
-        "pi" => &["x-vary-pi-session-id"],
-        "qoder" => &["x-qoder-session-id"],
-        "deepseek-harness" => &["x-deepseek-harness-session-id"],
-        _ => &[],
+    let spec = varyai_agent_spec::AgentId::parse(agent)
+        .filter(|id| id.as_str() == agent)
+        .map(|id| varyai_agent_spec::SecurityAuditSpec::default_for(id).session_identity)
+        .unwrap_or(varyai_agent_spec::SessionIdentitySpec::EMPTY);
+    let preferred_override = spec
+        .accounting_preferred_header
+        .filter(|name| headers.contains_key(*name));
+    let specific_owned;
+    let specific: &[&str] = if let Some(preferred) = preferred_override {
+        specific_owned = [preferred];
+        &specific_owned
+    } else {
+        spec.accounting_headers
     };
     let edition = crate::services::trae_bridge::shared::Edition::parse(agent);
     let mut id = None;
@@ -116,22 +116,15 @@ fn checked_accounting_id<'a>(
         "/metadata/session_id",
         "/conversation_id",
         "/metadata/conversation_id",
-    ] {
+    ]
+    .into_iter()
+    .chain(spec.accounting_body_pointers.iter().copied())
+    {
         if let Some(value) = body.pointer(path) {
             accept(value.as_str().ok_or(())?)?;
         }
     }
-    if agent == "gemini" {
-        if let Some(value) = body.pointer("/request/session_id") {
-            accept(value.as_str().ok_or(())?)?;
-        }
-    }
-    if matches!(agent, "trae" | "trae-intl") {
-        if let Some(value) = body.get("chat_session_id") {
-            accept(value.as_str().ok_or(())?)?;
-        }
-    }
-    if matches!(agent, "claude" | "claude-desktop") {
+    if spec.accounting_claude_user_id {
         if let Some((_, session)) = body
             .pointer("/metadata/user_id")
             .and_then(Value::as_str)

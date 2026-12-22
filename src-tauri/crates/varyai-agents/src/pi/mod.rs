@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
-    SecurityAuditSpec,
 };
 use varyai_backend::config::ConfigStatus;
 use varyai_backend::pi_config;
@@ -21,7 +20,6 @@ use varyai_backend::services::agent_connections::{
 use crate::shared::{config_status_for_file, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["defaultProvider"], &["defaultModel"]];
-const PRIVATE_HEADERS: &[&str] = &["x-vary-pi-session-id"];
 
 pub struct PiPlugin;
 
@@ -36,16 +34,6 @@ impl AgentPlugin for PiPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: None,
-            audit_session_prefix: None,
-            headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
-            private_headers_to_strip: PRIVATE_HEADERS,
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {

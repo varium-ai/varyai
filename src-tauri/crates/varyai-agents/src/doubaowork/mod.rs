@@ -3,9 +3,7 @@
 use std::path::PathBuf;
 
 use varyai_agent_spec::{AgentId, IntegrationKind};
-use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, ProjectionContext, SecurityAuditSpec,
-};
+use varyai_backend::agent_plugin::{AgentPlugin, ClientIntegrationAdapter, ProjectionContext};
 use varyai_backend::config::ConfigStatus;
 use varyai_backend::services::agent_connections::FAILED;
 
@@ -20,16 +18,6 @@ impl AgentPlugin for DoubaoWorkPlugin {
 
     fn integration(&self) -> Option<&dyn ClientIntegrationAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: Some("doubaowork_"),
-            audit_session_prefix: Some("doubaowork_"),
-            headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
-            private_headers_to_strip: &[],
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {

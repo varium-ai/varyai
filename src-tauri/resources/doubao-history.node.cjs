@@ -516,3 +516,174 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
     true,
   );
 });
+
+test("resolves RichMediaCard generated image refs and strips card markup", async () => {
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pngDataUrl = `data:image/png;base64,${pngBytes.toString("base64")}`;
+  const fetched = [];
+  const f = fixture({
+    fetchImpl: async (url, options) => {
+      fetched.push({ url, credentials: options?.credentials });
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          pngBytes.buffer.slice(
+            pngBytes.byteOffset,
+            pngBytes.byteOffset + pngBytes.byteLength,
+          ),
+      };
+    },
+    response: {
+      code: 0,
+      data: {
+        messages: [
+          {
+            conversation_id: "123",
+            user_type: 2,
+            index_in_conv: "2",
+            content: "",
+            content_block: [
+              {
+                content: {
+                  text_block: {
+                    text: 'Done.\n\n<RichMediaCard>{"refs":["https://cdn.invalid/gen.png","http://insecure.invalid/bad.png"]}</RichMediaCard>\n\n<RichMediaCard>{not-json}</RichMediaCard>\n\nTail.',
+                  },
+                  thinking_block: { text: "Synthetic private thinking" },
+                  generic_tool_block: { arguments: "Synthetic tool input" },
+                  creation_block: { secret: "must-not-leak" },
+                },
+              },
+            ],
+          },
+        ],
+        has_more: false,
+      },
+    },
+  });
+  const result = await f.read(input);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.messages[0].images, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.messages[0].imageUrls)), [
+    pngDataUrl,
+  ]);
+  assert.equal(result.messages[0].text.includes("cdn.invalid"), false);
+  assert.equal(result.messages[0].text.includes("Done."), true);
+  assert.equal(result.messages[0].text.includes("Tail."), true);
+  assert.equal(result.messages[0].text.includes("{not-json}"), true);
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0].url, "https://cdn.invalid/gen.png");
+  assert.equal(fetched[0].credentials, "omit");
+  assert.equal(result.diagnostics.imageResolve.resolved, 1);
+  assert.equal(result.diagnostics.imageResolve.failed, 1);
+  assert.equal(result.diagnostics.imageResolve.reasons.unsupported_scheme, 1);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(result.diagnostics.otherBlockKeys)),
+    ["creation_block"],
+  );
+  assert.equal(JSON.stringify(result).includes("must-not-leak"), false);
+  assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
+  assert.equal(result.diagnostics.richMediaCards, 1);
+});
+
+test("extracts generated images from gen_image_block without duplicating thumb/origin variants or leaking URLs", async () => {
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pngDataUrl = `data:image/png;base64,${pngBytes.toString("base64")}`;
+  const fetched = [];
+  const f = fixture({
+    fetchImpl: async (url, options) => {
+      fetched.push({ url, credentials: options?.credentials });
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          pngBytes.buffer.slice(
+            pngBytes.byteOffset,
+            pngBytes.byteOffset + pngBytes.byteLength,
+          ),
+      };
+    },
+    response: {
+      code: 0,
+      data: {
+        messages: [
+          {
+            conversation_id: "123",
+            user_type: 2,
+            index_in_conv: "2",
+            content: "",
+            content_block: [
+              { content: { text_block: { text: "Generated image." } } },
+              {
+                content: {
+                  gen_image_block: {
+                    images: [
+                      {
+                        image_thumb: {
+                          url: "https://cdn.invalid/thumb.png?sig=secret",
+                        },
+                        image_ori: {
+                          url: "https://cdn.invalid/origin.png?sig=secret",
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                content: {
+                  rich_media_layout_block: {
+                    refs: ["https://cdn.invalid/dup.png?sig=secret"],
+                  },
+                },
+              },
+            ],
+          },
+          {
+            conversation_id: "123",
+            user_type: 2,
+            index_in_conv: "3",
+            content: "",
+            content_block: [
+              { content: { text_block: { text: "Layout fallback." } } },
+              {
+                content: {
+                  rich_media_layout_block: {
+                    items: [
+                      { url: "https://cdn.invalid/layout.png?sig=secret" },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ],
+        has_more: false,
+      },
+    },
+  });
+  const result = await f.read(input);
+  assert.equal(result.outcome, "ok");
+  assert.equal(result.messages.length, 2);
+  assert.equal(result.messages[0].images, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.messages[0].imageUrls)), [
+    pngDataUrl,
+  ]);
+  assert.equal(result.messages[1].images, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.messages[1].imageUrls)), [
+    pngDataUrl,
+  ]);
+  assert.deepEqual(fetched, [
+    { url: "https://cdn.invalid/origin.png?sig=secret", credentials: "omit" },
+    { url: "https://cdn.invalid/layout.png?sig=secret", credentials: "omit" },
+  ]);
+  assert.equal(JSON.stringify(result).includes("sig=secret"), false);
+  assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
+  assert.equal(Array.isArray(result.diagnostics.genImageShapes), true);
+  assert.equal(Array.isArray(result.diagnostics.richMediaLayoutShapes), true);
+});

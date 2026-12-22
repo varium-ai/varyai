@@ -295,6 +295,14 @@ export const settingsApi = {
     await invoke("open_external", { url });
   },
 
+  async localFileExists(path: string): Promise<boolean> {
+    return await invoke<boolean>("local_file_exists", { path });
+  },
+
+  async revealLocalFile(path: string): Promise<void> {
+    await invoke("reveal_local_file", { path });
+  },
+
   async setAutoLaunch(enabled: boolean): Promise<boolean> {
     return await invoke("set_auto_launch", { enabled });
   },

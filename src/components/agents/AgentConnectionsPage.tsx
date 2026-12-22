@@ -46,6 +46,7 @@ import {
 import { SharedModelPicker } from "@/components/models/SharedModelPicker";
 import { ModelPickerPopoverContent } from "@/components/models/ModelPickerPopoverContent";
 import { AgentModelVisibility } from "./AgentModelVisibility";
+import { TraeSyncControls } from "./TraeSyncControls";
 import { SortableAgentRow } from "./SortableAgentRow";
 import { WorkspaceDragOverlay } from "@/components/WorkspaceDragOverlay";
 import { restrictWorkspaceSort } from "@/lib/workspaceSorting";
@@ -1033,19 +1034,21 @@ export function AgentConnectionsPage({
                   ? "bridgeSelectionPending"
                   : state.recoveryReason === "bridge_sign_in_required"
                     ? "bridgeSignInRequired"
-                    : state.recoveryReason === "bridge_model_rejected"
-                      ? "bridgeModelRejected"
-                      : state.recoveryReason === "bridge_pending"
-                        ? enabled
-                          ? "bridgePending"
-                          : "bridgeCleanupPending"
-                        : state.recoveryReason === "connection_inactive"
-                          ? gateway.data?.running
-                            ? "inactive"
-                            : "gatewayStopped"
-                          : state.recoveryReason === "orphaned"
-                            ? "orphaned"
-                            : "recovery"
+                    : state.recoveryReason === "bridge_foreign_conflict"
+                      ? "bridgeForeignConflict"
+                      : state.recoveryReason === "bridge_model_rejected"
+                        ? "bridgeModelRejected"
+                        : state.recoveryReason === "bridge_pending"
+                          ? enabled
+                            ? "bridgePending"
+                            : "bridgeCleanupPending"
+                          : state.recoveryReason === "connection_inactive"
+                            ? gateway.data?.running
+                              ? "inactive"
+                              : "gatewayStopped"
+                            : state.recoveryReason === "orphaned"
+                              ? "orphaned"
+                              : "recovery"
             : app === "codex" && codexProxyDiagnosticEnabled && codexProxyIssue
               ? "codexProxyBlocked"
               : reloadStatus
@@ -1769,6 +1772,20 @@ export function AgentConnectionsPage({
                   {t(`agentConnections.states.${status}`, { app: name(app) })}
                 </p>
                 <div className="mp-agent-detail-actions">{modelCatalog}</div>
+                <TraeSyncControls
+                  app={app}
+                  appName={name(app)}
+                  desktopStopped={traeStopped}
+                  foreignConflict={
+                    state?.recoveryReason === "bridge_foreign_conflict"
+                  }
+                  enabled={enabled}
+                  onChanged={() => {
+                    void client.invalidateQueries({
+                      queryKey: ["agent-connections"],
+                    });
+                  }}
+                />
               </>
             )}
           </div>
@@ -1776,6 +1793,24 @@ export function AgentConnectionsPage({
         {!compact && doubaoLauncher && (
           <div className="mp-agent-checkin">
             <div className="mp-agent-detail-actions">{doubaoLauncher}</div>
+          </div>
+        )}
+        {!compact && isTrae(app) && (
+          <div className="mp-agent-checkin w-full empty:hidden">
+            <TraeSyncControls
+              app={app}
+              appName={name(app)}
+              desktopStopped={traeStopped}
+              foreignConflict={
+                state?.recoveryReason === "bridge_foreign_conflict"
+              }
+              enabled={enabled}
+              onChanged={() => {
+                void client.invalidateQueries({
+                  queryKey: ["agent-connections"],
+                });
+              }}
+            />
           </div>
         )}
         {openedCheckins.includes(app) && (

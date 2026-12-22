@@ -76,6 +76,121 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> 
     Ok(true)
 }
 
+fn strip_local_query(raw: &str) -> &str {
+    let search_from = if raw.starts_with(r"\\?\") { 4 } else { 0 };
+    match raw[search_from..].find(['?', '#']) {
+        Some(offset) => &raw[..search_from + offset],
+        None => raw,
+    }
+}
+
+pub(crate) fn parse_local_file_path(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let path = if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        parsed.to_file_path().ok()?
+    } else {
+        let stripped = strip_local_query(trimmed);
+        if stripped.is_empty() || stripped.starts_with("//") {
+            return None;
+        }
+        let is_windows_drive = stripped.len() >= 3
+            && stripped.as_bytes()[0].is_ascii_alphabetic()
+            && stripped.as_bytes()[1] == b':'
+            && matches!(stripped.as_bytes()[2], b'\\' | b'/');
+        let is_posix_abs = stripped.starts_with('/');
+        if cfg!(windows) {
+            if !is_windows_drive && !stripped.starts_with(r"\\?\") {
+                return None;
+            }
+        } else if !is_posix_abs {
+            return None;
+        }
+        std::path::PathBuf::from(stripped)
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+/// Check whether an absolute local file path exists without returning filesystem metadata.
+#[tauri::command]
+pub async fn local_file_exists(path: String) -> Result<bool, String> {
+    let Some(resolved) = parse_local_file_path(&path) else {
+        return Ok(false);
+    };
+    tokio::task::spawn_blocking(move || resolved.exists())
+        .await
+        .map_err(|_| "Local path check failed".into())
+}
+
+/// Highlight an existing absolute local file in Finder / Explorer without executing it.
+#[tauri::command]
+pub async fn reveal_local_file(app: AppHandle, path: String) -> Result<bool, String> {
+    let resolved = parse_local_file_path(&path).ok_or_else(|| "Invalid local path".to_string())?;
+    let target = tokio::task::spawn_blocking(move || {
+        resolved
+            .exists()
+            .then_some(resolved)
+            .ok_or_else(|| "Local file not found".to_string())
+    })
+    .await
+    .map_err(|_| "Local path check failed".to_string())??;
+
+    app.opener()
+        .reveal_item_in_dir(&target)
+        .map_err(|_| "Failed to reveal local file".to_string())?;
+
+    Ok(true)
+}
+
+#[cfg(test)]
+mod local_file_tests {
+    use super::parse_local_file_path;
+
+    #[test]
+    fn parses_valid_absolute_paths_and_rejects_unsafe_inputs() {
+        assert!(parse_local_file_path("").is_none());
+        assert!(parse_local_file_path("relative/path.svg").is_none());
+        assert!(parse_local_file_path("//example.invalid/file.svg").is_none());
+        assert!(parse_local_file_path("/tmp/../etc/passwd").is_none());
+        assert!(parse_local_file_path("/tmp/bad\0.svg").is_none());
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                parse_local_file_path("/Users/fixture/pelican.svg?v=1#top")
+                    .as_deref()
+                    .and_then(|p| p.to_str()),
+                Some("/Users/fixture/pelican.svg")
+            );
+            assert_eq!(
+                parse_local_file_path("file:///Users/fixture/my%20file.svg")
+                    .as_deref()
+                    .and_then(|p| p.to_str()),
+                Some("/Users/fixture/my file.svg")
+            );
+            assert!(parse_local_file_path(r"C:\Users\fixture\pelican.svg").is_none());
+        }
+        #[cfg(windows)]
+        {
+            assert!(parse_local_file_path(r"C:\Users\fixture\pelican.svg?v=1").is_some());
+            assert!(parse_local_file_path(r"\\?\C:\Users\fixture\pelican.svg").is_some());
+            assert!(parse_local_file_path("file:///C:/Users/fixture/pelican.svg").is_some());
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
     // Use spawn_blocking to avoid blocking the async runtime

@@ -61,11 +61,9 @@ fn adapter_revision_for(app: &str) -> u32 {
     {
         return helper.adapter_revision;
     }
-    if app == "qoder" {
-        2
-    } else {
-        ADAPTER_REVISION
-    }
+    varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().connection.desktop_helper_revision)
+        .unwrap_or(ADAPTER_REVISION)
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -77,11 +75,16 @@ fn profile_root_for(app: &str) -> Option<PathBuf> {
     {
         return helper.profile_root;
     }
-    match app {
-        "workbuddy" => Some(crate::workbuddy_config::get_workbuddy_dir()),
-        "workbuddy-ai" => Some(crate::config::get_home_dir().join(".workbuddy-ai")),
-        _ => None,
-    }
+    let root = varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().connection.desktop_profile_root)?;
+    Some(match root {
+        varyai_agent_spec::DesktopProfileRoot::WorkBuddyDir => {
+            crate::workbuddy_config::get_workbuddy_dir()
+        }
+        varyai_agent_spec::DesktopProfileRoot::HomeSubpath(subpath) => {
+            crate::config::get_home_dir().join(subpath)
+        }
+    })
 }
 
 #[cfg(any(target_os = "macos", windows, test))]

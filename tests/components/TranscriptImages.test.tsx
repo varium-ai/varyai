@@ -166,4 +166,14 @@ describe("transcript image preview", () => {
         expect(screen.getByRole("button", { name: label })).toBeVisible();
     },
   );
+
+  it("rejects SVG data URLs unless allowSvg is explicitly enabled", () => {
+    const svg = `data:image/svg+xml;base64,${btoa("<svg viewBox='0 0 10 10'></svg>")}`;
+    const view = render(<TranscriptImages urls={[svg]} />);
+    expect(screen.queryByRole("img")).toBeNull();
+    view.rerender(<TranscriptImages urls={[svg]} inline allowSvg />);
+    expect(screen.queryByRole("img")).toBeNull();
+    view.rerender(<TranscriptImages urls={[svg]} allowSvg />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", svg);
+  });
 });

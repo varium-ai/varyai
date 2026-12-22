@@ -149,6 +149,238 @@ async fn withdrawing_gateway_publication_removes_the_group_from_both_gateway_cat
 
 #[tokio::test]
 #[serial_test::serial]
+async fn gateway_catalog_and_inference_expose_direct_provider_models_without_exposing_unpublished_groups(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        database::Database,
+        proxy::{
+            gateway::{KeyPolicy, Period},
+            security::{
+                get_security_runtime, runtime::set_security_runtime_for_test, SecurityRuntimeConfig,
+            },
+            server::ProxyServer,
+            ProxyConfig,
+        },
+        services::intent_routing::menu::direct_id,
+    };
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RestoreSecurity(SecurityRuntimeConfig);
+    impl Drop for RestoreSecurity {
+        fn drop(&mut self) {
+            set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _restore = RestoreSecurity((*get_security_runtime()).clone());
+    set_security_runtime_for_test(SecurityRuntimeConfig::default());
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let fixture = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            Router::new().route(
+                "/responses",
+                post(move || {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(Json(json!({
+                        "id": "synthetic-direct-response",
+                        "object": "response",
+                        "status": "completed",
+                        "model": "exact-model",
+                        "output": []
+                    })))
+                }),
+            ),
+        )
+        .await;
+    });
+
+    let db = Arc::new(Database::memory()?);
+    let all_key = db.create_gateway_key(KeyPolicy {
+        name: "Synthetic all models".into(),
+        models: vec![],
+        all_models: true,
+        token_limit: None,
+        period: Period::Never,
+    })?;
+    let restricted_key = db.create_gateway_key(KeyPolicy {
+        name: "Synthetic restricted".into(),
+        models: vec!["vary-provider/unrelated".into()],
+        all_models: false,
+        token_limit: None,
+        period: Period::Never,
+    })?;
+
+    let mut menu = global_tests::menu(&format!("http://{address}/responses"));
+    let published_alias = global_tests::group().alias();
+    let template = menu
+        .groups
+        .get(&published_alias)
+        .ok_or("synthetic group missing")?
+        .as_ref()
+        .clone();
+
+    let direct_key_id = direct_id("fixture", "exact-model");
+    let direct_alias = format!("vary-provider/{direct_key_id}");
+    let mut direct = template.clone();
+    direct.group.id = direct_key_id.clone();
+    direct.group.name = "Direct model".into();
+    direct.group.enabled = false;
+    direct.group.default_member_id = "direct".into();
+    direct.group.members[0].id = "direct".into();
+    direct.group.model_alias = None;
+    direct.bindings = Arc::default();
+
+    let unlisted_key_id = direct_id("fixture", "unlisted-model");
+    let unlisted_alias = format!("vary-provider/{unlisted_key_id}");
+    let mut unlisted = direct.clone();
+    unlisted.group.id = unlisted_key_id.clone();
+    unlisted.group.members[0].model_id = "unlisted-model".into();
+    unlisted.targets[0].model = "unlisted-model".into();
+    unlisted.bindings = Arc::default();
+
+    let unpublished_id = "unpublished-direct-check";
+    let unpublished_alias = format!("vary-auto/{unpublished_id}");
+    let unpublished_spoof = format!("vary-provider/{unpublished_id}");
+    let mut unpublished = template;
+    unpublished.group.id = unpublished_id.into();
+    unpublished.group.enabled = false;
+    unpublished.group.model_alias = None;
+    unpublished.bindings = Arc::default();
+
+    menu.groups.insert(direct_alias.clone(), Arc::new(direct));
+    menu.groups
+        .insert(unlisted_alias.clone(), Arc::new(unlisted));
+    menu.groups
+        .insert(unpublished_alias.clone(), Arc::new(unpublished));
+    menu.models.insert(
+        global_tests::group().id,
+        MenuModel {
+            alias: published_alias.clone(),
+            label: "Synthetic group".into(),
+            description: "VaryAI routing group",
+            order: 0,
+        },
+    );
+    menu.models.insert(
+        direct_key_id,
+        MenuModel {
+            alias: direct_alias.clone(),
+            label: "exact-model".into(),
+            description: "VaryAI direct provider model",
+            order: 1,
+        },
+    );
+
+    let runtime = Arc::new(Runtime::default());
+    runtime.set_global(menu, db.routing_generation())?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let origin = format!("http://127.0.0.1:{}", info.port);
+
+    let v1: Value = client
+        .get(format!("{origin}/gateway/v1/models"))
+        .bearer_auth(&all_key.secret)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let v1_rows = v1["data"].as_array().ok_or("missing data")?;
+    let v1_ids: Vec<_> = v1_rows
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert!(v1_ids.contains(&published_alias.as_str()));
+    assert!(v1_ids.contains(&direct_alias.as_str()));
+    assert!(!v1_ids.contains(&unlisted_alias.as_str()));
+    assert!(!v1_ids.contains(&unpublished_alias.as_str()));
+    let v1_name = |id: &str| {
+        v1_rows
+            .iter()
+            .find(|row| row["id"].as_str() == Some(id))
+            .and_then(|row| row["display_name"].as_str())
+    };
+    assert_eq!(v1_name(&published_alias), Some("Synthetic global"));
+    assert_eq!(v1_name(&direct_alias), Some("exact-model"));
+
+    let v1beta: Value = client
+        .get(format!("{origin}/gateway/v1beta/models"))
+        .bearer_auth(&all_key.secret)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let v1beta_rows = v1beta["models"].as_array().ok_or("missing models")?;
+    let v1beta_ids: Vec<_> = v1beta_rows
+        .iter()
+        .filter_map(|row| row["name"].as_str().and_then(|n| n.strip_prefix("models/")))
+        .collect();
+    assert!(v1beta_ids.contains(&published_alias.as_str()));
+    assert!(v1beta_ids.contains(&direct_alias.as_str()));
+    assert!(!v1beta_ids.contains(&unlisted_alias.as_str()));
+    assert!(!v1beta_ids.contains(&unpublished_alias.as_str()));
+    let v1beta_name = |id: &str| {
+        let name = format!("models/{id}");
+        v1beta_rows
+            .iter()
+            .find(|row| row["name"].as_str() == Some(name.as_str()))
+            .and_then(|row| row["displayName"].as_str())
+    };
+    assert_eq!(v1beta_name(&published_alias), Some("Synthetic global"));
+    assert_eq!(v1beta_name(&direct_alias), Some("exact-model"));
+
+    // All-models key can call the direct provider model.
+    client
+        .post(format!("{origin}/gateway/v1/responses"))
+        .bearer_auth(&all_key.secret)
+        .json(&json!({"model": direct_alias, "input": "Synthetic direct"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Restricted key that does not allow the direct model is rejected.
+    let forbidden = client
+        .post(format!("{origin}/gateway/v1/responses"))
+        .bearer_auth(&restricted_key.secret)
+        .json(&json!({"model": direct_alias, "input": "Synthetic direct"}))
+        .send()
+        .await?;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Spoofing a vary-provider prefix for an unpublished routing group must fail closed.
+    let spoof = client
+        .post(format!("{origin}/gateway/v1/responses"))
+        .bearer_auth(&all_key.secret)
+        .json(&json!({"model": unpublished_spoof, "input": "Synthetic spoof"}))
+        .send()
+        .await?;
+    assert_eq!(spoof.status(), StatusCode::NOT_FOUND);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    server.stop().await?;
+    fixture.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn stale_codex_publications_reject_before_forwarding_and_recover_with_the_current_version(
 ) -> Result<(), Box<dyn std::error::Error>> {
     crate::proxy::security::runtime::ensure_security_runtime_for_test();

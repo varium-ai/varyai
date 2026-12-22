@@ -53,24 +53,28 @@ impl ModelVisibility {
 }
 impl Manager {
     pub fn profile_paths(&self, app: &str) -> Result<Vec<PathBuf>, String> {
-        if app == "codex" {
-            return Ok(vec![
-                self.root.join("codex-intent.json"),
-                self.root.join("codex-desktop-freshness.json"),
-                self.root.join("codex-startup-freshness.json"),
-            ]);
+        if let Some(spec) = varyai_agent_spec::AgentId::parse(app).map(|id| id.spec()) {
+            if !spec.connection.profile_files.is_empty() {
+                return Ok(spec
+                    .connection
+                    .profile_files
+                    .iter()
+                    .map(|name| self.root.join(name))
+                    .collect());
+            }
+            let mut paths = vec![self.path(app)?];
+            if let Some(file) = spec.connection.visibility_file {
+                paths.push(self.root.join(file));
+            }
+            return Ok(paths);
         }
-        let mut paths = vec![self.path(app)?];
-        if app == "claude-desktop" {
-            paths.push(self.visibility_path(app)?);
-        }
-        Ok(paths)
+        Ok(vec![self.path(app)?])
     }
     fn visibility_path(&self, app: &str) -> Result<PathBuf, String> {
-        if app != "claude-desktop" {
-            return Err(FAILED.into());
-        }
-        Ok(self.root.join("claude-desktop-model-visibility.json"))
+        let file = varyai_agent_spec::AgentId::parse(app)
+            .and_then(|id| id.spec().connection.visibility_file)
+            .ok_or_else(|| FAILED.to_owned())?;
+        Ok(self.root.join(file))
     }
     pub fn model_visibility(&self, app: &str) -> Result<ModelVisibility, String> {
         let policy: ModelVisibility = read(&self.visibility_path(app)?)?
@@ -81,7 +85,9 @@ impl Manager {
         Ok(policy)
     }
     pub(super) fn visibility_for(&self, app: &str) -> Result<ModelVisibility, String> {
-        if app == "claude-desktop" {
+        if varyai_agent_spec::AgentId::parse(app)
+            .is_some_and(|id| id.spec().connection.visibility_file.is_some())
+        {
             self.model_visibility(app)
         } else {
             Ok(ModelVisibility::default())

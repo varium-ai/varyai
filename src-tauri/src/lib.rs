@@ -346,6 +346,8 @@ define_invoke_groups! {
         commands::set_agent_connection,
         commands::reapply_agent_connection,
         commands::restart_agent_connection,
+        commands::list_trae_foreign_models,
+        commands::remove_trae_foreign_models,
     }
     mod dispatch_gateway {
         commands::list_gateway_keys,
@@ -470,6 +472,8 @@ define_invoke_groups! {
         commands::open_notification_settings,
         commands::send_system_notification,
         commands::open_external,
+        commands::local_file_exists,
+        commands::reveal_local_file,
         star_invitation::is_star_invitation_eligible,
         star_invitation::star_varyai_repository,
         commands::get_init_error,

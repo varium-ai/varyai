@@ -1,0 +1,100 @@
+use crate::{
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    ConnectionSpec, EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
+};
+
+const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
+    ToolRiskSchemaEntry {
+        tool_name: "run_shell_command",
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "read_file",
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Read("file_path")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "write_file",
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Write("file_path")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "replace",
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::GeminiReplace),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "web_fetch",
+        field: Some(ToolFieldRule::GeminiWebFetch),
+        semantic: Some(ToolSemanticKind::GeminiFetch),
+    },
+];
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Gemini,
+    aliases: &[],
+    lifecycle: AgentLifecycle::Active,
+    family: None,
+    capabilities: AgentCapabilities {
+        integration: IntegrationKind::LocalProxySwitch,
+        config_write_mode: ConfigWriteMode::Switch,
+        default_model: ModelControlMode::ConfigField,
+        trash_default: TrashEffectKind::NativeRecycle,
+        local_proxy: true,
+        takeover: true,
+        routing_switch: true,
+        shared_catalog: true,
+        mcp: true,
+        skills: true,
+        history_read: true,
+        desktop_restart: false,
+        managed_agent_app: false,
+        default_visible: true,
+    },
+    desktop: None,
+    gateway: GatewayProfileSpec {
+        gateway_id: "gemini",
+        supports_shared_route: true,
+        dedicated_proxy: false,
+        session_label_prefix: None,
+        security_display_prefix: None,
+    },
+    connection: ConnectionSpec::DEFAULT,
+    prompt_filename: Some("GEMINI.md"),
+    env_conflict_keywords: &[
+        EnvConflictKeyword::Prefix("GEMINI"),
+        EnvConflictKeyword::Prefix("GOOGLE_GEMINI"),
+    ],
+    extensions: &[],
+};
+
+pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
+    &SPEC,
+    None,
+    SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
+    &[],
+    ToolRiskSupport::ProxySchemas {
+        schema_id: "builtin:gemini:tools:v1",
+        schemas: TOOL_SCHEMAS,
+    },
+    ToolCatalogStyle::Standard,
+    false,
+    RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::MetadataOnly,
+        client_headers: &[],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &[],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &["/request/session_id"],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
+);

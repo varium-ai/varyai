@@ -189,13 +189,30 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
                                     &policy, id, session, menu,
                                 )
                             })
-                            .map(|session| session.model_entry(id))
+                            .map(|session| {
+                                let mut entry = session.model_entry(id);
+                                entry["display_name"] =
+                                    json!(super::display_name(menu, id, session));
+                                entry
+                            })
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
         if path == "/v1beta/models" {
-            return Json(json!({"models":data.into_iter().map(|model| json!({"name":format!("models/{}", model["id"].as_str().unwrap_or_default()),"displayName":model["id"],"supportedGenerationMethods":["generateContent","streamGenerateContent"]})).collect::<Vec<_>>()})).into_response();
+            return Json(json!({
+                "models": data
+                    .into_iter()
+                    .map(|model| {
+                        json!({
+                            "name": format!("models/{}", model["id"].as_str().unwrap_or_default()),
+                            "displayName": model["display_name"],
+                            "supportedGenerationMethods": ["generateContent", "streamGenerateContent"]
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            }))
+            .into_response();
         }
         return Json(json!({"object":"list","data":data})).into_response();
     }
@@ -252,7 +269,7 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         let route = policy_catalog
             .as_ref()
             .and_then(|menu| menu.groups.get(&policy_model))
-            .filter(|session| session.group.enabled)
+            .filter(|session| super::gateway_exposed(&policy_model, session))
             .map(Arc::as_ref);
         db.authorize_gateway_key_model(
             &secret,

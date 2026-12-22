@@ -6,7 +6,6 @@ use serde_json::Value;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
-    SecurityAuditSpec,
 };
 use varyai_backend::config::ConfigStatus;
 use varyai_backend::openclaw_config;
@@ -19,9 +18,6 @@ const SELECTION_PATHS: &[&[&str]] = &[
     &["agents", "defaults", "model"],
     &["agents", "defaults", "model", "primary"],
 ];
-
-// OpenClaw can persist a user turn several seconds before sending the request.
-const OPENCLAW_REQUEST_DELAY_MS: i64 = 10_000;
 
 pub struct OpenClawPlugin;
 
@@ -36,16 +32,6 @@ impl AgentPlugin for OpenClawPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: None,
-            audit_session_prefix: None,
-            headerless_skew_ms: OPENCLAW_REQUEST_DELAY_MS,
-            private_headers_to_strip: &[],
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {

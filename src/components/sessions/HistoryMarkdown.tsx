@@ -1,7 +1,18 @@
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
+import {
+  isValidElement,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
+import {
+  HistorySvgCodeBlock,
+  sanitizeSvgCodeBlock,
+} from "./HistorySvgCodeBlock";
 import { settingsApi } from "@/lib/api/settings";
 import { splitHistoryMatch } from "./HistoryHighlight";
 import { safeRasterImageUrls, TranscriptImages } from "./TranscriptImages";
@@ -126,6 +137,118 @@ function highlightText(term: string) {
   };
 }
 
+function localFilePath(value: string | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "file:") return null;
+      const decoded = decodeURIComponent(u.pathname);
+      if (/(^|[\\/])\.\.([\\/]|$)/.test(decoded)) return null;
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+  const searchFrom = trimmed.startsWith("\\\\?\\") ? 4 : 0;
+  const cut = trimmed.slice(searchFrom).search(/[?#]/);
+  const stripped = cut >= 0 ? trimmed.slice(0, searchFrom + cut) : trimmed;
+  if (!stripped || stripped.startsWith("//")) return null;
+  const isPosixAbs = stripped.startsWith("/");
+  const isWinAbs =
+    /^[A-Za-z]:[\\/]/.test(stripped) || stripped.startsWith("\\\\?\\");
+  if (!isPosixAbs && !isWinAbs) return null;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(stripped)) return null;
+  return stripped;
+}
+
+function LocalFileLink({
+  path,
+  title,
+  children,
+}: {
+  path: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [exists, setExists] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setExists(false);
+    void settingsApi
+      .localFileExists(path)
+      .then((ok) => {
+        if (active) setExists(Boolean(ok));
+      })
+      .catch(() => {
+        if (active) setExists(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [path]);
+  if (!exists) return <>{children}</>;
+  return (
+    <a
+      href={path}
+      title={title || path}
+      onClick={(event) => {
+        event.preventDefault();
+        void settingsApi.revealLocalFile(path).catch(() => {
+          toast.error(t("notifications.openLinkFailed"));
+        });
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+function svgCodeFromPre(children: ReactNode): string | null {
+  const only = Array.isArray(children)
+    ? children.length === 1
+      ? children[0]
+      : null
+    : children;
+  if (
+    !isValidElement<{ className?: string; children?: ReactNode }>(only) ||
+    only.type !== "code"
+  ) {
+    return null;
+  }
+  const className = only.props.className ?? "";
+  if (!/(?:^|\s)language-(?:svg|xml)(?:\s|$)/i.test(className)) {
+    return null;
+  }
+  const raw = extractText(only.props.children);
+  return sanitizeSvgCodeBlock(raw) ? raw : null;
+}
+
+const REMARK_PLUGINS = [
+  [remarkGfm, { singleTilde: false }] as const,
+  literalLinkText,
+];
+const DEFAULT_REHYPE_PLUGINS = [linkText];
+
+function markdownUrlTransform(url: string, key: string) {
+  return (key === "src" && safeRasterImageUrls([url]).length === 1) ||
+    (key === "href" && localFilePath(url) !== null)
+    ? url
+    : defaultUrlTransform(url);
+}
+
 export function HistoryMarkdown({
   text,
   term,
@@ -134,55 +257,86 @@ export function HistoryMarkdown({
   term?: string;
 }) {
   const { t } = useTranslation();
+  const rehypePlugins = useMemo(
+    () => (term ? [linkText, highlightText(term)] : DEFAULT_REHYPE_PLUGINS),
+    [term],
+  );
+  const components = useMemo(
+    () => ({
+      img: ({ src }: { src?: string }) => {
+        if (
+          typeof src === "string" &&
+          safeRasterImageUrls([src]).length === 1
+        ) {
+          return <TranscriptImages urls={[src]} inline />;
+        }
+        return (
+          <small className="history-image-unavailable">
+            {t("sessionHistory.imagesUnavailable", { count: 1 })}
+          </small>
+        );
+      },
+      pre: ({ children }: { children?: ReactNode }) => {
+        const svg = svgCodeFromPre(children);
+        if (svg !== null) {
+          return (
+            <HistorySvgCodeBlock code={svg}>{children}</HistorySvgCodeBlock>
+          );
+        }
+        return <pre>{children}</pre>;
+      },
+      table: ({ children }: { children?: ReactNode }) => (
+        <div className="history-table-scroll" tabIndex={0}>
+          <table>{children}</table>
+        </div>
+      ),
+      a: ({
+        href,
+        title,
+        children,
+      }: {
+        href?: string;
+        title?: string;
+        children?: ReactNode;
+      }) => {
+        const url = externalUrl(href);
+        if (url) {
+          return (
+            <a
+              href={url}
+              title={title}
+              onClick={(event) => {
+                event.preventDefault();
+                void settingsApi.openExternal(url).catch(() => {
+                  toast.error(t("notifications.openLinkFailed"));
+                });
+              }}
+            >
+              {children}
+            </a>
+          );
+        }
+        const local = localFilePath(href);
+        if (local) {
+          return (
+            <LocalFileLink path={local} title={title}>
+              {children}
+            </LocalFileLink>
+          );
+        }
+        return <>{children}</>;
+      },
+    }),
+    [t],
+  );
   return (
     <div className="history-markdown">
       <Markdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }], literalLinkText]}
+        remarkPlugins={REMARK_PLUGINS as never}
         skipHtml
-        urlTransform={(url, key) =>
-          key === "src" && safeRasterImageUrls([url]).length === 1
-            ? url
-            : defaultUrlTransform(url)
-        }
-        components={{
-          img: ({ src }) => {
-            if (
-              typeof src === "string" &&
-              safeRasterImageUrls([src]).length === 1
-            ) {
-              return <TranscriptImages urls={[src]} inline />;
-            }
-            return (
-              <small className="history-image-unavailable">
-                {t("sessionHistory.imagesUnavailable", { count: 1 })}
-              </small>
-            );
-          },
-          table: ({ children }) => (
-            <div className="history-table-scroll" tabIndex={0}>
-              <table>{children}</table>
-            </div>
-          ),
-          a: ({ href, title, children }) => {
-            const url = externalUrl(href);
-            if (!url) return <>{children}</>;
-            return (
-              <a
-                href={url}
-                title={title}
-                onClick={(event) => {
-                  event.preventDefault();
-                  void settingsApi.openExternal(url).catch(() => {
-                    toast.error(t("notifications.openLinkFailed"));
-                  });
-                }}
-              >
-                {children}
-              </a>
-            );
-          },
-        }}
-        rehypePlugins={term ? [linkText, highlightText(term)] : [linkText]}
+        urlTransform={markdownUrlTransform}
+        components={components}
+        rehypePlugins={rehypePlugins}
       >
         {text}
       </Markdown>

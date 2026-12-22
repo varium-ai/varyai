@@ -11,8 +11,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
-    ProjectionContext, SecurityAuditSpec,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter, ProjectionContext,
 };
 use varyai_backend::app_config::MultiAppConfig;
 use varyai_backend::codex_config;
@@ -38,15 +37,6 @@ impl AgentPlugin for CodexPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
-    }
-
-    fn security_audit(&self) -> SecurityAuditSpec {
-        SecurityAuditSpec {
-            session_label_prefix: Some("codex_"),
-            headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
-            private_headers_to_strip: &[],
-            ..SecurityAuditSpec::default_for(self.id())
-        }
     }
 
     fn config_dir(&self) -> Result<PathBuf, String> {

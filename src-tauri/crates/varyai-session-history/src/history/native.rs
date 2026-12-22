@@ -87,6 +87,29 @@ impl Parsed {
                     "tool_use" | "tool_result" => {
                         self.flush_message(role, &mut parts, &mut images, at);
                         if b["type"] == "tool_use" {
+                            if role == "assistant"
+                                && field(b, "name") == "mcp__visualize__show_widget"
+                                && !self.search_only
+                                && self.export_tools.is_none()
+                                && !self.activity_only
+                            {
+                                if let Some(url) = b["input"]["widget_code"]
+                                    .as_str()
+                                    .and_then(super::svg::sanitize_visualize_svg)
+                                {
+                                    self.complete = false;
+                                    self.turns.push(Turn {
+                                        role: "assistant".into(),
+                                        text: String::new(),
+                                        at: at.into(),
+                                        images: vec![url],
+                                        image_links: vec![],
+                                        direct_codex_content: false,
+                                        inline_body_end: None,
+                                        tool: None,
+                                    });
+                                }
+                            }
                             self.note(
                                 "call",
                                 field(b, "id"),

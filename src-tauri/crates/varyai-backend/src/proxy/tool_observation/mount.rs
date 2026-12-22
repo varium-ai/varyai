@@ -621,6 +621,12 @@ mod workbuddy_tests {
                 "builtin:deepseek-harness:tools:v1",
             ),
             ("t3code", "shell_command", "builtin:t3code:tools:v1"),
+            ("bosagent", "bash", "builtin:bosagent:tools:v1"),
+            (
+                "bosagent",
+                "run_scoped_command",
+                "builtin:bosagent:tools:v1",
+            ),
             ("opencode", "shell", "builtin:opencode:tools:v1"),
             ("opencode", "bash", "builtin:opencode:tools:v1"),
             ("openclaw", "exec", "builtin:openclaw:tools:v1"),
@@ -663,6 +669,32 @@ mod workbuddy_tests {
             )
             .is_empty());
         }
+    }
+
+    #[test]
+    fn bosagent_file_tools_require_valid_path_schema() {
+        let input =
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]});
+        for name in ["read", "write"] {
+            let tool = json!({"type":"function","function":{"name":name,"parameters":input}});
+            let definitions = collect_tool_schemas(&json!({"tools":[tool.clone()]}), "bosagent");
+            assert_eq!(definitions.len(), 1);
+            assert_eq!(definitions[0].name, name);
+            assert_eq!(definitions[0].schema, "builtin:bosagent:tools:v1");
+            assert!(
+                collect_tool_schemas(&json!({"tools":[tool.clone(),tool]}), "bosagent").is_empty()
+            );
+            assert!(collect_tool_schemas(
+                &json!({"tools":[{"type":"function","function":{"name":name,"parameters":{"type":"object","properties":{"path":{"type":"number"}},"required":["path"]}}}]}),
+                "bosagent"
+            )
+            .is_empty());
+        }
+        assert!(collect_tool_schemas(
+            &json!({"tools":[{"type":"function","function":{"name":"edit","parameters":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}}}]}),
+            "bosagent"
+        )
+        .is_empty());
     }
 
     #[test]

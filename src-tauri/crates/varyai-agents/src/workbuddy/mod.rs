@@ -15,8 +15,6 @@ use varyai_backend::{config, config::ConfigStatus, workbuddy_config};
 
 use crate::shared::{config_status_for_file, reasoning};
 
-const WORKBUDDY_MODEL_CONTROL_REVISION: u32 = 3;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkBuddyEdition {
     China,
@@ -218,7 +216,7 @@ impl DefaultModelAdapter for WorkBuddyFamilyPlugin {
 
     fn desktop_helper(&self) -> Option<DesktopHelperSpec> {
         Some(DesktopHelperSpec {
-            adapter_revision: WORKBUDDY_MODEL_CONTROL_REVISION,
+            adapter_revision: self.id().spec().connection.desktop_helper_revision?,
             profile_root: Some(self.edition.profile_root()),
         })
     }

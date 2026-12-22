@@ -24,6 +24,7 @@ mod publish;
 pub mod redactions;
 mod shell;
 pub(crate) mod sources;
+mod svg;
 #[cfg(test)]
 mod tests;
 pub(crate) mod titles;

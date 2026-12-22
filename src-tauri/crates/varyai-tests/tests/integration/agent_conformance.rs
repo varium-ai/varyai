@@ -763,20 +763,75 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
         );
     }
 
-    // 2. Every KNOWN_CLIENTS entry (except non-Agent aliases "claude_code" and "openai")
-    //    resolves to an installed AgentPlugin with a non-None tool_schema_id.
-    for &client in varyai_backend::services::tool_risk::types::KNOWN_CLIENTS {
-        if matches!(client, "claude_code" | "openai") {
-            continue;
-        }
+    // 2. Inverted exhaustive coverage check over AgentId::ALL:
+    //    - Active routed/proxy/takeover Agents must declare explicit tool-risk support
+    //      (never silently fall into ToolRiskSupport::Unsupported).
+    //    - ProxySchemas / NativeHook / Unsupported variants must agree with derived fields
+    //      and client_category mapping in tool_risk::worker.
+    for id in varyai_agent_spec::AgentId::ALL {
+        let spec = id.spec();
+        let audit = varyai_agent_spec::SecurityAuditSpec::default_for(id);
         let plugin = registry
-            .get_by_str(client)
-            .unwrap_or_else(|| panic!("KNOWN_CLIENTS entry '{client}' missing from AgentRegistry"));
-        assert!(
-            plugin.security_audit().tool_schema_id.is_some(),
-            "KNOWN_CLIENTS entry '{client}' must declare tool_schema_id"
+            .get(id)
+            .unwrap_or_else(|| panic!("missing plugin for {id}"));
+        assert_eq!(
+            plugin.security_audit(),
+            audit,
+            "plugin.security_audit() must not drift from varyai-agent-spec for {id}"
         );
+        match audit.tool_risk {
+            varyai_agent_spec::ToolRiskSupport::ProxySchemas { schema_id, schemas } => {
+                assert_eq!(audit.tool_schema_id, Some(schema_id), "{id}");
+                assert_eq!(audit.tool_schemas, schemas, "{id}");
+                assert!(audit.report_tool_schema.is_none(), "{id}");
+                assert!(
+                    audit.has_proxy_tool_schemas(),
+                    "ProxySchemas Agent '{id}' must declare at least one outbound tool field"
+                );
+                assert!(
+                    varyai_backend::services::tool_risk::types::is_known_client(id.as_str()),
+                    "ProxySchemas Agent '{id}' must be recognized by is_known_client"
+                );
+            }
+            varyai_agent_spec::ToolRiskSupport::NativeHook {
+                schema_id,
+                schemas,
+                report,
+            } => {
+                assert_eq!(audit.tool_schema_id, Some(schema_id), "{id}");
+                assert_eq!(audit.tool_schemas, schemas, "{id}");
+                assert_eq!(audit.report_tool_schema, report, "{id}");
+                assert!(!schemas.is_empty(), "{id}");
+                assert!(
+                    !audit.has_proxy_tool_schemas(),
+                    "NativeHook Agent '{id}' must not declare proxy tool catalog fields"
+                );
+                assert!(
+                    varyai_backend::services::tool_risk::types::is_known_client(id.as_str()),
+                    "NativeHook Agent '{id}' must be recognized by is_known_client"
+                );
+            }
+            varyai_agent_spec::ToolRiskSupport::Unsupported(reason) => {
+                assert!(!reason.trim().is_empty(), "{id} needs an explicit reason");
+                assert!(audit.tool_schema_id.is_none(), "{id}");
+                assert!(audit.tool_schemas.is_empty(), "{id}");
+                assert!(audit.report_tool_schema.is_none(), "{id}");
+                assert!(
+                    !(spec.lifecycle == varyai_agent_spec::AgentLifecycle::Active
+                        && (spec.gateway.supports_shared_route
+                            || spec.capabilities.local_proxy
+                            || spec.capabilities.takeover)),
+                    "Active routed/proxy/takeover Agent '{id}' cannot be ToolRiskSupport::Unsupported"
+                );
+            }
+        }
     }
+    assert!(varyai_backend::services::tool_risk::types::is_known_client(
+        "claude_code"
+    ));
+    assert!(varyai_backend::services::tool_risk::types::is_known_client(
+        "openai"
+    ));
 
     // 3. OpenClaw headerless skew window is 10s; default is 3s.
     assert_eq!(

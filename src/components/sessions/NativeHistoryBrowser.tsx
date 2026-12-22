@@ -12,6 +12,7 @@ import {
   LockKeyhole,
   RefreshCw,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useTranslation } from "react-i18next";
@@ -654,8 +655,8 @@ function HistoryBrowserContent({
             ),
           })}
         </span>
-        <label className="history-search history-global-search">
-          <Search />
+        <div role="search" className="history-search history-global-search">
+          <Search aria-hidden="true" />
           <input
             ref={input}
             aria-label={t("sessionHistory.search")}
@@ -665,9 +666,32 @@ function HistoryBrowserContent({
               resetSelection();
               setSearch(e.target.value);
             }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && search) {
+                e.stopPropagation();
+                resetSelection();
+                setSearch("");
+              }
+            }}
           />
-          <kbd aria-hidden="true">{isMac() ? "⌘F" : "Ctrl F"}</kbd>
-        </label>
+          {search ? (
+            <button
+              type="button"
+              className="history-search-clear"
+              aria-label={t("sessionHistory.clearSearch")}
+              title={t("sessionHistory.clearSearch")}
+              onClick={() => {
+                resetSelection();
+                setSearch("");
+                input.current?.focus();
+              }}
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : (
+            <kbd aria-hidden="true">{isMac() ? "⌘F" : "Ctrl F"}</kbd>
+          )}
+        </div>
         <button
           className="history-control"
           onClick={() => {

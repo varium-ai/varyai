@@ -3541,3 +3541,73 @@ fn zcode_list_filters_orphan_and_empty_indexes_but_keeps_text_attachments_and_un
         .unwrap();
     assert_eq!(count, 6);
 }
+
+#[test]
+fn claude_desktop_branch_extracts_sanitized_show_widget_svg_and_preserves_order() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    let rows = [
+        json!({
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": null,
+            "sessionId": "s1",
+            "timestamp": "2026-12-22T02:50:00Z",
+            "message": {"role": "user", "content": "draw a pelican"}
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "sessionId": "s1",
+            "timestamp": "2026-12-22T02:50:01Z",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Drawing:"},
+                    {
+                        "type": "tool_use",
+                        "id": "call-1",
+                        "name": "mcp__visualize__show_widget",
+                        "input": {
+                            "title": "pelican",
+                            "widget_code": r##"<svg width="100%" viewBox="0 0 100 80"><script>alert(1)</script><circle cx="50" cy="40" r="10"/></svg>"##
+                        }
+                    },
+                    {"type": "text", "text": "Done."}
+                ]
+            }
+        }),
+    ];
+    let buf = rows
+        .iter()
+        .map(|r| serde_json::to_string(r).expect("json"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let mut parsed = native::Parsed::empty(true, None);
+    files::claude_branch(
+        Agent::ClaudeDesktop,
+        &mut parsed,
+        buf.as_bytes(),
+        true,
+        "s1",
+    )
+    .expect("claude_branch succeeds");
+    assert!(!parsed.complete);
+    assert_eq!(parsed.turns.len(), 4);
+    assert_eq!(parsed.turns[0].text, "draw a pelican");
+    assert_eq!(parsed.turns[1].text, "Drawing:");
+    assert_eq!(parsed.turns[2].images.len(), 1);
+    assert!(crate::history::svg::valid_svg_data_url(
+        &parsed.turns[2].images[0]
+    ));
+    let b64 = parsed.turns[2].images[0]
+        .strip_prefix("data:image/svg+xml;base64,")
+        .expect("svg prefix");
+    let decoded = String::from_utf8(STANDARD.decode(b64).expect("base64")).expect("utf8");
+    assert!(!decoded.contains("<script"));
+    assert!(decoded.contains(r##"width="100""##));
+    assert!(decoded.contains(r##"height="80""##));
+    assert_eq!(parsed.turns[3].text, "Done.");
+}

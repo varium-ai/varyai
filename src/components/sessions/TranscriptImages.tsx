@@ -12,17 +12,30 @@ export function safeRasterImageUrls(urls: string[]) {
   );
 }
 
+export function safeTranscriptImageUrls(urls: string[]) {
+  return urls.filter((url) =>
+    /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(
+      url,
+    ),
+  );
+}
+
 export function TranscriptImages({
   urls,
   inline = false,
+  allowSvg = false,
 }: {
   urls: string[];
   inline?: boolean;
+  allowSvg?: boolean;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<{ url: string; index: number }>();
   const opener = useRef<HTMLButtonElement | null>(null);
-  const safeUrls = safeRasterImageUrls(urls);
+  const safeUrls =
+    allowSvg && !inline
+      ? safeTranscriptImageUrls(urls)
+      : safeRasterImageUrls(urls);
   const Grid = inline ? "span" : "div";
   return (
     <>

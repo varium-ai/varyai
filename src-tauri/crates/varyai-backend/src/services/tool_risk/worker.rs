@@ -80,12 +80,17 @@ pub fn project_event(obs: &ToolObservation) -> Option<ToolRiskEventInput> {
         source: obs.source.as_str().to_string(),
         stage: obs.stage.as_str().to_string(),
         client_category: obs.tool.client.as_deref().and_then(|client| match client {
-            "claude" | "claude_code" => Some("claude".into()),
-            "claude-desktop" | "codex" | "gemini" | "openai" | "grokbuild" | "pi" | "workbuddy"
-            | "workbuddy-ai" | "qoder" | "kimi" | "qwen" | "zcode" | "deepseek-harness"
-            | "t3code" | "opencode" | "openclaw" | "hermes" | "trae" | "trae-intl"
-            | "doubaowork" => Some(client.into()),
-            _ => None,
+            "claude_code" => Some("claude".into()),
+            "openai" => Some("openai".into()),
+            other => varyai_agent_spec::AgentId::parse(other)
+                .filter(|id| {
+                    id.as_str() == other
+                        && !matches!(
+                            varyai_agent_spec::SecurityAuditSpec::default_for(*id).tool_risk,
+                            varyai_agent_spec::ToolRiskSupport::Unsupported(_)
+                        )
+                })
+                .map(|id| id.as_str().to_string()),
         }),
         operation_category: decision
             .operation_categories
@@ -806,7 +811,7 @@ mod tests {
             }
         }
         let _restore = Restore((*get_tool_risk_runtime()).clone());
-        enable_runtime();
+        tests::enable_runtime();
         let mut runtime = (*get_tool_risk_runtime()).clone();
         runtime.command_lists.push(CommandListEntry {
             id: "synthetic-kubectl-delete".into(),
@@ -833,6 +838,12 @@ mod tests {
                 "builtin:deepseek-harness:tools:v1",
             ),
             ("t3code", "shell_command", "builtin:t3code:tools:v1"),
+            ("bosagent", "bash", "builtin:bosagent:tools:v1"),
+            (
+                "bosagent",
+                "run_scoped_command",
+                "builtin:bosagent:tools:v1",
+            ),
             ("opencode", "shell", "builtin:opencode:tools:v1"),
             ("opencode", "bash", "builtin:opencode:tools:v1"),
             ("openclaw", "exec", "builtin:openclaw:tools:v1"),
@@ -1247,5 +1258,159 @@ mod mixed_hit_regressions {
             );
         }
         set_tool_risk_runtime_for_test(ToolRiskRuntime::default());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn bosagent_read_sensitive_file_projects_and_persists_risky_event() {
+        let db = crate::database::Database::memory().unwrap();
+        db.save_tool_risk_settings(&crate::database::ToolRiskSettings {
+            enabled: true,
+            policy_version: 0,
+        })
+        .unwrap();
+        let policy = db.get_tool_risk_settings().unwrap().policy_version;
+        struct Restore(ToolRiskRuntime);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_tool_risk_runtime_for_test(self.0.clone());
+            }
+        }
+        let _restore = Restore((*get_tool_risk_runtime()).clone());
+        set_tool_risk_runtime_for_test(ToolRiskRuntime::build(
+            true,
+            policy,
+            vec![],
+            &HashMap::new(),
+        ));
+        let mut observation = obs(
+            "read",
+            serde_json::json!({"path": "/tmp/vary-test/app/.env"}),
+        );
+        observation.tool.client = Some("bosagent".into());
+        observation.tool.definition_ref =
+            Some(super::super::adapters::BOSAGENT_TOOLS_SCHEMA.into());
+        observation.correlation.session_id = Some("synthetic-bosagent-session".into());
+        let event = project_event(&observation).expect("bosagent read .env should emit event");
+        assert_eq!(event.client_category.as_deref(), Some("bosagent"));
+        assert_eq!(event.verdict.as_deref(), Some("risky"));
+        assert_eq!(event.risk_category.as_deref(), Some("sensitive_read"));
+        assert_eq!(
+            event.session_id.as_deref(),
+            Some("synthetic-bosagent-session")
+        );
+        assert_eq!(
+            db.insert_current_tool_risk_events_batch(std::slice::from_ref(&event))
+                .unwrap(),
+            1
+        );
+        let stored = db
+            .get_tool_risk_events_filtered(10, 0, Some(Verdict::Risky))
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].client_category.as_deref(), Some("bosagent"));
+        assert_eq!(stored[0].risk_category.as_deref(), Some("sensitive_read"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn client_category_derives_exhaustively_from_agent_spec() {
+        struct Restore(ToolRiskRuntime);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_tool_risk_runtime_for_test(self.0.clone());
+            }
+        }
+        let _restore = Restore((*get_tool_risk_runtime()).clone());
+        set_tool_risk_runtime_for_test(ToolRiskRuntime::build(true, 1, vec![], &HashMap::new()));
+
+        for id in varyai_agent_spec::AgentId::ALL {
+            let audit = varyai_agent_spec::SecurityAuditSpec::default_for(id);
+            match audit.tool_risk {
+                varyai_agent_spec::ToolRiskSupport::ProxySchemas { schema_id, schemas } => {
+                    let entry = schemas
+                        .iter()
+                        .find(|entry| {
+                            matches!(
+                                entry.field,
+                                Some(varyai_agent_spec::ToolFieldRule::Static(_))
+                            ) && entry.semantic.is_some()
+                        })
+                        .unwrap_or_else(|| panic!("{id} missing static proxy tool schema"));
+                    let Some(varyai_agent_spec::ToolFieldRule::Static(field)) = entry.field else {
+                        unreachable!();
+                    };
+                    let input = serde_json::json!({ field: "/tmp/vary-test/app/.env" });
+                    let mut observation = obs(entry.tool_name, input);
+                    observation.tool.client = Some(id.as_str().into());
+                    observation.tool.definition_ref = Some(schema_id.into());
+                    let event = project_event(&observation)
+                        .unwrap_or_else(|| panic!("{id}/{} should project event", entry.tool_name));
+                    assert_eq!(event.client_category.as_deref(), Some(id.as_str()), "{id}");
+                }
+                varyai_agent_spec::ToolRiskSupport::NativeHook {
+                    schema_id, schemas, ..
+                } => {
+                    let entry = &schemas[0];
+                    let mut observation = obs(
+                        entry.tool_name,
+                        serde_json::json!({ "command": "echo synthetic" }),
+                    );
+                    observation.source =
+                        crate::proxy::tool_observation::types::ObservationSource::ClientHook;
+                    observation.stage =
+                        crate::proxy::tool_observation::types::ObservationStage::PreExecution;
+                    observation.tool.client = Some(id.as_str().into());
+                    observation.tool.definition_ref = Some(schema_id.into());
+                    let event = project_event(&observation)
+                        .unwrap_or_else(|| panic!("{id}/{} should project event", entry.tool_name));
+                    assert_eq!(event.client_category.as_deref(), Some(id.as_str()), "{id}");
+                }
+                varyai_agent_spec::ToolRiskSupport::Unsupported(_) => {
+                    let mut observation = obs("Bash", serde_json::json!({ "command": "echo x" }));
+                    observation.tool.client = Some(id.as_str().into());
+                    assert!(
+                        project_event(&observation).is_none(),
+                        "Unsupported Agent {id} must not project events"
+                    );
+                }
+            }
+        }
+        for (raw, expected) in [
+            ("claude_code", Some("claude")),
+            ("openai", Some("openai")),
+            ("claude_desktop", None),
+            ("unknown-client", None),
+        ] {
+            let (tool, schema, input) = match raw {
+                "openai" => (
+                    "shell",
+                    Some("builtin:openai:tools:v1"),
+                    serde_json::json!({ "command": "echo synthetic" }),
+                ),
+                _ => (
+                    "Bash",
+                    Some("builtin:claude:tools:v1"),
+                    serde_json::json!({ "command": "echo synthetic" }),
+                ),
+            };
+            let mut observation = obs(tool, input);
+            observation.tool.client = Some(raw.into());
+            observation.tool.definition_ref = schema.map(str::to_owned);
+            let event = project_event(&observation);
+            match expected {
+                Some(category) => {
+                    assert_eq!(
+                        event
+                            .unwrap_or_else(|| panic!("{raw} should project event"))
+                            .client_category
+                            .as_deref(),
+                        Some(category),
+                        "{raw}"
+                    );
+                }
+                None => assert!(event.is_none(), "{raw} must not project event"),
+            }
+        }
     }
 }

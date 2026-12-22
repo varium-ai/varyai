@@ -139,48 +139,48 @@ pub(in crate::proxy) fn title_session(
         }
         return crate::proxy::tool_observation::types::normalized_session_id(Some(id));
     }
-    let sources: Option<(&[&str], &[&str])> = match agent {
-        "trae" | "trae-intl" => Some((
-            &["x-session-id", "x-conversation-id"],
-            &["/chat_session_id", "/session_id", "/metadata/session_id"],
-        )),
-        "workbuddy" | "workbuddy-ai" => Some((&["x-conversation-id"], &["/metadata/session_id"])),
-        _ => None,
-    };
-    if let Some((names, fields)) = sources {
-        let mut id = None;
-        for raw in names
-            .iter()
-            .flat_map(|name| {
-                headers
-                    .get_all(*name)
-                    .iter()
-                    .map(|value| value.to_str().ok())
-            })
-            .chain(
-                fields
-                    .iter()
-                    .filter_map(|field| body.pointer(field))
-                    .map(Value::as_str),
-            )
-        {
-            let value = crate::proxy::tool_observation::types::normalized_session_id(raw)?;
-            if id.as_ref().is_some_and(|id| id != &value) {
-                return None;
+    let session_spec = varyai_agent_spec::AgentId::parse(agent)
+        .filter(|id| id.as_str() == agent)
+        .map(|id| varyai_agent_spec::SecurityAuditSpec::default_for(id).session_identity);
+    if let Some(spec) = session_spec {
+        if !spec.title_headers.is_empty() || !spec.title_body_pointers.is_empty() {
+            let mut id = None;
+            for raw in spec
+                .title_headers
+                .iter()
+                .flat_map(|name| {
+                    headers
+                        .get_all(*name)
+                        .iter()
+                        .map(|value| value.to_str().ok())
+                })
+                .chain(
+                    spec.title_body_pointers
+                        .iter()
+                        .filter_map(|field| body.pointer(field))
+                        .map(Value::as_str),
+                )
+            {
+                let value = crate::proxy::tool_observation::types::normalized_session_id(raw)?;
+                if id.as_ref().is_some_and(|id| id != &value) {
+                    return None;
+                }
+                id = Some(value);
             }
-            id = Some(value);
+            return id;
         }
-        return id;
     }
     let session = crate::proxy::session::extract_client_session_id(headers, body, agent)?;
-    let id = match agent {
-        "codex" => session.session_id.strip_prefix("codex_")?,
-        "grokbuild" => session.session_id.strip_prefix("grokbuild_")?,
-        "deepseek-harness" => session
+    let id = match session_spec.and_then(|spec| {
+        spec.title_strip_prefix
+            .map(|prefix| (prefix, spec.title_strip_prefix_required))
+    }) {
+        Some((prefix, true)) => session.session_id.strip_prefix(prefix)?,
+        Some((prefix, false)) => session
             .session_id
-            .strip_prefix("deepseek-harness_")
+            .strip_prefix(prefix)
             .unwrap_or(&session.session_id),
-        _ => &session.session_id,
+        None => &session.session_id,
     };
     crate::proxy::tool_observation::types::normalized_session_id(Some(id))
 }

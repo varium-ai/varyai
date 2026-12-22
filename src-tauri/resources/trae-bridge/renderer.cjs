@@ -166,13 +166,70 @@ function createBridge(
   }
   const shortText = (value, limit) =>
     value.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
-  const displayName = (model, provider, used) => {
+  const normalizeDeviceLabel = (raw) => {
+    if (typeof raw !== "string") return "";
+    const cleaned = raw
+      .replace(/[\u0000-\u001F\u007F]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned ? shortText(cleaned, 16).trim() : "";
+  };
+  const isSharedLoopbackEndpoint = (rawUrl, edition) => {
+    try {
+      const url = new URL(rawUrl);
+      const paths =
+        edition === "trae"
+          ? ["/connections/trae/v1/chat/completions"]
+          : edition === "trae-intl"
+            ? ["/connections/trae-intl/v1/chat/completions"]
+            : [
+                "/connections/trae/v1/chat/completions",
+                "/connections/trae-intl/v1/chat/completions",
+              ];
+      return (
+        url.protocol === "http:" &&
+        url.hostname === "127.0.0.1" &&
+        paths.includes(url.pathname) &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash
+      );
+    } catch {
+      return false;
+    }
+  };
+  const allLocalOwnedIds = () => {
+    const ownedIds = new Set();
+    if (
+      typeof storage.length === "number" &&
+      typeof storage.key === "function"
+    ) {
+      for (let index = 0; index < storage.length; index++) {
+        const key = storage.key(index);
+        if (!key?.startsWith("varyai.trae.models.")) continue;
+        const owner = key.slice("varyai.trae.models.".length);
+        for (const row of loadOwned(owner)) ownedIds.add(row.id);
+      }
+      return ownedIds;
+    }
+    for (const row of loadOwned("shared_catalog_connection"))
+      ownedIds.add(row.id);
+    return ownedIds;
+  };
+  const isLocallyOwned = (ownedIds, model) =>
+    ownedIds.has(model.id) || /^VaryAI\/[\w-]+\//.test(model.displayName || "");
+  const displayName = (model, provider, used, deviceLabel) => {
     const label =
       model.displayName?.trim() || model.model.split("/").pop() || model.model;
-    const suffix = ` · ${shortText(provider.trim() || "VaryAI", 32)}`;
+    const providerSuffix = ` · ${shortText(provider.trim() || "VaryAI", 32)}`;
+    const device = normalizeDeviceLabel(deviceLabel);
+    const suffix = device ? `${providerSuffix} · ${device}` : providerSuffix;
     const name = label.endsWith(suffix)
       ? label.slice(0, -suffix.length)
-      : label;
+      : device && label.endsWith(providerSuffix)
+        ? label.slice(0, -providerSuffix.length)
+        : label;
     let index = 1,
       value;
     do {
@@ -201,6 +258,51 @@ function createBridge(
   }
   async function list() {
     return summarizeModels(await readModels());
+  }
+  async function listForeign(edition) {
+    if (edition !== undefined && !["trae", "trae-intl"].includes(edition))
+      throw Error("invalid_edition");
+    const ownedIds = allLocalOwnedIds();
+    await refreshModels();
+    return (await list()).filter(
+      (model) =>
+        model.id &&
+        !isLocallyOwned(ownedIds, model) &&
+        isSharedLoopbackEndpoint(model.baseUrl, edition),
+    );
+  }
+  async function removeForeign(ids, edition) {
+    if (!(await signedIn())) throw Error("sign_in_required");
+    if (edition !== undefined && !["trae", "trae-intl"].includes(edition))
+      throw Error("invalid_edition");
+    if (!Array.isArray(ids)) return { removed: [] };
+    const requested = new Set(
+      ids.filter((id) => typeof id === "string" && id.length > 0),
+    );
+    if (!requested.size) return { removed: [] };
+    const ownedIds = allLocalOwnedIds();
+    await refreshModels();
+    const targets = (await list()).filter(
+      (model) =>
+        model.id &&
+        requested.has(model.id) &&
+        !isLocallyOwned(ownedIds, model) &&
+        isSharedLoopbackEndpoint(model.baseUrl, edition),
+    );
+    for (const target of targets) {
+      const result = await service.updateCustomModel({
+        action: "delete",
+        id: target.id,
+      });
+      if (result.code !== 0) throw modelFailure("remove", result.code);
+    }
+    if (targets.length) {
+      await refreshModels();
+      const deleted = new Set(targets.map((target) => target.id));
+      if ((await list()).some((model) => deleted.has(model.id)))
+        throw modelFailure("remove");
+    }
+    return { removed: targets.map((target) => target.id) };
   }
   async function remove(id) {
     const owned = loadOwned(id);
@@ -304,6 +406,30 @@ function createBridge(
     const proofById = new Map(
       loadVerification(id).map((proof) => [proof.id, proof]),
     );
+    let legacyVerification = {};
+    try {
+      legacyVerification = JSON.parse(
+        storage.getItem(legacyVerificationKey(id)) || "{}",
+      );
+    } catch {}
+    const hasLocalCredentialProof = async (model, candidateId) => {
+      const row = nativeById.get(candidateId);
+      if (!row) return false;
+      if (
+        await credentialMatches(
+          config,
+          model.model,
+          row,
+          proofById.get(candidateId),
+        )
+      )
+        return true;
+      const legacyProof = legacyVerification?.[candidateId];
+      return (
+        typeof legacyProof === "string" &&
+        legacyProof === (await modelVerification(config, model, row))
+      );
+    };
     owned = owned.filter((row) =>
       existing.some((model) => model.id === row.id),
     );
@@ -314,7 +440,7 @@ function createBridge(
     );
     const labels = new Set();
     const desiredLabels = config.models.map((model) =>
-      displayName(model, name, labels),
+      displayName(model, name, labels, config.deviceLabel),
     );
     const plans = [],
       created = [];
@@ -338,7 +464,6 @@ function createBridge(
           (previous && existing.find((m) => m.id === previous.id)) ||
           existing.find((m) => m.id && m.displayName === legacyName);
         if (!match && id === "shared_catalog_connection") {
-          const url = new URL(baseUrl);
           const candidates = existing.filter(
             (m) =>
               m.id &&
@@ -348,24 +473,37 @@ function createBridge(
               m.provider === providerType(config.protocol) &&
               m.displayName === desiredLabels[index],
           );
-          if (
-            url.protocol === "http:" &&
-            url.hostname === "127.0.0.1" &&
-            [
-              "/connections/trae/v1/chat/completions",
-              "/connections/trae-intl/v1/chat/completions",
-            ].includes(url.pathname) &&
-            !url.username &&
-            !url.password &&
-            !url.search &&
-            !url.hash &&
-            candidates.length === 1
-          ) {
-            match = candidates[0];
-            used.delete(match.displayName);
+          if (isSharedLoopbackEndpoint(baseUrl)) {
+            if (candidates.length === 1) {
+              // Recover ownership only when local credential proofs match this device;
+              // never adopt or overwrite an entry synced from another device.
+              if (!(await hasLocalCredentialProof(model, candidates[0].id)))
+                throw Error("foreign_model_conflict");
+              match = candidates[0];
+              used.delete(match.displayName);
+            } else if (candidates.length === 0) {
+              const routeCandidates = existing.filter(
+                (m) =>
+                  m.id &&
+                  !owned.some((row) => row.id === m.id) &&
+                  modelNameMatches(m.name, model.model) &&
+                  m.provider === providerType(config.protocol) &&
+                  isSharedLoopbackEndpoint(m.baseUrl),
+              );
+              if (
+                routeCandidates.length === 1 &&
+                !(await hasLocalCredentialProof(model, routeCandidates[0].id))
+              )
+                throw Error("foreign_model_conflict");
+            }
           }
         }
-        const display_name = displayName(model, name, used);
+        const display_name = displayName(
+          model,
+          name,
+          used,
+          config.deviceLabel,
+        );
         const fields = {
           provider: providerType(config.protocol),
           model_name: model.model,
@@ -494,6 +632,7 @@ function createBridge(
       storage.setItem(verificationKey(id), JSON.stringify(verification));
       return all.filter((m) => wanted.has(m.id));
     } catch (error) {
+      if (error?.message === "foreign_model_conflict") throw error;
       // Roll back newly created entries only. Never remove pre-existing native models.
       await refreshModels();
       const all = await list();
@@ -680,6 +819,8 @@ function createBridge(
     };
   const bridge = {
     list,
+    listForeign: serial(listForeign),
+    removeForeign: serial(removeForeign),
     matches: serial(matches),
     apply: serial((id, name, config) => apply(id, name, config)),
     replace: serial(replace),

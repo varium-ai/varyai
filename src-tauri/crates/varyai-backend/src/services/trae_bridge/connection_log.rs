@@ -68,6 +68,7 @@ pub(super) fn edition_for_directory(path: &std::path::Path) -> Option<Edition> {
 pub(super) fn native_rejection(error: &serde_json::Value) -> (&'static str, Option<i32>) {
     match error.as_str() {
         Some("sign_in_required") => ("sign_in_required", None),
+        Some("foreign_model_conflict") => ("foreign_model_conflict", None),
         Some("unsupported_ide_version") => ("unsupported_ide_version", None),
         Some("model_recovery_unavailable") => ("model_recovery_unavailable", None),
         Some(message) => {

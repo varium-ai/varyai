@@ -251,12 +251,44 @@ async function varyaiDoubaoHistory(input) {
     const imageSrcShapes = [];
     const imageFieldShapes = [];
     const imageExtraInnerShapes = [];
+    const genImageShapes = [];
+    const richMediaLayoutShapes = [];
+    const otherBlockKeys = [];
+    const KNOWN_BLOCK_KEYS = new Set([
+      "text_block",
+      "markdown_block",
+      "attachment_block",
+      "thinking_block",
+      "generic_tool_block",
+    ]);
+    let richMediaCards = 0;
     let resolvedImages = 0;
     let failedImages = 0;
     const imageFailureReasons = {};
     const countFailure = (reason) => {
       failedImages += 1;
       imageFailureReasons[reason] = (imageFailureReasons[reason] || 0) + 1;
+    };
+    const RICH_MEDIA_CARD_RE = /<RichMediaCard>([\s\S]*?)<\/RichMediaCard>/gi;
+    const extractRichMediaCard = (rawText) => {
+      const refs = [];
+      let matched = false;
+      const cleaned = rawText.replace(RICH_MEDIA_CARD_RE, (full, payload) => {
+        const parsed = safeParseObject(payload);
+        if (!parsed || !Array.isArray(parsed.refs)) return full;
+        const urls = parsed.refs
+          .filter((item) => typeof item === "string" && item.trim())
+          .map((item) => item.trim());
+        if (!urls.length) return full;
+        matched = true;
+        richMediaCards += 1;
+        refs.push(...urls);
+        return "";
+      });
+      return {
+        text: matched ? cleaned.replace(/\n{3,}/g, "\n\n").trim() : rawText,
+        refs,
+      };
     };
     const isImageAttachment = (value) =>
       value?.type === "image" || value?.type === 8 || value?.type === "8";
@@ -417,6 +449,151 @@ async function varyaiDoubaoHistory(input) {
       }
       return null;
     };
+    const describeMediaShape = (node, depth = 0) => {
+      if (node == null) return "null";
+      if (Array.isArray(node)) {
+        return node.length
+          ? `array(${node.length})[${describeMediaShape(node[0], depth + 1)}]`
+          : "array(0)";
+      }
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (
+          depth < 3 &&
+          (trimmed.startsWith("{") || trimmed.startsWith("["))
+        ) {
+          try {
+            return `json(${describeMediaShape(JSON.parse(trimmed), depth + 1)})`;
+          } catch {
+            return "string:invalid-json";
+          }
+        }
+        return describeSrcShape(trimmed);
+      }
+      if (typeof node === "object") {
+        if (depth >= 3) return "object(...)";
+        const body = Object.entries(node)
+          .slice(0, 10)
+          .map(
+            ([k, v]) =>
+              `${safeText(k, 32)}:${describeMediaShape(v, depth + 1)}`,
+          )
+          .join(",");
+        return `{${body}}`;
+      }
+      return typeof node;
+    };
+    const PREFERRED_MEDIA_KEYS = [
+      "image_ori",
+      "image_raw",
+      "origin_url",
+      "ori_url",
+      "main_url",
+      "image_url",
+      "url",
+      "uri",
+      "src",
+      "preview_url",
+      "image_thumb",
+      "thumb_url",
+    ];
+    const MEDIA_ARRAY_KEYS = [
+      "creations",
+      "images",
+      "image_list",
+      "items",
+      "refs",
+      "cards",
+      "media_list",
+      "list",
+      "assets",
+      "data",
+    ];
+    const pickImageUrl = (node, depth = 0) => {
+      if (!node || depth > 4) return null;
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (
+          trimmed.startsWith("data:image/") ||
+          trimmed.startsWith("https://")
+        ) {
+          return trimmed;
+        }
+        const parsed = safeParseObject(trimmed);
+        return parsed ? pickImageUrl(parsed, depth + 1) : null;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const found = pickImageUrl(item, depth + 1);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (typeof node !== "object") return null;
+      for (const key of PREFERRED_MEDIA_KEYS) {
+        if (key in node) {
+          const found = pickImageUrl(node[key], depth + 1);
+          if (found) return found;
+        }
+      }
+      return findNestedImageUrl(node, depth);
+    };
+    const extractMediaBlockUrls = (rawNode, out = [], seen = new Set(), depth = 0) => {
+      if (!rawNode || depth > 4 || out.length >= 8) return out;
+      let node = rawNode;
+      if (typeof node === "string") {
+        const trimmed = node.trim();
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+          try {
+            node = JSON.parse(trimmed);
+          } catch {
+            return out;
+          }
+        } else {
+          if (
+            (trimmed.startsWith("data:image/") ||
+              trimmed.startsWith("https://")) &&
+            !seen.has(trimmed)
+          ) {
+            seen.add(trimmed);
+            out.push(trimmed);
+          }
+          return out;
+        }
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          if (out.length >= 8) break;
+          const url = pickImageUrl(item, depth + 1);
+          if (url && !seen.has(url)) {
+            seen.add(url);
+            out.push(url);
+          }
+        }
+        return out;
+      }
+      if (typeof node !== "object") return out;
+      let foundContainer = false;
+      for (const key of MEDIA_ARRAY_KEYS) {
+        if (!(key in node)) continue;
+        const val = node[key];
+        if (
+          Array.isArray(val) ||
+          (typeof val === "string" && val.trim().startsWith("["))
+        ) {
+          foundContainer = true;
+          extractMediaBlockUrls(val, out, seen, depth + 1);
+        }
+      }
+      if (!foundContainer) {
+        const single = pickImageUrl(node, depth);
+        if (single && !seen.has(single)) {
+          seen.add(single);
+          out.push(single);
+        }
+      }
+      return out;
+    };
     const extractImageSource = (attachment) => {
       const candidates = [
         attachment?.src,
@@ -552,11 +729,57 @@ async function varyaiDoubaoHistory(input) {
       const imageUrls = [];
       const localImagePaths = [];
       let images = 0;
+      let richMediaCardImages = 0;
+      let genBlockImages = 0;
+      const layoutFallbackBlocks = [];
       if (Array.isArray(row.content_block) && row.content_block.length) {
         for (const block of row.content_block) {
+          if (block?.content && typeof block.content === "object") {
+            for (const key of Object.keys(block.content)) {
+              if (KNOWN_BLOCK_KEYS.has(key) || otherBlockKeys.length >= 12) {
+                continue;
+              }
+              const safeKey = safeText(key, 40);
+              if (safeKey && !otherBlockKeys.includes(safeKey)) {
+                otherBlockKeys.push(safeKey);
+              }
+            }
+          }
           for (const kind of ["text_block", "markdown_block"]) {
             const value = block?.content?.[kind]?.text;
-            if (typeof value === "string" && value.trim()) texts.push(value);
+            if (typeof value === "string" && value.trim()) {
+              const card = extractRichMediaCard(value);
+              if (card.text) texts.push(card.text);
+              for (const ref of card.refs) {
+                images += 1;
+                richMediaCardImages += 1;
+                const resolved = await resolveRasterImage(ref);
+                if (resolved) imageUrls.push(resolved);
+              }
+            }
+          }
+          if (block?.content?.gen_image_block) {
+            const rawGen = block.content.gen_image_block;
+            if (genImageShapes.length < 4) {
+              const shape = describeMediaShape(rawGen);
+              if (!genImageShapes.includes(shape)) genImageShapes.push(shape);
+            }
+            for (const url of extractMediaBlockUrls(rawGen)) {
+              images += 1;
+              genBlockImages += 1;
+              const resolved = await resolveRasterImage(url);
+              if (resolved) imageUrls.push(resolved);
+            }
+          }
+          if (block?.content?.rich_media_layout_block) {
+            const rawLayout = block.content.rich_media_layout_block;
+            if (richMediaLayoutShapes.length < 4) {
+              const shape = describeMediaShape(rawLayout);
+              if (!richMediaLayoutShapes.includes(shape)) {
+                richMediaLayoutShapes.push(shape);
+              }
+            }
+            layoutFallbackBlocks.push(rawLayout);
           }
           const attachments = block?.content?.attachment_block?.attachments;
           if (Array.isArray(attachments)) {
@@ -627,10 +850,30 @@ async function varyaiDoubaoHistory(input) {
             typeof content.text === "string" &&
             content.text.trim()
           ) {
-            texts.push(content.text);
+            const card = extractRichMediaCard(content.text);
+            if (card.text) texts.push(card.text);
+            for (const ref of card.refs) {
+              images += 1;
+              const resolved = await resolveRasterImage(ref);
+              if (resolved) imageUrls.push(resolved);
+            }
           }
         } catch {
           jsonParseErrors += 1;
+        }
+      }
+      if (
+        !genBlockImages &&
+        !richMediaCardImages &&
+        layoutFallbackBlocks.length
+      ) {
+        const seenLayout = new Set();
+        for (const rawLayout of layoutFallbackBlocks) {
+          for (const url of extractMediaBlockUrls(rawLayout, [], seenLayout)) {
+            images += 1;
+            const resolved = await resolveRasterImage(url);
+            if (resolved) imageUrls.push(resolved);
+          }
         }
       }
       const text = texts.join("\n");
@@ -743,6 +986,10 @@ async function varyaiDoubaoHistory(input) {
         ...(imageSrcShapes.length ? { imageSrcShapes } : {}),
         ...(imageFieldShapes.length ? { imageFieldShapes } : {}),
         ...(imageExtraInnerShapes.length ? { imageExtraInnerShapes } : {}),
+        ...(genImageShapes.length ? { genImageShapes } : {}),
+        ...(richMediaLayoutShapes.length ? { richMediaLayoutShapes } : {}),
+        ...(otherBlockKeys.length ? { otherBlockKeys } : {}),
+        ...(richMediaCards ? { richMediaCards } : {}),
         ...(resolvedImages || failedImages
           ? {
               imageResolve: {

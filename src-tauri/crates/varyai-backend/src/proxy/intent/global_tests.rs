@@ -342,9 +342,9 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
         .collect::<Vec<_>>();
     assert!(v1_ids.contains(&alias.as_str()));
     assert!(v1_ids.contains(&overlapping_alias.as_str()));
+    assert!(v1_ids.contains(&permitted_alias.as_str()));
     assert!(!v1_ids.contains(&published_outside_alias.as_str()));
     assert!(!v1_ids.contains(&outside_alias.as_str()));
-    assert!(!v1_ids.contains(&permitted_alias.as_str()));
     assert!(!v1_ids.contains(&unpublished_alias.as_str()));
     let v1beta_models: Value = client
         .get(format!(
@@ -357,15 +357,26 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
         .error_for_status()?
         .json()
         .await?;
-    let v1beta_ids = v1beta_models["models"]
+    let v1beta_entries = v1beta_models["models"]
         .as_array()
-        .ok_or("missing /gateway/v1beta/models")?
+        .ok_or("missing /gateway/v1beta/models")?;
+    let v1beta_ids = v1beta_entries
         .iter()
-        .filter_map(|entry| entry["displayName"].as_str())
+        .filter_map(|entry| {
+            entry["name"]
+                .as_str()
+                .and_then(|n| n.strip_prefix("models/"))
+        })
         .collect::<Vec<_>>();
     assert!(v1beta_ids.contains(&alias.as_str()));
     assert!(v1beta_ids.contains(&overlapping_alias.as_str()));
+    assert!(v1beta_ids.contains(&permitted_alias.as_str()));
     assert!(!v1beta_ids.contains(&published_outside_alias.as_str()));
+    assert!(!v1beta_ids.contains(&outside_alias.as_str()));
+    assert!(!v1beta_ids.contains(&unpublished_alias.as_str()));
+    assert!(v1beta_entries
+        .iter()
+        .all(|entry| entry["displayName"].as_str().is_some_and(|s| !s.is_empty())));
 
     let external_ok = client
         .post(format!(

@@ -859,7 +859,7 @@ mod tests {
             .await?;
         assert_eq!(
             listed["data"].as_array().ok_or("missing model list")?.len(),
-            8
+            33
         );
         let response = client
             .post(format!("{root}/connections/grokbuild/v1/responses"))

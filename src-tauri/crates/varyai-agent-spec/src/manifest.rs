@@ -80,6 +80,7 @@ pub struct AgentCapabilities {
 pub struct DesktopIdentitySpec {
     pub macos_bundle_ids: &'static [&'static str],
     pub windows_layouts: &'static [(&'static str, &'static str)],
+    pub windows_process_names: &'static [&'static str],
     pub launch_arguments: &'static [&'static str],
 }
 
@@ -91,6 +92,7 @@ pub struct GatewayProfileSpec {
     pub supports_shared_route: bool,
     pub dedicated_proxy: bool,
     pub session_label_prefix: Option<&'static str>,
+    pub security_display_prefix: Option<&'static str>,
 }
 
 /// Environment variable naming rule used to detect conflicting shell/system overrides.
@@ -98,6 +100,48 @@ pub struct GatewayProfileSpec {
 pub enum EnvConflictKeyword {
     Exact(&'static str),
     Prefix(&'static str),
+}
+
+/// How a desktop default-model helper locates this Agent's user profile root directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopProfileRoot {
+    /// Shared WorkBuddy configuration directory (respects test overrides).
+    WorkBuddyDir,
+    /// Relative subpath under the user's home directory.
+    HomeSubpath(&'static str),
+}
+
+/// Legacy configuration file format migration performed when loading receipts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyJsonUpgrade {
+    JsonToJsonc,
+    Json5ToJsonc,
+}
+
+/// Declarative client-connection storage and migration metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionSpec {
+    /// Override list of connection profile files relative to `agent-connections/`.
+    /// Empty means the default single `<app>.json` receipt file.
+    pub profile_files: &'static [&'static str],
+    /// Optional model-visibility policy filename relative to `agent-connections/`.
+    pub visibility_file: Option<&'static str>,
+    /// Required adapter revision for desktop default-model helpers.
+    pub desktop_helper_revision: Option<u32>,
+    /// Profile root lookup rule passed to desktop default-model helpers.
+    pub desktop_profile_root: Option<DesktopProfileRoot>,
+    /// Legacy receipt format migration applied when loading existing receipts.
+    pub legacy_json_upgrade: Option<LegacyJsonUpgrade>,
+}
+
+impl ConnectionSpec {
+    pub const DEFAULT: Self = Self {
+        profile_files: &[],
+        visibility_file: None,
+        desktop_helper_revision: None,
+        desktop_profile_root: None,
+        legacy_json_upgrade: None,
+    };
 }
 
 /// Static specification for a single Agent identity.
@@ -110,40 +154,26 @@ pub struct AgentSpec {
     pub capabilities: AgentCapabilities,
     pub desktop: Option<DesktopIdentitySpec>,
     pub gateway: GatewayProfileSpec,
+    pub connection: ConnectionSpec,
+    pub prompt_filename: Option<&'static str>,
+    pub env_conflict_keywords: &'static [EnvConflictKeyword],
     pub extensions: &'static [&'static str],
 }
 
 impl AgentSpec {
     /// Native system-prompt filename inside this Agent's configuration directory, if supported.
     pub const fn prompt_filename(&self) -> Option<&'static str> {
-        match self.id {
-            AgentId::Claude => Some("CLAUDE.md"),
-            AgentId::Codex
-            | AgentId::GrokBuild
-            | AgentId::OpenCode
-            | AgentId::OpenClaw
-            | AgentId::Pi => Some("AGENTS.md"),
-            AgentId::Gemini => Some("GEMINI.md"),
-            AgentId::Hermes => Some("SOUL.md"),
-            _ => None,
-        }
+        self.prompt_filename
     }
 
     /// Environment variable names/prefixes that can conflict with Vary AI configuration.
     pub const fn env_conflict_keywords(&self) -> &'static [EnvConflictKeyword] {
-        match self.id {
-            AgentId::Claude => &[EnvConflictKeyword::Prefix("ANTHROPIC")],
-            AgentId::Codex => &[EnvConflictKeyword::Prefix("OPENAI")],
-            AgentId::Gemini => &[
-                EnvConflictKeyword::Prefix("GEMINI"),
-                EnvConflictKeyword::Prefix("GOOGLE_GEMINI"),
-            ],
-            AgentId::GrokBuild => &[
-                EnvConflictKeyword::Exact("XAI_API_KEY"),
-                EnvConflictKeyword::Exact("GROK_DEFAULT_MODEL"),
-            ],
-            _ => &[],
-        }
+        self.env_conflict_keywords
+    }
+
+    /// Declarative client-connection storage and migration metadata.
+    pub const fn connection(&self) -> &ConnectionSpec {
+        &self.connection
     }
 }
 
@@ -173,6 +203,8 @@ pub struct AgentManifestGateway {
     pub dedicated_proxy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_label_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_display_prefix: Option<String>,
 }
 
 impl From<&AgentSpec> for AgentManifest {
@@ -192,6 +224,7 @@ impl From<&AgentSpec> for AgentManifest {
                 supports_shared_route: spec.gateway.supports_shared_route,
                 dedicated_proxy: spec.gateway.dedicated_proxy,
                 session_label_prefix: spec.gateway.session_label_prefix.map(str::to_owned),
+                security_display_prefix: spec.gateway.security_display_prefix.map(str::to_owned),
             },
             extensions: spec.extensions.iter().map(|s| (*s).to_owned()).collect(),
         }

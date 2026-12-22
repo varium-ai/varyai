@@ -27,6 +27,19 @@ fn direct_alias(provider_id: &str, model_id: &str) -> String {
     format!("vary-provider/{}", direct_id(provider_id, model_id))
 }
 
+pub(crate) fn display_name(menu: &Menu, alias: &str, session: &Session) -> String {
+    if alias.starts_with("vary-provider/") {
+        if let Some(model) = menu.models.values().find(|model| model.alias == alias) {
+            return model.label.clone();
+        }
+    }
+    session.group.name.clone()
+}
+
+pub(crate) fn gateway_exposed(alias: &str, session: &Session) -> bool {
+    session.group.enabled || alias.starts_with("vary-provider/")
+}
+
 impl GroupMemberPolicy {
     pub fn allows(&self, provider_id: &str, model_id: &str) -> bool {
         self.models.contains(&direct_alias(provider_id, model_id))
@@ -115,7 +128,7 @@ impl GroupMemberPolicy {
         session: &Session,
         catalog: &Menu,
     ) -> bool {
-        if !session.group.enabled {
+        if !gateway_exposed(alias, session) {
             return false;
         }
         if policy.all_models || policy.models.iter().any(|model| model == alias) {
@@ -284,9 +297,7 @@ impl Database {
         drop(conn);
         let requested = alias.unwrap_or(model);
         let exact = policy.models.iter().any(|m| m == model || m == requested);
-        let managed = route.filter(|s| {
-            temporary_route || s.group.enabled || requested.starts_with("vary-provider/")
-        });
+        let managed = route.filter(|s| temporary_route || gateway_exposed(requested, s));
         let group_members = if policy.all_models {
             None
         } else if let Some(session) = managed {

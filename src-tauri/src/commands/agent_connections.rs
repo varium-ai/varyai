@@ -721,6 +721,32 @@ async fn reapply_agent_connection_inner(
             .to_owned()
         })
 }
+
+#[tauri::command]
+pub(crate) async fn list_trae_foreign_models(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<Vec<crate::services::trae_bridge::shared::ForeignModel>, String> {
+    let edition = Edition::parse(&app).ok_or(FAILED)?;
+    let manager = state.proxy_service.agent_connections.clone();
+    tokio::task::spawn_blocking(move || manager.bridge_for(edition).list_foreign_models())
+        .await
+        .map_err(|_| FAILED)?
+}
+
+#[tauri::command]
+pub(crate) async fn remove_trae_foreign_models(
+    state: State<'_, AppState>,
+    app: String,
+    ids: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let edition = Edition::parse(&app).ok_or(FAILED)?;
+    let _guard = state.proxy_service.lock_switch_for_app(edition.app()).await;
+    let manager = state.proxy_service.agent_connections.clone();
+    tokio::task::spawn_blocking(move || manager.bridge_for(edition).remove_foreign_models(&ids))
+        .await
+        .map_err(|_| FAILED)?
+}
 #[tauri::command]
 pub(crate) async fn get_agent_model_catalog(
     state: State<'_, AppState>,

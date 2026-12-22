@@ -586,6 +586,57 @@ pub(super) fn message(
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
+    if role == "assistant" {
+        if let Some(parts) = content.as_array() {
+            let has_widget = parts.iter().any(|p| {
+                field(p, "type") == Some("tool_use")
+                    && field(p, "name") == Some("mcp__visualize__show_widget")
+            });
+            if has_widget {
+                let mut texts = Vec::new();
+                for p in parts {
+                    if field(p, "type") == Some("tool_use")
+                        && field(p, "name") == Some("mcp__visualize__show_widget")
+                    {
+                        if let Some(url) = p
+                            .pointer("/input/widget_code")
+                            .and_then(Value::as_str)
+                            .and_then(crate::history::svg::sanitize_visualize_svg)
+                        {
+                            if !texts.is_empty() {
+                                push_text(parsed, role, &texts.join("\n"), at);
+                                texts.clear();
+                            }
+                            parsed.complete = false;
+                            parsed.turns.push(Turn {
+                                role: role.into(),
+                                text: String::new(),
+                                at: at.unwrap_or_default().into(),
+                                images: vec![url],
+                                image_links: vec![],
+                                direct_codex_content: false,
+                                inline_body_end: None,
+                                tool: None,
+                            });
+                        }
+                    } else if p.get("thought").is_none_or(|v| v != true)
+                        && matches!(
+                            field(p, "type"),
+                            None | Some("text" | "input_text" | "output_text")
+                        )
+                    {
+                        if let Some(text) = field(p, "text") {
+                            texts.push(text);
+                        }
+                    }
+                }
+                if !texts.is_empty() {
+                    push_text(parsed, role, &texts.join("\n"), at);
+                }
+                return;
+            }
+        }
+    }
     push_text(parsed, role, &visible_text(content), at);
 }
 
