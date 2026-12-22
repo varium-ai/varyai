@@ -346,6 +346,8 @@ define_invoke_groups! {
         commands::set_agent_connection,
         commands::reapply_agent_connection,
         commands::restart_agent_connection,
+        commands::list_trae_foreign_models,
+        commands::remove_trae_foreign_models,
     }
     mod dispatch_gateway {
         commands::list_gateway_keys,

@@ -357,6 +357,7 @@ pub enum RecoveryReason {
     BridgePending,
     BridgeSetupRequired,
     BridgeSignInRequired,
+    BridgeForeignConflict,
     BridgeModelRejected,
     BridgeSelectionPending,
     ConfigurationChanged,

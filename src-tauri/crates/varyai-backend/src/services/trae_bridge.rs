@@ -15,14 +15,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 pub const ENABLED_KEY: &str = "trae_audit_enabled";
 pub const CONSENT_KEY: &str = "trae_local_connection_consent";
-const HELPER_REVISION: u64 = 32;
+const HELPER_REVISION: u64 = 33;
 static AUDIT_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 static CHINA_HELPER_START: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_HELPER_START: Mutex<()> = Mutex::new(());
 fn command_timeout(command: &Value) -> Duration {
     if matches!(
         command["op"].as_str(),
-        Some("apply" | "replace" | "remove" | "select" | "matches")
+        Some("apply" | "replace" | "remove" | "list_foreign" | "remove_foreign" | "select" | "matches")
     ) {
         Duration::from_secs(330)
     } else {
@@ -81,7 +81,10 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
 }
 fn socket_response(command: &Value, value: Value) -> Result<Value, AppError> {
     if value.get("error").is_some() {
-        if matches!(command["op"].as_str(), Some("apply" | "replace" | "remove")) {
+        if matches!(
+            command["op"].as_str(),
+            Some("apply" | "replace" | "remove" | "list_foreign" | "remove_foreign")
+        ) {
             let (stage, code) = connection_log::native_rejection(&value["error"]);
             log::warn!("[TraeBridge] native operation rejected stage={stage} code={code:?}");
             if value["error"] == "sign_in_required" {
@@ -89,6 +92,13 @@ fn socket_response(command: &Value, value: Value) -> Result<Value, AppError> {
                     "agents.trae_sign_in_required",
                     "TRAE 尚未登录账号，请先登录 TRAE 再重新接入",
                     "TRAE is not signed in. Sign in to TRAE, then reconnect",
+                ));
+            }
+            if value["error"] == "foreign_model_conflict" {
+                return Err(AppError::localized(
+                    "agents.trae_foreign_model_conflict",
+                    "检测到同名模型已从其他设备同步到当前 TRAE 账号，为避免互相覆盖凭证，VaryAI 未修改该条目。请先在下方手动清理非本机条目，或核对多端配置后重试",
+                    "A matching model appears to be synced from another device to this TRAE account. VaryAI left it untouched to avoid overwriting credentials. Review and manually remove unowned entries below before retrying",
                 ));
             }
             if value["error"] == "model_recovery_unavailable" {

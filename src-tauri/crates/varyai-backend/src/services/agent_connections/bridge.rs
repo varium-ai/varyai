@@ -6,7 +6,54 @@ use std::sync::{Mutex, MutexGuard};
 
 const ID: &str = "shared_catalog_connection";
 const MODEL_REJECTED: &str = "agentConnections.nativeModelRejected";
+const FOREIGN_CONFLICT: &str = "agentConnections.traeForeignModelConflict";
 const SIGN_IN_REQUIRED: &str = "agentConnections.traeSignInRequired";
+const MAX_DEVICE_LABEL_CHARS: usize = 16;
+
+pub fn normalize_short_device_label(raw: &str) -> Option<String> {
+    let compact = raw
+        .chars()
+        .fold(String::with_capacity(raw.len()), |mut acc, ch| {
+            if ch.is_whitespace() {
+                acc.push(' ');
+            } else if !ch.is_control() {
+                acc.push(ch);
+            }
+            acc
+        });
+    let normalized = compact.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = normalized
+        .trim()
+        .strip_suffix(".local")
+        .unwrap_or(normalized.trim())
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let limited = trimmed
+        .chars()
+        .take(MAX_DEVICE_LABEL_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    (!limited.is_empty()).then_some(limited)
+}
+
+pub fn detect_short_device_label() -> Option<String> {
+    let env_name = ["CC_SWITCH_DEVICE_NAME", "COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find_map(|value| normalize_short_device_label(&value));
+    if env_name.is_some() {
+        return env_name;
+    }
+    let output = std::process::Command::new("hostname").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let hostname = String::from_utf8(output.stdout).ok()?;
+    normalize_short_device_label(&hostname)
+}
 static CHINA_OUTBOX: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_OUTBOX: Mutex<()> = Mutex::new(());
 #[derive(Serialize, Deserialize)]
@@ -27,6 +74,8 @@ pub(super) struct Outbox {
     configuration_changed: bool,
     #[serde(default)]
     model_write_failed: bool,
+    #[serde(default)]
+    foreign_model_conflict: bool,
     #[serde(default)]
     sign_in_required: bool,
     #[serde(default)]
@@ -219,6 +268,8 @@ impl TraeBridge<'_> {
                 .is_some_and(|o| !delivered || o.selection_pending || configuration_changed),
             recovery_reason: if outbox.as_ref().is_some_and(|o| o.sign_in_required) {
                 Some(RecoveryReason::BridgeSignInRequired)
+            } else if outbox.as_ref().is_some_and(|o| o.foreign_model_conflict) {
+                Some(RecoveryReason::BridgeForeignConflict)
             } else if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
                 Some(RecoveryReason::BridgeModelRejected)
             } else if configuration_changed {
@@ -246,6 +297,16 @@ impl TraeBridge<'_> {
 
     pub fn restart_bridge_desktop(&self) -> Result<(), String> {
         super::desktop::restart_manual(self.edition.app())
+    }
+    pub fn list_foreign_models(
+        &self,
+    ) -> Result<Vec<crate::services::trae_bridge::shared::ForeignModel>, String> {
+        self.client().list_foreign().map_err(|_| FAILED.into())
+    }
+    pub fn remove_foreign_models(&self, ids: &[String]) -> Result<Vec<String>, String> {
+        self.client()
+            .remove_foreign(ids)
+            .map_err(|error| error.to_string())
     }
     pub fn bridge_select(&self, enabled: bool) -> Result<(), String> {
         self.bridge_select_model(enabled, None)
@@ -298,6 +359,7 @@ impl TraeBridge<'_> {
             selection_pending: enabled && selected.is_some(),
             configuration_changed: false,
             model_write_failed: false,
+            foreign_model_conflict: false,
             sign_in_required: false,
             replace_pending,
             model: selected.clone(),
@@ -328,6 +390,7 @@ impl TraeBridge<'_> {
         outbox.admission_acknowledged = Some(false);
         outbox.configuration_changed = false;
         outbox.model_write_failed = false;
+        outbox.foreign_model_conflict = false;
         outbox.sign_in_required = false;
         outbox.replace_pending = true;
         outbox.selection_pending = outbox.model.is_some();
@@ -359,6 +422,14 @@ impl TraeBridge<'_> {
                         }
                     ) {
                         SIGN_IN_REQUIRED.into()
+                    } else if matches!(
+                        error,
+                        crate::error::AppError::Localized {
+                            key: "agents.trae_foreign_model_conflict",
+                            ..
+                        }
+                    ) {
+                        FOREIGN_CONFLICT.into()
                     } else if matches!(
                         error,
                         crate::error::AppError::Localized {
@@ -486,12 +557,15 @@ impl TraeBridge<'_> {
         let first = published_first
             .or(outbox.model.as_deref())
             .unwrap_or(&catalog[0].id);
-        let config = super::projections::client_config(
+        let mut config = super::projections::client_config(
             &catalog,
             &format!("{origin}/connections/{}", self.edition.app()),
             &outbox.token,
             first,
         );
+        if let Some(label) = detect_short_device_label() {
+            config["deviceLabel"] = serde_json::json!(label);
+        }
         let provider = Provider::with_id(ID.into(), "VaryAI".into(), config, None);
         let same_projection = !outbox.replace_pending
             && outbox
@@ -530,6 +604,7 @@ impl TraeBridge<'_> {
             outbox.delivered = true;
             outbox.admission_acknowledged = Some(true);
             outbox.model_write_failed = false;
+            outbox.foreign_model_conflict = false;
             outbox.sign_in_required = false;
             self.commit(&outbox, || self.bridge_save(&outbox))?;
         }
@@ -569,11 +644,13 @@ impl TraeBridge<'_> {
             self.commit(&outbox, || self.bridge_save(&outbox))?;
             if let Err(error) = apply(&provider, outbox.replace_pending) {
                 outbox.sign_in_required = error == SIGN_IN_REQUIRED;
+                outbox.foreign_model_conflict = error == FOREIGN_CONFLICT;
                 outbox.model_write_failed = error == MODEL_REJECTED;
                 self.commit(&outbox, || self.bridge_save(&outbox))?;
                 return Err(error);
             }
             outbox.sign_in_required = false;
+            outbox.foreign_model_conflict = false;
             outbox.model_write_failed = false;
             outbox.replace_pending = false;
             // The catalog is usable even while the preferred model awaits acknowledgement.
@@ -1482,5 +1559,58 @@ mod tests {
         assert!(china.bridge_enabled());
         assert!(!international.bridge_enabled());
         Ok(())
+    }
+
+    #[test]
+    fn foreign_model_conflict_surfaces_dedicated_recovery_reason_and_clears_on_retry(
+    ) -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().into(),
+        };
+        let menu = super::super::tests::fixture_menu();
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            let err = bridge
+                .deliver(
+                    Some(&menu),
+                    "http://127.0.0.1:8123",
+                    false,
+                    |_, _| Err(FOREIGN_CONFLICT.into()),
+                    || Ok(()),
+                    || Ok(()),
+                    |_| false,
+                    |_| Ok(()),
+                    |_| None,
+                    |_| Ok(()),
+                )
+                .err()
+                .ok_or(FAILED)?;
+            assert_eq!(err, FOREIGN_CONFLICT);
+            assert_eq!(
+                bridge.bridge_status()?.recovery_reason.map(|r| serde_json::to_value(r).unwrap()),
+                Some(serde_json::json!("bridge_foreign_conflict"))
+            );
+            bridge.bridge_retry()?;
+            assert_ne!(
+                bridge.bridge_status()?.recovery_reason.map(|r| serde_json::to_value(r).unwrap()),
+                Some(serde_json::json!("bridge_foreign_conflict"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_device_label_normalizes_cleanly() {
+        assert_eq!(
+            normalize_short_device_label("  MacBook-Pro.local\n\t "),
+            Some("MacBook-Pro".into())
+        );
+        assert_eq!(
+            normalize_short_device_label("A-Very-Long-Workstation-Name-12345"),
+            Some("A-Very-Long-Work".into())
+        );
+        assert_eq!(normalize_short_device_label("  \n\t  "), None);
     }
 }

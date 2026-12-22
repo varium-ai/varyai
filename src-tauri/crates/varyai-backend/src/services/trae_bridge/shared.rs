@@ -1,5 +1,20 @@
 //! Shared catalog control is isolated by desktop edition; audit consent is not shared.
 use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
@@ -224,6 +239,18 @@ impl Client {
         // A stopped client keeps the durable outbox until cleanup is acknowledged.
         self.request(&json!({"op":"remove","id":id}))?;
         Ok(())
+    }
+    pub fn list_foreign(self) -> Result<Vec<ForeignModel>, AppError> {
+        let value = self.request(&json!({"op":"list_foreign","edition":self.0.app()}))?;
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+    pub fn remove_foreign(self, ids: &[String]) -> Result<Vec<String>, AppError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let value =
+            self.request(&json!({"op":"remove_foreign","ids":ids,"edition":self.0.app()}))?;
+        serde_json::from_value(value["removed"].clone()).map_err(|_| unavailable())
     }
     pub fn selection_pending(self, id: &str, model: &str) -> Option<bool> {
         self.request(&json!({"op":"selection_pending","id":id,"model":model}))
