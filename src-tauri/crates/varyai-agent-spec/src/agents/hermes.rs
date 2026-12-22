@@ -1,8 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
-    TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
@@ -39,6 +39,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
             ("Hermes", "Hermes.exe"),
             ("hermes-desktop", "Hermes.exe"),
         ],
+        windows_process_names: &["Hermes.exe", "Hermes Agent.exe"],
         launch_arguments: &[],
     }),
     gateway: GatewayProfileSpec {
@@ -46,7 +47,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: Some("hermes_"),
+        security_display_prefix: Some("hermes_"),
     },
+    prompt_filename: Some("SOUL.md"),
+    env_conflict_keywords: &[],
     extensions: &["hermes-memory"],
 };
 
@@ -62,4 +66,22 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     true,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::StrictFirst,
+        client_headers: &[
+            "x-hermes-session-id",
+            "session_id",
+            "x-vary-hermes-session-id",
+        ],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &["x-hermes-session-id", "x-vary-hermes-session-id"],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

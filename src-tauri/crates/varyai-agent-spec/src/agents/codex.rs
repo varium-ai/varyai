@@ -1,8 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
-    TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
@@ -62,6 +62,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     desktop: Some(DesktopIdentitySpec {
         macos_bundle_ids: &["com.openai.codex"],
         windows_layouts: &[("Codex", "Codex.exe")],
+        windows_process_names: &["ChatGPT.exe", "Codex.exe"],
         launch_arguments: &[],
     }),
     gateway: GatewayProfileSpec {
@@ -69,7 +70,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: Some("codex_"),
+        security_display_prefix: None,
     },
+    prompt_filename: Some("AGENTS.md"),
+    env_conflict_keywords: &[EnvConflictKeyword::Prefix("OPENAI")],
     extensions: &["codex-proxy-diagnostic", "codex-oauth"],
 };
 
@@ -85,4 +89,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::CodexParametersOnly,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::Responses,
+        client_headers: &["thread-id", "session-id", "session_id", "x-session-id"],
+        client_prefix: Some("codex"),
+        client_body_session_fallback: false,
+        accounting_headers: &["thread-id"],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: Some("codex_"),
+        title_strip_prefix_required: true,
+    },
 );

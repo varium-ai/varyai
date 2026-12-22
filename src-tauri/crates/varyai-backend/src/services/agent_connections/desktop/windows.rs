@@ -2,7 +2,6 @@
 #[cfg(any(target_os = "windows", all(test, not(feature = "slim-macos-pr-tests"))))]
 use super::RUNNING;
 use super::{phase_error, State, CHANGED, OPEN_FAILED, QUIT_FAILED};
-use crate::commands::T3CODE_WINDOWS_LAYOUTS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Process {
@@ -33,30 +32,12 @@ trait Runtime {
 }
 
 fn process_names(app: &str) -> &'static [&'static str] {
-    match app {
-        "claude-desktop" => &["claude.exe"],
-        "workbuddy" => &["WorkBuddy.exe", "WorkBuddy-app.exe"],
-        "workbuddy-ai" => &["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "WorkBuddy.exe"],
-        "codex" => &["ChatGPT.exe", "Codex.exe"],
-        "hermes" => &["Hermes.exe", "Hermes Agent.exe"],
-        "qoder" => &["Qoder CN.exe", "QoderCN.exe"],
-        "trae" => &["Trae CN.exe"],
-        "trae-intl" => &["Trae.exe"],
-        "doubaowork" => &["DoubaoWork.exe"],
-        "kimi" => &["Kimi Code.exe", "KimiCode.exe"],
-        "zcode" => &["ZCode.exe", "Z-Code.exe"],
-        "deepseek-harness" => &["DeepSeek Harness.exe"],
-        "bosagent" => &["BosAgentCN.exe", "BosAgentGlobal.exe", "BosAgent.exe"],
-        _ => &[],
-    }
+    varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().desktop)
+        .map_or(&[], |desktop| desktop.windows_process_names)
 }
 
 fn matches_process_name(app: &str, name: &str) -> bool {
-    if app == "t3code" {
-        return T3CODE_WINDOWS_LAYOUTS
-            .iter()
-            .any(|(_, executable)| name.eq_ignore_ascii_case(executable));
-    }
     process_names(app)
         .iter()
         .any(|exe| name.eq_ignore_ascii_case(exe))

@@ -147,6 +147,21 @@ mod tests {
                     "{} missing Windows layouts",
                     spec.id
                 );
+                assert!(
+                    !desktop.windows_process_names.is_empty(),
+                    "{} missing Windows process names",
+                    spec.id
+                );
+                for &(_, exe) in desktop.windows_layouts {
+                    assert!(
+                        desktop
+                            .windows_process_names
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(exe)),
+                        "{} windows_process_names missing layout executable {exe}",
+                        spec.id
+                    );
+                }
             }
             if spec.capabilities.default_model == ModelControlMode::DesktopHelper {
                 let desktop = spec

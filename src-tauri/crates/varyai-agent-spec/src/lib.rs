@@ -22,6 +22,7 @@ pub use manifest::{
     EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
 };
 pub use security::{
-    ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle, ToolFieldRule,
-    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
+    ClientSessionPolicy, ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec,
+    SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport,
+    ToolSemanticKind,
 };

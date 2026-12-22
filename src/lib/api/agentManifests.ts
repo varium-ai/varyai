@@ -46,6 +46,7 @@ export interface AgentManifestGateway {
   supportsSharedRoute: boolean;
   dedicatedProxy: boolean;
   sessionLabelPrefix?: string;
+  securityDisplayPrefix?: string;
 }
 
 export interface AgentManifest {

@@ -16,7 +16,13 @@ import type {
 } from "@/types/securityEvents";
 import type { UsageRangeSelection } from "@/types/usage";
 import { SecurityEventsPanel } from "./SecurityEventsPanel";
-import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
+import {
+  MANAGED_APP_IDS,
+  applyAgentManifests,
+  getAppLabel,
+  resetAgentManifests,
+} from "@/config/appConfig";
+import type { AgentManifest } from "@/lib/api/agentManifests";
 
 const state = vi.hoisted(() => ({
   installed: [] as string[] | undefined,
@@ -344,22 +350,57 @@ describe("unified security event list", () => {
   ])(
     "labels %s sessions consistently in the list and details without changing identity: %s",
     (appType, sessionId) => {
-      state.items = [{ ...tool, appType, sessionId }];
-      render(<Harness />);
-      const row = screen.getByTestId("security-event-tool_risk:7");
       const prefix =
         appType === "trae"
           ? "trae_cn"
           : appType === "trae-intl"
             ? "trae"
             : appType;
-      const label = `${prefix}_synthetic-session`;
-      expect(within(row).getByText(label)).toHaveAttribute("title", label);
-      fireEvent.click(row);
-      expect(
-        within(screen.getByRole("dialog")).getByText(label),
-      ).toBeInTheDocument();
-      expect(state.items[0].sessionId).toBe(sessionId);
+      applyAgentManifests([
+        {
+          id: appType,
+          aliases: [],
+          lifecycle: "active",
+          capabilities: {
+            integration: "configProjection",
+            configWriteMode: "additive",
+            defaultModel: "configField",
+            trashDefault: "varyOnly",
+            localProxy: false,
+            takeover: false,
+            routingSwitch: false,
+            sharedCatalog: true,
+            mcp: false,
+            skills: false,
+            historyRead: true,
+            desktopRestart: false,
+            managedAgentApp: false,
+            defaultVisible: false,
+          },
+          supportsDesktopRestart: false,
+          usesLoopbackLaunchArgs: false,
+          gateway: {
+            gatewayId: appType,
+            supportsSharedRoute: true,
+            dedicatedProxy: false,
+            securityDisplayPrefix: `${prefix}_`,
+          },
+        } satisfies AgentManifest,
+      ]);
+      try {
+        state.items = [{ ...tool, appType, sessionId }];
+        render(<Harness />);
+        const row = screen.getByTestId("security-event-tool_risk:7");
+        const label = `${prefix}_synthetic-session`;
+        expect(within(row).getByText(label)).toHaveAttribute("title", label);
+        fireEvent.click(row);
+        expect(
+          within(screen.getByRole("dialog")).getByText(label),
+        ).toBeInTheDocument();
+        expect(state.items[0].sessionId).toBe(sessionId);
+      } finally {
+        resetAgentManifests();
+      }
     },
   );
 

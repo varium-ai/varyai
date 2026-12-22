@@ -1,7 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport,
+    TrashEffectKind,
 };
 
 use super::shared;
@@ -29,6 +30,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     desktop: Some(DesktopIdentitySpec {
         macos_bundle_ids: &["com.tencent.workbuddy.mac"],
         windows_layouts: &[("WorkBuddy", "WorkBuddy.exe")],
+        windows_process_names: &["WorkBuddy.exe", "WorkBuddy-app.exe"],
         launch_arguments: shared::LOOPBACK_DEBUG_ARGS,
     }),
     gateway: GatewayProfileSpec {
@@ -36,7 +38,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: true,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: None,
+    env_conflict_keywords: &[],
     extensions: &["workbuddy-checkin", "workbuddy-native-subscription"],
 };
 
@@ -52,4 +57,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::FirstPresent,
+        client_headers: &["x-conversation-id"],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &[],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &["x-conversation-id"],
+        title_body_pointers: &["/metadata/session_id"],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

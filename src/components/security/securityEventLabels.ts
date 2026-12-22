@@ -9,26 +9,14 @@ const LEGACY_SESSION_PREFIXES: Record<string, string> = {
   "trae-intl": "trae-intl_",
 };
 
-const DISPLAY_SESSION_PREFIX_FALLBACKS: Record<string, string> = {
-  trae: "trae_cn_",
-  "trae-intl": "trae_",
-  pi: "pi_",
-  t3code: "t3code_",
-  opencode: "opencode_",
-  hermes: "hermes_",
-};
-
 export function securityEventSessionId(
   event: Pick<SecurityEvent, "appType" | "sessionId">,
 ): string | null {
   if (!event.sessionId) return null;
   const appType = event.appType;
-  if (!appType || !(appType in DISPLAY_SESSION_PREFIX_FALLBACKS)) {
-    return event.sessionId;
-  }
-  const prefix =
-    getAgentManifest(appType)?.gateway.sessionLabelPrefix ??
-    DISPLAY_SESSION_PREFIX_FALLBACKS[appType];
+  if (!appType) return event.sessionId;
+  const prefix = getAgentManifest(appType)?.gateway.securityDisplayPrefix;
+  if (!prefix) return event.sessionId;
   if (event.sessionId.startsWith(prefix)) return event.sessionId;
   const previous = LEGACY_SESSION_PREFIXES[appType];
   const id =

@@ -1,7 +1,7 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, GatewayProfileSpec,
-    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle,
-    ToolRiskSupport, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy,
+    SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
 };
 
 use super::shared;
@@ -32,7 +32,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: Some("CLAUDE.md"),
+    env_conflict_keywords: &[EnvConflictKeyword::Prefix("ANTHROPIC")],
     extensions: &[],
 };
 
@@ -48,4 +51,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::FirstPresentRaw,
+        client_headers: &["x-claude-code-session-id", "claude-code-session-id"],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &["x-claude-code-session-id", "claude-code-session-id"],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: true,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

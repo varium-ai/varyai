@@ -85,6 +85,58 @@ pub enum ToolRiskSupport {
     Unsupported(&'static str),
 }
 
+/// Header/body extraction strategy used by `proxy::session::extract_client_session_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientSessionPolicy {
+    /// Take the first header that appears exactly once and normalizes cleanly.
+    FirstUnique,
+    /// Take the first present header; duplicate or invalid values stop lookup.
+    StrictFirst,
+    /// Take the first present non-empty trimmed header without duplicate rejection.
+    FirstPresent,
+    /// Take the first present non-empty header verbatim (legacy Anthropic compatibility).
+    FirstPresentRaw,
+    /// Responses-style extraction (header length > 20, metadata length > 10).
+    Responses,
+    /// Rely on metadata fallback only.
+    MetadataOnly,
+}
+
+/// Unified static session-ID extraction metadata shared by routing,
+/// title attribution, and usage accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionIdentitySpec {
+    pub client_policy: ClientSessionPolicy,
+    pub client_headers: &'static [&'static str],
+    pub client_prefix: Option<&'static str>,
+    pub client_body_session_fallback: bool,
+    pub accounting_headers: &'static [&'static str],
+    pub accounting_preferred_header: Option<&'static str>,
+    pub accounting_body_pointers: &'static [&'static str],
+    pub accounting_claude_user_id: bool,
+    pub title_headers: &'static [&'static str],
+    pub title_body_pointers: &'static [&'static str],
+    pub title_strip_prefix: Option<&'static str>,
+    pub title_strip_prefix_required: bool,
+}
+
+impl SessionIdentitySpec {
+    pub const EMPTY: Self = Self {
+        client_policy: ClientSessionPolicy::MetadataOnly,
+        client_headers: &[],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &[],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    };
+}
+
 /// Capability 5: Static, lock-free security audit metadata.
 ///
 /// Hot-path consumers read immutable values from this spec without acquiring
@@ -102,6 +154,7 @@ pub struct SecurityAuditSpec {
     pub tool_catalog_style: ToolCatalogStyle,
     pub native_proxy_observation: bool,
     pub runtime_notice_policy: RuntimeNoticePolicy,
+    pub session_identity: SessionIdentitySpec,
 }
 
 impl SecurityAuditSpec {
@@ -121,6 +174,7 @@ impl SecurityAuditSpec {
         tool_catalog_style: ToolCatalogStyle,
         native_proxy_observation: bool,
         runtime_notice_policy: RuntimeNoticePolicy,
+        session_identity: SessionIdentitySpec,
     ) -> Self {
         let (tool_schema_id, tool_schemas, report_tool_schema) = match tool_risk {
             ToolRiskSupport::ProxySchemas { schema_id, schemas } => {
@@ -145,6 +199,7 @@ impl SecurityAuditSpec {
             tool_catalog_style,
             native_proxy_observation,
             runtime_notice_policy,
+            session_identity,
         }
     }
 

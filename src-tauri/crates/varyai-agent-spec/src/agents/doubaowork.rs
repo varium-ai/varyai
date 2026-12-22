@@ -1,8 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, ReportToolSchema, RuntimeNoticePolicy,
-    SecurityAuditSpec, ToolCatalogStyle, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
-    TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode, ReportToolSchema,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 use super::shared;
@@ -39,6 +39,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
             ("DoubaoWork\\Application", "DoubaoWork.exe"),
             ("DoubaoWork", "DoubaoWork.exe"),
         ],
+        windows_process_names: &["DoubaoWork.exe"],
         launch_arguments: shared::LOOPBACK_DEBUG_ARGS,
     }),
     gateway: GatewayProfileSpec {
@@ -46,7 +47,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: false,
         dedicated_proxy: true,
         session_label_prefix: Some("doubaowork_"),
+        security_display_prefix: None,
     },
+    prompt_filename: None,
+    env_conflict_keywords: &[],
     extensions: &["doubao-checkin"],
 };
 
@@ -67,4 +71,23 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::FirstUnique,
+        client_headers: &[
+            "x-session-id",
+            "session-id",
+            "session_id",
+            "x-conversation-id",
+        ],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &[],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

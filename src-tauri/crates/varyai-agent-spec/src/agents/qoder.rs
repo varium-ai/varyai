@@ -1,8 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind,
-    TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 use super::shared;
@@ -50,6 +50,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
             ("Qoder CN", "QoderCN.exe"),
             ("QoderCN", "Qoder CN.exe"),
         ],
+        windows_process_names: &["Qoder CN.exe", "QoderCN.exe"],
         launch_arguments: shared::LOOPBACK_DEBUG_ARGS,
     }),
     gateway: GatewayProfileSpec {
@@ -57,7 +58,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: true,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: None,
+    env_conflict_keywords: &[],
     extensions: &["qoder-certificate", "agent-rewards"],
 };
 
@@ -73,4 +77,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     true,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::FirstPresent,
+        client_headers: &["x-qoder-session-id", "x-session-id", "session-id"],
+        client_prefix: Some("qoder_"),
+        client_body_session_fallback: true,
+        accounting_headers: &["x-qoder-session-id"],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

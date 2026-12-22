@@ -1,7 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, GatewayProfileSpec,
-    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle,
-    ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy,
+    SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry,
+    ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
@@ -59,7 +60,13 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: Some("GEMINI.md"),
+    env_conflict_keywords: &[
+        EnvConflictKeyword::Prefix("GEMINI"),
+        EnvConflictKeyword::Prefix("GOOGLE_GEMINI"),
+    ],
     extensions: &[],
 };
 
@@ -75,4 +82,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::MetadataOnly,
+        client_headers: &[],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &[],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &["/request/session_id"],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

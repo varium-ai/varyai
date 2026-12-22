@@ -170,265 +170,138 @@ pub fn extract_client_session_id(
     body: &serde_json::Value,
     client_format: &str,
 ) -> Option<SessionIdResult> {
-    if matches!(client_format, "pi" | "bosagent") {
-        let names: &[&str] = if client_format == "pi" {
-            &[
-                "x-vary-pi-session-id",
-                "x-session-id",
-                "session_id",
-                "session-id",
-                "x-session-affinity",
-            ]
-        } else {
-            &[
-                "x-session-id",
-                "session_id",
-                "session-id",
-                "x-session-affinity",
-            ]
-        };
-        for name in names {
-            let values = headers.get_all(*name);
-            if values.iter().count() != 1 {
-                continue;
-            }
-            if let Some(id) = values
-                .iter()
-                .next()
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    crate::proxy::tool_observation::types::normalized_session_id(Some(value))
-                })
-            {
-                return Some(SessionIdResult {
-                    session_id: id,
-                    source: SessionIdSource::Header,
-                    client_provided: true,
-                });
-            }
-        }
-    }
-    if matches!(client_format, "opencode" | "hermes") {
-        let names: &[&str] = if client_format == "opencode" {
-            &[
-                "x-opencode-session-id",
-                "x-opencode-session",
-                "x-session-affinity",
-                "x-session-id",
-            ]
-        } else {
-            &[
-                "x-hermes-session-id",
-                "session_id",
-                "x-vary-hermes-session-id",
-            ]
-        };
-        for &name in names {
-            let mut values = headers.get_all(name).iter();
-            let Some(value) = values.next() else {
-                continue;
-            };
-            if values.next().is_some() {
-                return None;
-            }
-            let id = crate::proxy::tool_observation::types::normalized_session_id(Some(
-                value.to_str().ok()?,
-            ))?;
-            return Some(SessionIdResult {
-                session_id: id,
-                source: SessionIdSource::Header,
-                client_provided: true,
-            });
-        }
-    }
-    if client_format == "deepseek-harness" {
-        for name in [
-            "x-deepseek-harness-session-id",
-            "x-session-id",
-            "x-session-affinity",
-            "session_id",
-            "session-id",
-        ] {
-            let values = headers.get_all(name);
-            if values.iter().count() != 1 {
-                continue;
-            }
-            if let Some(id) = values
-                .iter()
-                .next()
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    crate::proxy::tool_observation::types::normalized_session_id(Some(value))
-                })
-            {
-                return Some(SessionIdResult {
-                    session_id: id,
-                    source: SessionIdSource::Header,
-                    client_provided: true,
-                });
-            }
-        }
-    }
-    if client_format == "t3code" {
-        for name in ["thread-id", "session-id", "session_id", "x-session-id"] {
-            let values = headers.get_all(name);
-            if values.iter().count() != 1 {
-                continue;
-            }
-            if let Some(id) = values
-                .iter()
-                .next()
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    crate::proxy::tool_observation::types::normalized_session_id(Some(value))
-                })
-            {
-                return Some(SessionIdResult {
-                    session_id: format!("t3code_{id}"),
-                    source: SessionIdSource::Header,
-                    client_provided: true,
-                });
-            }
-        }
-        let session = extract_from_metadata(body)?;
-        let id = crate::proxy::tool_observation::types::normalized_session_id(Some(
-            &session.session_id,
-        ))?;
-        return Some(SessionIdResult {
-            session_id: format!("t3code_{id}"),
-            ..session
-        });
-    }
-    if client_format == "doubaowork" {
-        for name in [
-            "x-session-id",
-            "session-id",
-            "session_id",
-            "x-conversation-id",
-        ] {
-            let values = headers.get_all(name);
-            if values.iter().count() != 1 {
-                continue;
-            }
-            if let Some(id) = values
-                .iter()
-                .next()
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| {
-                    crate::proxy::tool_observation::types::normalized_session_id(Some(value))
-                })
-            {
-                return Some(SessionIdResult {
-                    session_id: id,
-                    source: SessionIdSource::Header,
-                    client_provided: true,
-                });
-            }
-        }
-    }
-    if client_format == "zcode" {
-        if let Some(id) = headers
-            .get("x-session-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            return Some(SessionIdResult {
-                session_id: id.to_owned(),
-                source: SessionIdSource::Header,
-                client_provided: true,
-            });
-        }
-    }
-    if client_format == "qoder" {
-        for name in ["x-qoder-session-id", "x-session-id", "session-id"] {
-            if let Some(id) = headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(SessionIdResult {
-                    session_id: format!("qoder_{id}"),
-                    source: SessionIdSource::Header,
-                    client_provided: true,
-                });
-            }
-        }
-        if let Some(id) = body
-            .get("session_id")
-            .or_else(|| body.pointer("/metadata/session_id"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(SessionIdResult {
-                session_id: format!("qoder_{id}"),
-                source: SessionIdSource::MetadataSessionId,
-                client_provided: true,
-            });
-        }
-        return None;
-    }
-    if matches!(client_format, "workbuddy" | "workbuddy-ai") {
-        // WorkBuddy sets this to its current session.id. Request/message/parent
-        // IDs describe different scopes and must not identify this conversation.
-        if let Some(session_id) = headers
-            .get("x-conversation-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            return Some(SessionIdResult {
-                session_id: session_id.to_string(),
-                source: SessionIdSource::Header,
-                client_provided: true,
-            });
-        }
-    }
-
-    if client_format == "claude" {
-        if let Some(result) = extract_claude_session(headers, body) {
+    if client_format == "openai" {
+        if let Some(result) = extract_responses_session(headers, body, "codex") {
             return Some(result);
         }
+        return extract_from_metadata(body);
     }
-
-    // Responses 请求特殊处理。Grok Build 使用与 Codex 相同的客户端协议，
-    // 但保留独立前缀，避免统计和缓存键跨应用碰撞。
-    if matches!(client_format, "codex" | "openai" | "grokbuild") {
-        let prefix = if client_format == "grokbuild" {
-            "grokbuild"
-        } else {
-            "codex"
-        };
-        if let Some(result) = extract_responses_session(headers, body, prefix) {
-            return Some(result);
-        }
-    }
-
-    // Other clients may also supply metadata; absence stays unknown.
-    extract_from_metadata(body)
-}
-
-/// 提取 Claude Session ID
-fn extract_claude_session(
-    headers: &HeaderMap,
-    body: &serde_json::Value,
-) -> Option<SessionIdResult> {
-    for header_name in &["x-claude-code-session-id", "claude-code-session-id"] {
-        if let Some(value) = headers.get(*header_name) {
-            if let Ok(session_id) = value.to_str() {
-                if !session_id.is_empty() {
+    let spec = varyai_agent_spec::AgentId::parse(client_format)
+        .filter(|id| id.as_str() == client_format)
+        .map(|id| varyai_agent_spec::SecurityAuditSpec::default_for(id).session_identity)
+        .unwrap_or(varyai_agent_spec::SessionIdentitySpec::EMPTY);
+    match spec.client_policy {
+        varyai_agent_spec::ClientSessionPolicy::FirstUnique => {
+            for &name in spec.client_headers {
+                let values = headers.get_all(name);
+                if values.iter().count() != 1 {
+                    continue;
+                }
+                if let Some(id) = values
+                    .iter()
+                    .next()
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| {
+                        crate::proxy::tool_observation::types::normalized_session_id(Some(value))
+                    })
+                {
+                    let session_id = match spec.client_prefix {
+                        Some(prefix) => format!("{prefix}{id}"),
+                        None => id,
+                    };
                     return Some(SessionIdResult {
-                        session_id: session_id.to_string(),
+                        session_id,
+                        source: SessionIdSource::Header,
+                        client_provided: true,
+                    });
+                }
+            }
+            if let Some(prefix) = spec.client_prefix {
+                let session = extract_from_metadata(body)?;
+                let id = crate::proxy::tool_observation::types::normalized_session_id(Some(
+                    &session.session_id,
+                ))?;
+                return Some(SessionIdResult {
+                    session_id: format!("{prefix}{id}"),
+                    ..session
+                });
+            }
+        }
+        varyai_agent_spec::ClientSessionPolicy::StrictFirst => {
+            for &name in spec.client_headers {
+                let mut values = headers.get_all(name).iter();
+                let Some(value) = values.next() else {
+                    continue;
+                };
+                if values.next().is_some() {
+                    return None;
+                }
+                let id = crate::proxy::tool_observation::types::normalized_session_id(Some(
+                    value.to_str().ok()?,
+                ))?;
+                return Some(SessionIdResult {
+                    session_id: id,
+                    source: SessionIdSource::Header,
+                    client_provided: true,
+                });
+            }
+        }
+        varyai_agent_spec::ClientSessionPolicy::FirstPresentRaw => {
+            for &name in spec.client_headers {
+                if let Some(id) = headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|id| !id.is_empty())
+                {
+                    return Some(SessionIdResult {
+                        session_id: id.to_owned(),
                         source: SessionIdSource::Header,
                         client_provided: true,
                     });
                 }
             }
         }
+        varyai_agent_spec::ClientSessionPolicy::FirstPresent => {
+            for &name in spec.client_headers {
+                if let Some(id) = headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    let session_id = match spec.client_prefix {
+                        Some(prefix) => format!("{prefix}{id}"),
+                        None => id.to_owned(),
+                    };
+                    return Some(SessionIdResult {
+                        session_id,
+                        source: SessionIdSource::Header,
+                        client_provided: true,
+                    });
+                }
+            }
+            if spec.client_body_session_fallback {
+                if let Some(id) = body
+                    .get("session_id")
+                    .or_else(|| body.pointer("/metadata/session_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let session_id = match spec.client_prefix {
+                        Some(prefix) => format!("{prefix}{id}"),
+                        None => id.to_owned(),
+                    };
+                    return Some(SessionIdResult {
+                        session_id,
+                        source: SessionIdSource::MetadataSessionId,
+                        client_provided: true,
+                    });
+                }
+                return None;
+            }
+        }
+        varyai_agent_spec::ClientSessionPolicy::Responses => {
+            if let Some(prefix) = spec.client_prefix {
+                if let Some(result) = extract_responses_session(headers, body, prefix) {
+                    return Some(result);
+                }
+            }
+        }
+        varyai_agent_spec::ClientSessionPolicy::MetadataOnly => {}
     }
 
+    // Other clients may also supply metadata; absence stays unknown.
     extract_from_metadata(body)
 }
 
@@ -439,13 +312,14 @@ fn extract_responses_session(
     prefix: &str,
 ) -> Option<SessionIdResult> {
     // 1. 从 headers 提取
-    let header_names: &[&str] = if prefix == "grokbuild" {
-        // Conversation ID 跨多轮请求保持稳定；session ID 作为客户端缺少
-        // conversation ID 时的回退。x-grok-req-id 是逐请求 ID，不能用于聚合。
-        &["x-grok-conv-id", "x-grok-session-id"]
-    } else {
-        &["thread-id", "session-id", "session_id", "x-session-id"]
-    };
+    let header_names = varyai_agent_spec::AgentId::parse(prefix)
+        .filter(|id| id.as_str() == prefix)
+        .map(|id| {
+            varyai_agent_spec::SecurityAuditSpec::default_for(id)
+                .session_identity
+                .client_headers
+        })
+        .unwrap_or(&["thread-id", "session-id", "session_id", "x-session-id"]);
     for header_name in header_names {
         if let Some(value) = headers.get(*header_name) {
             if let Ok(session_id) = value.to_str() {

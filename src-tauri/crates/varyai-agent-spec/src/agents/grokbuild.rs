@@ -1,7 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, GatewayProfileSpec,
-    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle,
-    ToolFieldRule, ToolRiskSchemaEntry, ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy,
+    SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolFieldRule, ToolRiskSchemaEntry,
+    ToolRiskSupport, ToolSemanticKind, TrashEffectKind,
 };
 
 const TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
@@ -49,7 +50,13 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: Some("AGENTS.md"),
+    env_conflict_keywords: &[
+        EnvConflictKeyword::Exact("XAI_API_KEY"),
+        EnvConflictKeyword::Exact("GROK_DEFAULT_MODEL"),
+    ],
     extensions: &["xai-oauth"],
 };
 
@@ -65,4 +72,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::Responses,
+        client_headers: &["x-grok-conv-id", "x-grok-session-id"],
+        client_prefix: Some("grokbuild"),
+        client_body_session_fallback: false,
+        accounting_headers: &["x-grok-session-id"],
+        accounting_preferred_header: Some("x-grok-conv-id"),
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: false,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: Some("grokbuild_"),
+        title_strip_prefix_required: true,
+    },
 );

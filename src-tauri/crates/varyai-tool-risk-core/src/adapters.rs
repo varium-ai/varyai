@@ -6,28 +6,42 @@ use crate::observation_types::{
 use serde_json::Value;
 use varyai_agent_spec::{AgentId, SecurityAuditSpec, ToolSemanticKind};
 
-pub const CLAUDE_TOOLS_SCHEMA: &str = "builtin:claude:tools:v1";
-pub const CLAUDE_DESKTOP_TOOLS_SCHEMA: &str = "builtin:claude-desktop:tools:v1";
-pub const CODEX_TOOLS_SCHEMA: &str = "builtin:codex:tools:v1";
-pub const GEMINI_TOOLS_SCHEMA: &str = "builtin:gemini:tools:v1";
-pub const PI_TOOLS_SCHEMA: &str = "builtin:pi:tools:v1";
-pub const WORKBUDDY_TOOLS_SCHEMA: &str = "builtin:workbuddy:tools:v1";
-pub const WORKBUDDY_AI_TOOLS_SCHEMA: &str = "builtin:workbuddy-ai:tools:v1";
-pub const QODER_TOOLS_SCHEMA: &str = "builtin:qoder:tools:v1";
-pub const KIMI_TOOLS_SCHEMA: &str = "builtin:kimi:tools:v1";
-pub const QWEN_TOOLS_SCHEMA: &str = "builtin:qwen:tools:v1";
-pub const ZCODE_TOOLS_SCHEMA: &str = "builtin:zcode:tools:v1";
-pub const HARNESS_TOOLS_SCHEMA: &str = "builtin:deepseek-harness:tools:v1";
-pub const T3_TOOLS_SCHEMA: &str = "builtin:t3code:tools:v1";
-pub const BOSAGENT_TOOLS_SCHEMA: &str = "builtin:bosagent:tools:v1";
-pub const OPENCODE_TOOLS_SCHEMA: &str = "builtin:opencode:tools:v1";
-pub const OPENCLAW_TOOLS_SCHEMA: &str = "builtin:openclaw:tools:v1";
-pub const HERMES_TOOLS_SCHEMA: &str = "builtin:hermes:tools:v1";
-pub const GROKBUILD_TOOLS_SCHEMA: &str = "builtin:grokbuild:tools:v1";
-pub const TRAE_TOOLS_SCHEMA: &str = "builtin:trae:tools:v1";
-pub const TRAE_INTL_TOOLS_SCHEMA: &str = "builtin:trae-intl:tools:v1";
-pub const DOUBAO_REPORT_SCHEMA: &str = "builtin:doubaowork:tool-reports:v1";
-pub const DOUBAO_TOOLS_SCHEMA: &str = "builtin:doubaowork:tools:v1";
+const fn schema_id_of(id: AgentId) -> &'static str {
+    match SecurityAuditSpec::default_for(id).tool_schema_id {
+        Some(schema) => schema,
+        None => panic!("Agent must declare a tool_schema_id"),
+    }
+}
+
+const fn report_schema_id_of(id: AgentId) -> &'static str {
+    match SecurityAuditSpec::default_for(id).report_tool_schema {
+        Some(report) => report.schema_id,
+        None => panic!("Agent must declare a report_tool_schema"),
+    }
+}
+
+pub const CLAUDE_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Claude);
+pub const CLAUDE_DESKTOP_TOOLS_SCHEMA: &str = schema_id_of(AgentId::ClaudeDesktop);
+pub const CODEX_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Codex);
+pub const GEMINI_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Gemini);
+pub const PI_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Pi);
+pub const WORKBUDDY_TOOLS_SCHEMA: &str = schema_id_of(AgentId::WorkBuddy);
+pub const WORKBUDDY_AI_TOOLS_SCHEMA: &str = schema_id_of(AgentId::WorkBuddyAi);
+pub const QODER_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Qoder);
+pub const KIMI_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Kimi);
+pub const QWEN_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Qwen);
+pub const ZCODE_TOOLS_SCHEMA: &str = schema_id_of(AgentId::ZCode);
+pub const HARNESS_TOOLS_SCHEMA: &str = schema_id_of(AgentId::DeepSeekHarness);
+pub const T3_TOOLS_SCHEMA: &str = schema_id_of(AgentId::T3Code);
+pub const BOSAGENT_TOOLS_SCHEMA: &str = schema_id_of(AgentId::BosAgent);
+pub const OPENCODE_TOOLS_SCHEMA: &str = schema_id_of(AgentId::OpenCode);
+pub const OPENCLAW_TOOLS_SCHEMA: &str = schema_id_of(AgentId::OpenClaw);
+pub const HERMES_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Hermes);
+pub const GROKBUILD_TOOLS_SCHEMA: &str = schema_id_of(AgentId::GrokBuild);
+pub const TRAE_TOOLS_SCHEMA: &str = schema_id_of(AgentId::Trae);
+pub const TRAE_INTL_TOOLS_SCHEMA: &str = schema_id_of(AgentId::TraeIntl);
+pub const DOUBAO_REPORT_SCHEMA: &str = report_schema_id_of(AgentId::DoubaoWork);
+pub const DOUBAO_TOOLS_SCHEMA: &str = schema_id_of(AgentId::DoubaoWork);
 pub const OPENAI_TOOLS_SCHEMA: &str = "builtin:openai:tools:v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

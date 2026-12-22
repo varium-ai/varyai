@@ -1,7 +1,8 @@
 use crate::{
-    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec,
-    ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
+    AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ClientSessionPolicy, ConfigWriteMode,
+    DesktopIdentitySpec, GatewayProfileSpec, IntegrationKind, ModelControlMode,
+    RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec, ToolCatalogStyle, ToolRiskSupport,
+    TrashEffectKind,
 };
 
 use super::shared;
@@ -29,6 +30,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     desktop: Some(DesktopIdentitySpec {
         macos_bundle_ids: &["com.anthropic.claudefordesktop"],
         windows_layouts: &[("Claude", "Claude.exe")],
+        windows_process_names: &["claude.exe"],
         launch_arguments: &[],
     }),
     gateway: GatewayProfileSpec {
@@ -36,7 +38,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: true,
         dedicated_proxy: false,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: None,
+    env_conflict_keywords: &[],
     extensions: &[],
 };
 
@@ -52,4 +57,18 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec {
+        client_policy: ClientSessionPolicy::MetadataOnly,
+        client_headers: &[],
+        client_prefix: None,
+        client_body_session_fallback: false,
+        accounting_headers: &["x-claude-code-session-id", "thread-id", "thread_id"],
+        accounting_preferred_header: None,
+        accounting_body_pointers: &[],
+        accounting_claude_user_id: true,
+        title_headers: &[],
+        title_body_pointers: &[],
+        title_strip_prefix: None,
+        title_strip_prefix_required: false,
+    },
 );

@@ -1,7 +1,7 @@
 use crate::{
     AgentCapabilities, AgentId, AgentLifecycle, AgentSpec, ConfigWriteMode, GatewayProfileSpec,
-    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle,
-    ToolRiskSupport, TrashEffectKind,
+    IntegrationKind, ModelControlMode, RuntimeNoticePolicy, SecurityAuditSpec, SessionIdentitySpec,
+    ToolCatalogStyle, ToolRiskSupport, TrashEffectKind,
 };
 
 pub(super) const SPEC: AgentSpec = AgentSpec {
@@ -31,7 +31,10 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
         supports_shared_route: false,
         dedicated_proxy: true,
         session_label_prefix: None,
+        security_display_prefix: None,
     },
+    prompt_filename: None,
+    env_conflict_keywords: &[],
     extensions: &[],
 };
 
@@ -44,4 +47,5 @@ pub(super) const SECURITY: SecurityAuditSpec = SecurityAuditSpec::new(
     ToolCatalogStyle::Standard,
     false,
     RuntimeNoticePolicy::None,
+    SessionIdentitySpec::EMPTY,
 );
