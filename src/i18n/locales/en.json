@@ -5238,6 +5238,7 @@
     "costStatusFree": "Free",
     "metadataOnly": "Recent gateway record · no transcript",
     "search": "Search titles or conversation text…",
+    "clearSearch": "Clear search",
     "searching": "Searching conversations…",
     "searchEmpty": "No matching conversations.",
     "filterAgents": "Filter by Agent",

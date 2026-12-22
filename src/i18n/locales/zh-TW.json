@@ -5159,6 +5159,7 @@
     "costStatusFree": "明確免費",
     "metadataOnly": "近期閘道記錄 · 無內文",
     "search": "搜尋標題或對話內文…",
+    "clearSearch": "清除搜尋",
     "searching": "正在搜尋對話…",
     "searchEmpty": "找不到符合的對話。",
     "filterAgents": "依 Agent 篩選",

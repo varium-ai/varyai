@@ -75,6 +75,33 @@
   height: 34px;
   background: var(--history-pane);
 }
+.history-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mp-muted);
+  cursor: pointer;
+}
+.history-search-clear:hover {
+  background: color-mix(in srgb, var(--mp-fg) 8%, transparent);
+  color: var(--mp-fg);
+}
+.history-search-clear:focus-visible {
+  outline: 2px solid var(--mp-accent);
+  outline-offset: 1px;
+}
+.history-search-clear svg {
+  width: 13px;
+  height: 13px;
+  color: currentColor;
+}
 .history-control,
 .history-primary {
   display: inline-flex;

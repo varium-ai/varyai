@@ -1080,9 +1080,68 @@ it("defines localized cost status labels and tooltips in all four runtime locale
       "costStatusPartial",
       "costStatusEstimated",
       "costStatusFree",
+      "clearSearch",
     ]) {
       expect(typeof sh[key]).toBe("string");
       expect((sh[key] as string).trim().length).toBeGreaterThan(0);
     }
   }
+});
+
+it("shows a quick clear button in global search when non-empty and clears on click or Escape", async () => {
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [],
+    next: null,
+    partial: false,
+  });
+  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+    entries: [],
+    hiddenMatchKeys: [],
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NativeHistoryBrowser
+        stores={[
+          {
+            agent: "codex",
+            scope: "codex-home",
+            home: "/codex",
+            granted: true,
+            hasSavedGrant: true,
+          },
+        ]}
+      />
+    </QueryClientProvider>,
+  );
+  const input = (await screen.findByPlaceholderText(
+    "sessionHistory.search",
+  )) as HTMLInputElement;
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.clearSearch" }),
+  ).toBeNull();
+  const wrapper = input.closest(".history-global-search");
+  expect(wrapper?.querySelector("kbd")).not.toBeNull();
+
+  fireEvent.change(input, { target: { value: "回答和建设工程" } });
+  expect(input.value).toBe("回答和建设工程");
+  expect(wrapper?.querySelector("kbd")).toBeNull();
+  const clearButton = screen.getByRole("button", {
+    name: "sessionHistory.clearSearch",
+  });
+  fireEvent.click(clearButton);
+  expect(input.value).toBe("");
+  expect(document.activeElement).toBe(input);
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.clearSearch" }),
+  ).toBeNull();
+  expect(wrapper?.querySelector("kbd")).not.toBeNull();
+
+  fireEvent.change(input, { target: { value: "another query" } });
+  expect(input.value).toBe("another query");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(input.value).toBe("");
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.clearSearch" }),
+  ).toBeNull();
 });

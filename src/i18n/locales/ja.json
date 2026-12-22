@@ -5158,6 +5158,7 @@
     "costStatusFree": "無料確定",
     "metadataOnly": "最近のゲートウェイ記録・本文なし",
     "search": "タイトルまたは会話本文を検索…",
+    "clearSearch": "検索をクリア",
     "searching": "会話を検索中…",
     "searchEmpty": "一致する会話が見つかりません。",
     "filterAgents": "エージェントで絞り込む",
