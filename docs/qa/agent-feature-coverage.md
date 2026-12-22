@@ -9907,3 +9907,9 @@ Local verification on macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0 and pnpm 10.
 | `glm` | Legacy ID, outside history registry | No history entry point | Inventory only |
 | `t3code` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
 | `bosagent` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+
+## BosAgent tool-risk observation (2026-12-22)
+
+| Agent | Entry points & schemas | Behavior | Verification |
+| --- | --- | --- | --- |
+| `bosagent` | Shared routed Chat Completions (`ClientToolObservation("bosagent")`); `builtin:bosagent:tools:v1` covering `bash(command)`, `run_scoped_command(command)`, `read(path)`, and `write(path)` (macOS & Windows shared adapter). Freeform `edit(input)` remains unmodeled. | Validates unique tool names and required parameter types, maps `client_category = "bosagent"`, evaluates tool-risk rules and shell command lists, persists events, and delivers existing `notify_tool_risk_recorded` notifications. | Synthetic schema, whitelist, blacklist, and `read(.env)` persistence tests passed on macOS (`varyai-tool-risk-core`, `worker`, `mount`). Native BosAgent UI/popup and Windows acceptance pending. |

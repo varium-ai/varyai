@@ -19,6 +19,7 @@ pub const QWEN_TOOLS_SCHEMA: &str = "builtin:qwen:tools:v1";
 pub const ZCODE_TOOLS_SCHEMA: &str = "builtin:zcode:tools:v1";
 pub const HARNESS_TOOLS_SCHEMA: &str = "builtin:deepseek-harness:tools:v1";
 pub const T3_TOOLS_SCHEMA: &str = "builtin:t3code:tools:v1";
+pub const BOSAGENT_TOOLS_SCHEMA: &str = "builtin:bosagent:tools:v1";
 pub const OPENCODE_TOOLS_SCHEMA: &str = "builtin:opencode:tools:v1";
 pub const OPENCLAW_TOOLS_SCHEMA: &str = "builtin:openclaw:tools:v1";
 pub const HERMES_TOOLS_SCHEMA: &str = "builtin:hermes:tools:v1";

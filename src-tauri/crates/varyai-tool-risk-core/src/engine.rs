@@ -3392,6 +3392,14 @@ mod phase3_p0_3_engine_tests {
                 ObservationStage::Proposed,
             ),
             (
+                "bosagent",
+                "bash",
+                "builtin:bosagent:tools:v1",
+                json!({"command": "hostinfo --short", "timeout": 30}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
                 "deepseek-harness",
                 "pwsh",
                 "builtin:deepseek-harness:tools:v1",

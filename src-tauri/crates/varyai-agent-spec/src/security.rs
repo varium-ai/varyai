@@ -300,6 +300,29 @@ const T3_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     },
 ];
 
+const BOSAGENT_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
+    ToolRiskSchemaEntry {
+        tool_name: "bash",
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "run_scoped_command",
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "read",
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: Some(ToolSemanticKind::Read("path")),
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "write",
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: Some(ToolSemanticKind::Write("path")),
+    },
+];
+
 const TRAE_HOOK_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
     tool_name: "RunCommand",
     field: None,
@@ -387,7 +410,8 @@ impl SecurityAuditSpec {
             AgentId::ZCode => Some("builtin:zcode:tools:v1"),
             AgentId::DeepSeekHarness => Some("builtin:deepseek-harness:tools:v1"),
             AgentId::T3Code => Some("builtin:t3code:tools:v1"),
-            AgentId::Glm | AgentId::BosAgent | AgentId::Omp => None,
+            AgentId::BosAgent => Some("builtin:bosagent:tools:v1"),
+            AgentId::Glm | AgentId::Omp => None,
         };
         let tool_schemas = match id {
             AgentId::Claude | AgentId::ClaudeDesktop => CLAUDE_TOOL_SCHEMAS,
@@ -404,9 +428,10 @@ impl SecurityAuditSpec {
             AgentId::Qwen => QWEN_TOOL_SCHEMAS,
             AgentId::DeepSeekHarness => HARNESS_TOOL_SCHEMAS,
             AgentId::T3Code => T3_TOOL_SCHEMAS,
+            AgentId::BosAgent => BOSAGENT_TOOL_SCHEMAS,
             AgentId::Trae | AgentId::TraeIntl => TRAE_HOOK_TOOL_SCHEMAS,
             AgentId::DoubaoWork => DOUBAO_HOOK_TOOL_SCHEMAS,
-            AgentId::Glm | AgentId::BosAgent | AgentId::Omp => &[],
+            AgentId::Glm | AgentId::Omp => &[],
         };
         let report_tool_schema = match id {
             AgentId::DoubaoWork => Some(DOUBAO_REPORT_TOOL_SCHEMA),

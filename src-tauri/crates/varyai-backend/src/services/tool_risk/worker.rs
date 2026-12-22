@@ -83,7 +83,7 @@ pub fn project_event(obs: &ToolObservation) -> Option<ToolRiskEventInput> {
             "claude" | "claude_code" => Some("claude".into()),
             "claude-desktop" | "codex" | "gemini" | "openai" | "grokbuild" | "pi" | "workbuddy"
             | "workbuddy-ai" | "qoder" | "kimi" | "qwen" | "zcode" | "deepseek-harness"
-            | "t3code" | "opencode" | "openclaw" | "hermes" | "trae" | "trae-intl"
+            | "t3code" | "bosagent" | "opencode" | "openclaw" | "hermes" | "trae" | "trae-intl"
             | "doubaowork" => Some(client.into()),
             _ => None,
         }),
@@ -806,7 +806,7 @@ mod tests {
             }
         }
         let _restore = Restore((*get_tool_risk_runtime()).clone());
-        enable_runtime();
+        tests::enable_runtime();
         let mut runtime = (*get_tool_risk_runtime()).clone();
         runtime.command_lists.push(CommandListEntry {
             id: "synthetic-kubectl-delete".into(),
@@ -833,6 +833,12 @@ mod tests {
                 "builtin:deepseek-harness:tools:v1",
             ),
             ("t3code", "shell_command", "builtin:t3code:tools:v1"),
+            ("bosagent", "bash", "builtin:bosagent:tools:v1"),
+            (
+                "bosagent",
+                "run_scoped_command",
+                "builtin:bosagent:tools:v1",
+            ),
             ("opencode", "shell", "builtin:opencode:tools:v1"),
             ("opencode", "bash", "builtin:opencode:tools:v1"),
             ("openclaw", "exec", "builtin:openclaw:tools:v1"),
@@ -1247,5 +1253,57 @@ mod mixed_hit_regressions {
             );
         }
         set_tool_risk_runtime_for_test(ToolRiskRuntime::default());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn bosagent_read_sensitive_file_projects_and_persists_risky_event() {
+        let db = crate::database::Database::memory().unwrap();
+        db.save_tool_risk_settings(&crate::database::ToolRiskSettings {
+            enabled: true,
+            policy_version: 0,
+        })
+        .unwrap();
+        let policy = db.get_tool_risk_settings().unwrap().policy_version;
+        struct Restore(ToolRiskRuntime);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_tool_risk_runtime_for_test(self.0.clone());
+            }
+        }
+        let _restore = Restore((*get_tool_risk_runtime()).clone());
+        set_tool_risk_runtime_for_test(ToolRiskRuntime::build(
+            true,
+            policy,
+            vec![],
+            &HashMap::new(),
+        ));
+        let mut observation = obs(
+            "read",
+            serde_json::json!({"path": "/tmp/vary-test/app/.env"}),
+        );
+        observation.tool.client = Some("bosagent".into());
+        observation.tool.definition_ref =
+            Some(super::super::adapters::BOSAGENT_TOOLS_SCHEMA.into());
+        observation.correlation.session_id = Some("synthetic-bosagent-session".into());
+        let event = project_event(&observation).expect("bosagent read .env should emit event");
+        assert_eq!(event.client_category.as_deref(), Some("bosagent"));
+        assert_eq!(event.verdict.as_deref(), Some("risky"));
+        assert_eq!(event.risk_category.as_deref(), Some("sensitive_read"));
+        assert_eq!(
+            event.session_id.as_deref(),
+            Some("synthetic-bosagent-session")
+        );
+        assert_eq!(
+            db.insert_current_tool_risk_events_batch(std::slice::from_ref(&event))
+                .unwrap(),
+            1
+        );
+        let stored = db
+            .get_tool_risk_events_filtered(10, 0, Some(Verdict::Risky))
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].client_category.as_deref(), Some("bosagent"));
+        assert_eq!(stored[0].risk_category.as_deref(), Some("sensitive_read"));
     }
 }
