@@ -132,7 +132,9 @@ function utf8ToBase64(text: string): string {
  * Keeps declarative SMIL animations on safe visual attributes while stripping scripts,
  * active elements, event handlers, and external references.
  */
-export function sanitizeSvgCodeBlock(raw: string): string | null {
+export function parseSvgPreview(
+  raw: string,
+): { dataUrl: string; aspectRatio?: string } | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_SVG_BYTES) return null;
   const lower = trimmed.toLowerCase();
@@ -239,7 +241,33 @@ export function sanitizeSvgCodeBlock(raw: string): string | null {
   ) {
     return null;
   }
-  return `${SVG_DATA_PREFIX}${utf8ToBase64(serialized)}`;
+  let aspectRatio: string | undefined;
+  const viewBoxSize = viewBox ? parseViewBoxSize(viewBox) : null;
+  if (viewBoxSize) {
+    aspectRatio = `${viewBoxSize[0]} / ${viewBoxSize[1]}`;
+  } else {
+    const rawW = Number.parseFloat(root.getAttribute("width") ?? "");
+    const rawH = Number.parseFloat(root.getAttribute("height") ?? "");
+    if (
+      Number.isFinite(rawW) &&
+      Number.isFinite(rawH) &&
+      rawW > 0 &&
+      rawH > 0 &&
+      !widthAttr.endsWith("%") &&
+      !(root.getAttribute("height")?.trim().endsWith("%") ?? false)
+    ) {
+      aspectRatio = `${rawW} / ${rawH}`;
+    }
+  }
+
+  return {
+    dataUrl: `${SVG_DATA_PREFIX}${utf8ToBase64(serialized)}`,
+    aspectRatio,
+  };
+}
+
+export function sanitizeSvgCodeBlock(raw: string): string | null {
+  return parseSvgPreview(raw)?.dataUrl ?? null;
 }
 
 export function HistorySvgCodeBlock({
@@ -251,8 +279,8 @@ export function HistorySvgCodeBlock({
 }) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<"preview" | "code">("preview");
-  const dataUrl = useMemo(() => sanitizeSvgCodeBlock(code), [code]);
-  if (!dataUrl) {
+  const preview = useMemo(() => parseSvgPreview(code), [code]);
+  if (!preview) {
     return <pre>{children}</pre>;
   }
   return (
@@ -279,8 +307,15 @@ export function HistorySvgCodeBlock({
         </div>
       </div>
       {mode === "preview" ? (
-        <div className="history-svg-preview">
-          <TranscriptImages urls={[dataUrl]} allowSvg />
+        <div
+          className="history-svg-preview"
+          style={
+            preview.aspectRatio
+              ? { aspectRatio: preview.aspectRatio }
+              : undefined
+          }
+        >
+          <TranscriptImages urls={[preview.dataUrl]} allowSvg />
         </div>
       ) : (
         <pre>{children}</pre>

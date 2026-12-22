@@ -1,7 +1,13 @@
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
-import { isValidElement, useEffect, useState, type ReactNode } from "react";
+import {
+  isValidElement,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import {
   HistorySvgCodeBlock,
@@ -230,6 +236,19 @@ function svgCodeFromPre(children: ReactNode): string | null {
   return sanitizeSvgCodeBlock(raw) ? raw : null;
 }
 
+const REMARK_PLUGINS = [
+  [remarkGfm, { singleTilde: false }] as const,
+  literalLinkText,
+];
+const DEFAULT_REHYPE_PLUGINS = [linkText];
+
+function markdownUrlTransform(url: string, key: string) {
+  return (key === "src" && safeRasterImageUrls([url]).length === 1) ||
+    (key === "href" && localFilePath(url) !== null)
+    ? url
+    : defaultUrlTransform(url);
+}
+
 export function HistoryMarkdown({
   text,
   term,
@@ -238,75 +257,86 @@ export function HistoryMarkdown({
   term?: string;
 }) {
   const { t } = useTranslation();
+  const rehypePlugins = useMemo(
+    () => (term ? [linkText, highlightText(term)] : DEFAULT_REHYPE_PLUGINS),
+    [term],
+  );
+  const components = useMemo(
+    () => ({
+      img: ({ src }: { src?: string }) => {
+        if (
+          typeof src === "string" &&
+          safeRasterImageUrls([src]).length === 1
+        ) {
+          return <TranscriptImages urls={[src]} inline />;
+        }
+        return (
+          <small className="history-image-unavailable">
+            {t("sessionHistory.imagesUnavailable", { count: 1 })}
+          </small>
+        );
+      },
+      pre: ({ children }: { children?: ReactNode }) => {
+        const svg = svgCodeFromPre(children);
+        if (svg !== null) {
+          return (
+            <HistorySvgCodeBlock code={svg}>{children}</HistorySvgCodeBlock>
+          );
+        }
+        return <pre>{children}</pre>;
+      },
+      table: ({ children }: { children?: ReactNode }) => (
+        <div className="history-table-scroll" tabIndex={0}>
+          <table>{children}</table>
+        </div>
+      ),
+      a: ({
+        href,
+        title,
+        children,
+      }: {
+        href?: string;
+        title?: string;
+        children?: ReactNode;
+      }) => {
+        const url = externalUrl(href);
+        if (url) {
+          return (
+            <a
+              href={url}
+              title={title}
+              onClick={(event) => {
+                event.preventDefault();
+                void settingsApi.openExternal(url).catch(() => {
+                  toast.error(t("notifications.openLinkFailed"));
+                });
+              }}
+            >
+              {children}
+            </a>
+          );
+        }
+        const local = localFilePath(href);
+        if (local) {
+          return (
+            <LocalFileLink path={local} title={title}>
+              {children}
+            </LocalFileLink>
+          );
+        }
+        return <>{children}</>;
+      },
+    }),
+    [t],
+  );
   return (
     <div className="history-markdown">
       <Markdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }], literalLinkText]}
+        remarkPlugins={REMARK_PLUGINS as never}
         skipHtml
-        urlTransform={(url, key) =>
-          (key === "src" && safeRasterImageUrls([url]).length === 1) ||
-          (key === "href" && localFilePath(url) !== null)
-            ? url
-            : defaultUrlTransform(url)
-        }
-        components={{
-          img: ({ src }) => {
-            if (
-              typeof src === "string" &&
-              safeRasterImageUrls([src]).length === 1
-            ) {
-              return <TranscriptImages urls={[src]} inline />;
-            }
-            return (
-              <small className="history-image-unavailable">
-                {t("sessionHistory.imagesUnavailable", { count: 1 })}
-              </small>
-            );
-          },
-          pre: ({ children }) => {
-            const svg = svgCodeFromPre(children);
-            if (svg !== null) {
-              return (
-                <HistorySvgCodeBlock code={svg}>{children}</HistorySvgCodeBlock>
-              );
-            }
-            return <pre>{children}</pre>;
-          },
-          table: ({ children }) => (
-            <div className="history-table-scroll" tabIndex={0}>
-              <table>{children}</table>
-            </div>
-          ),
-          a: ({ href, title, children }) => {
-            const url = externalUrl(href);
-            if (url) {
-              return (
-                <a
-                  href={url}
-                  title={title}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void settingsApi.openExternal(url).catch(() => {
-                      toast.error(t("notifications.openLinkFailed"));
-                    });
-                  }}
-                >
-                  {children}
-                </a>
-              );
-            }
-            const local = localFilePath(href);
-            if (local) {
-              return (
-                <LocalFileLink path={local} title={title}>
-                  {children}
-                </LocalFileLink>
-              );
-            }
-            return <>{children}</>;
-          },
-        }}
-        rehypePlugins={term ? [linkText, highlightText(term)] : [linkText]}
+        urlTransform={markdownUrlTransform}
+        components={components}
+        rehypePlugins={rehypePlugins}
       >
         {text}
       </Markdown>

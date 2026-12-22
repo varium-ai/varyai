@@ -298,3 +298,23 @@ it("previews fenced svg code blocks with sanitized SMIL animations and toggles t
   expect(xml.container.querySelector("img")).toBeNull();
   expect(xml.container.querySelector("pre code")).toHaveTextContent("<root>");
 });
+
+it("keeps SVG preview mounted with reserved aspect-ratio across parent rerenders", () => {
+  const markdown = [
+    "```svg",
+    '<svg viewBox="0 0 640 400"><rect width="640" height="400" fill="#87ceeb"/></svg>',
+    "```",
+  ].join("\n");
+  const { container, rerender } = render(<HistoryMarkdown text={markdown} />);
+  const preview = container.querySelector(
+    ".history-svg-preview",
+  ) as HTMLElement | null;
+  const img = container.querySelector("img");
+  expect(preview).not.toBeNull();
+  expect(preview?.style.aspectRatio).toBe("640 / 400");
+  expect(img).not.toBeNull();
+
+  rerender(<HistoryMarkdown text={markdown} />);
+  expect(container.querySelector(".history-svg-preview")).toBe(preview);
+  expect(container.querySelector("img")).toBe(img);
+});
