@@ -480,7 +480,11 @@ pub(super) fn messages_with_assistant_roots(
                         consumed.insert(index);
                         turn.images
                             .get(index)
-                            .filter(|image| native::valid_image(image) && image.len() <= remaining)
+                            .filter(|image| {
+                                (native::valid_image(image)
+                                    || super::svg::valid_svg_data_url(image))
+                                    && image.len() <= remaining
+                            })
                             .map(|image| {
                                 remaining -= image.len();
                                 image.clone()
@@ -497,7 +501,9 @@ pub(super) fn messages_with_assistant_roots(
                 if consumed.contains(&index) {
                     continue;
                 }
-                if native::valid_image(image) && image.len() <= remaining {
+                if (native::valid_image(image) || super::svg::valid_svg_data_url(image))
+                    && image.len() <= remaining
+                {
                     remaining -= image.len();
                     urls.push(image.clone());
                 } else {

@@ -12,6 +12,14 @@ export function safeRasterImageUrls(urls: string[]) {
   );
 }
 
+export function safeTranscriptImageUrls(urls: string[]) {
+  return urls.filter((url) =>
+    /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(
+      url,
+    ),
+  );
+}
+
 export function TranscriptImages({
   urls,
   inline = false,
@@ -22,7 +30,9 @@ export function TranscriptImages({
   const { t } = useTranslation();
   const [selected, setSelected] = useState<{ url: string; index: number }>();
   const opener = useRef<HTMLButtonElement | null>(null);
-  const safeUrls = safeRasterImageUrls(urls);
+  const safeUrls = inline
+    ? safeRasterImageUrls(urls)
+    : safeTranscriptImageUrls(urls);
   const Grid = inline ? "span" : "div";
   return (
     <>

@@ -1,4 +1,4 @@
-import { safeRasterImageUrls, TranscriptImages } from "./TranscriptImages";
+import { safeTranscriptImageUrls, TranscriptImages } from "./TranscriptImages";
 import { CopyButton } from "@/components/ui/copy-button";
 import { HistoryRuntimeEvent } from "./HistoryRuntimeEvent";
 import { HistoryMarkdown } from "./HistoryMarkdown";
@@ -85,7 +85,7 @@ function Turn({
     <>
       {groups.map((g, i) => {
         const m = g[0];
-        const imageUrls = safeRasterImageUrls(m.imageUrls ?? []);
+        const imageUrls = safeTranscriptImageUrls(m.imageUrls ?? []);
         return m.role === "error" || m.role === "system" ? (
           <HistoryRuntimeEvent
             key={i}
