@@ -10,7 +10,7 @@ const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 32;
+const REVISION = 33;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;
@@ -41,6 +41,7 @@ function safeModelError(message) {
         "model_identity_changed",
         "model_list_unavailable",
         "model_ownership_unavailable",
+        "foreign_model_conflict",
         "sign_in_required",
         "starting_model_unavailable",
         "unsupported_ide_version",
@@ -434,7 +435,7 @@ async function run(endpoint, directory) {
     evaluate(
       sessionId,
       `globalThis.${SLOT}.bridge[${JSON.stringify(op)}](...${JSON.stringify(args)})`,
-      ["apply", "replace", "remove", "select", "matches"].includes(op)
+      ["apply", "replace", "remove", "removeForeign", "listForeign", "select", "matches"].includes(op)
         ? MODEL_OPERATION_TIMEOUT
         : 8000,
     );
@@ -625,6 +626,10 @@ async function run(endpoint, directory) {
     if (command.op === "rewards")
       return invoke(first, "rewards", command.input);
     if (command.op === "list") return invoke(first, "list");
+    if (command.op === "list_foreign")
+      return invoke(first, "listForeign", command.edition);
+    if (command.op === "remove_foreign")
+      return invoke(first, "removeForeign", command.ids, command.edition);
     if (command.op === "matches")
       return invoke(first, "matches", command.id, command.config);
     if (command.op === "apply")
@@ -672,9 +677,15 @@ async function run(endpoint, directory) {
         .then(() => {
           const command = JSON.parse(buffer.slice(0, end));
           if (
-            ["apply", "replace", "remove", "select", "matches"].includes(
-              command.op,
-            )
+            [
+              "apply",
+              "replace",
+              "remove",
+              "remove_foreign",
+              "list_foreign",
+              "select",
+              "matches",
+            ].includes(command.op)
           )
             socket.setTimeout(MODEL_OPERATION_TIMEOUT + 30_000);
           if (

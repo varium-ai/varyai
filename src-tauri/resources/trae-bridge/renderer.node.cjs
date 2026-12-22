@@ -1639,3 +1639,167 @@ test("failed creation stops subsequent writes and rolls back only new rows", asy
     ["native"],
   );
 });
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    key: (index) => [...values.keys()][index] ?? null,
+    get length() {
+      return values.size;
+    },
+  };
+}
+
+for (const app of ["trae", "trae-intl"]) {
+  test(`${app} cross-device sync refuses to adopt or overwrite another device's credential`, async () => {
+    const f = encryptedFixture();
+    const id = "shared_catalog_connection";
+    const deviceAStore = memoryStorage();
+    const deviceBStore = memoryStorage();
+    const deviceA = nativeBridge(f.service, async () => ({}), async () => {}, deviceAStore);
+    const deviceB = nativeBridge(f.service, async () => ({}), async () => {}, deviceBStore);
+    const configA = {
+      protocol: "openai",
+      baseUrl: `http://127.0.0.1:15722/connections/${app}/v1`,
+      apiKey: "synthetic-device-a-key",
+      models: [{ model: "supplier/model-a", displayName: "Model A" }],
+    };
+    const configB = {
+      ...configA,
+      apiKey: "synthetic-device-b-key",
+    };
+    await deviceA.apply(id, "VaryAI", configA);
+    const before = structuredClone(f.models);
+    let mutations = 0;
+    for (const method of ["addCustomModel", "updateCustomModel"]) {
+      const original = f.service[method];
+      f.service[method] = async (...args) => {
+        mutations++;
+        return original(...args);
+      };
+    }
+    await assert.rejects(
+      deviceB.apply(id, "VaryAI", configB),
+      /^Error: foreign_model_conflict$/,
+    );
+    assert.equal(mutations, 0);
+    assert.deepEqual(f.models, before);
+    assert.equal(deviceBStore.getItem(`varyai.trae.models.${id}`), null);
+    assert.equal(await deviceB.matches(id, configB), false);
+    // Disconnecting Device B must never delete Device A's synced model.
+    await deviceB.remove(id);
+    assert.deepEqual(f.models, before);
+    // Device A's original entry and credential proof remain valid.
+    assert.equal(await deviceA.matches(id, configA), true);
+  });
+
+  test(`${app} cross-device conflict also blocks different device labels or loopback ports`, async () => {
+    const f = encryptedFixture();
+    const id = "shared_catalog_connection";
+    const deviceA = nativeBridge(f.service, async () => ({}), async () => {}, memoryStorage());
+    const deviceB = nativeBridge(f.service, async () => ({}), async () => {}, memoryStorage());
+    await deviceA.apply(id, "VaryAI", {
+      protocol: "openai",
+      baseUrl: `http://127.0.0.1:15722/connections/${app}/v1`,
+      apiKey: "synthetic-device-a-key",
+      deviceLabel: "MacBook-A",
+      models: [{ model: "supplier/model-a", displayName: "Model A · VaryAI" }],
+    });
+    assert.equal(f.models[0].display_name, "Model A · VaryAI · MacBook-A");
+    const before = structuredClone(f.models);
+    await assert.rejects(
+      deviceB.apply(id, "VaryAI", {
+        protocol: "openai",
+        baseUrl: `http://127.0.0.1:15800/connections/${app}/v1`,
+        apiKey: "synthetic-device-b-key",
+        deviceLabel: "Windows-B",
+        models: [{ model: "supplier/model-a", displayName: "Model A · VaryAI" }],
+      }),
+      /^Error: foreign_model_conflict$/,
+    );
+    assert.deepEqual(f.models, before);
+  });
+}
+
+test("listForeign and removeForeign target only user-selected unowned loopback entries without secrets", async () => {
+  const f = encryptedFixture();
+  const id = "shared_catalog_connection";
+  const deviceAStore = memoryStorage();
+  const deviceBStore = memoryStorage();
+  const deviceA = nativeBridge(f.service, async () => ({}), async () => {}, deviceAStore);
+  const deviceB = nativeBridge(f.service, async () => ({}), async () => {}, deviceBStore);
+  await deviceA.apply(id, "VaryAI", {
+    protocol: "openai",
+    baseUrl: "http://127.0.0.1:15722/connections/trae/v1",
+    apiKey: "synthetic-device-a-key",
+    deviceLabel: "MacA",
+    models: [
+      { model: "supplier/model-a", displayName: "Model A" },
+      { model: "supplier/model-b", displayName: "Model B" },
+    ],
+  });
+  await deviceB.apply("local-provider", "Local", {
+    protocol: "openai",
+    baseUrl: "https://provider.example/v1",
+    apiKey: "synthetic-local-provider-key",
+    models: [{ model: "local/model" }],
+  });
+  f.models.push(
+    {
+      custom_model_id: "intl-entry",
+      name: "custom_openai_compatible//intl/model",
+      display_name: "Intl · VaryAI",
+      provider: "custom_openai_compatible",
+      base_url: "http://127.0.0.1:15722/connections/trae-intl/v1/chat/completions",
+      ak: "synthetic-intl-sealed",
+    },
+    {
+      custom_model_id: "external-manual",
+      name: "custom_openai_compatible//manual/model",
+      display_name: "Manual",
+      provider: "custom_openai_compatible",
+      base_url: "https://manual.example/v1/chat/completions",
+      ak: "synthetic-manual-sealed",
+    },
+  );
+  const foreign = await deviceB.listForeign("trae");
+  assert.deepEqual(
+    foreign.map((m) => m.name),
+    ["supplier/model-a", "supplier/model-b"],
+  );
+  assert.ok(!JSON.stringify(foreign).includes("ak"));
+  assert.ok(!JSON.stringify(foreign).includes("sealed"));
+  const removed = await deviceB.removeForeign(
+    [foreign[0].id, f.models.find((m) => m.display_name.includes("Local")).custom_model_id, "external-manual", "intl-entry"],
+    "trae",
+  );
+  assert.deepEqual(removed, { removed: [foreign[0].id] });
+  assert.deepEqual(
+    (await deviceB.listForeign("trae")).map((m) => m.id),
+    [foreign[1].id],
+  );
+  assert.ok(f.models.some((m) => m.custom_model_id === "external-manual"));
+  assert.ok(f.models.some((m) => m.custom_model_id === "intl-entry"));
+  assert.ok(f.models.some((m) => m.display_name.includes("Local")));
+});
+
+test("optional deviceLabel stays within TRAE's 64-character display limit without duplicating VaryAI suffix", async () => {
+  const f = fixture();
+  const b = createBridge(f.service, async () => ({}));
+  await b.apply("shared_catalog_connection", "VaryAI", {
+    protocol: "openai",
+    baseUrl: "http://127.0.0.1:15722/connections/trae/v1",
+    apiKey: "synthetic-local",
+    deviceLabel: "MacBook-Pro-Office-Very-Long-Name\n\t",
+    models: [
+      { model: "org/a", displayName: "Model A · VaryAI" },
+      { model: "org/b", displayName: `${"Long".repeat(25)} · VaryAI` },
+    ],
+  });
+  assert.equal(f.models[0].display_name, "Model A · VaryAI · MacBook-Pro-Offi");
+  assert.ok(f.models.every((m) => m.display_name.length <= 64));
+  assert.ok(f.models.every((m) => m.display_name.endsWith(" · VaryAI · MacBook-Pro-Offi")));
+  assert.equal(f.models[0].display_name.split(" · VaryAI").length - 1, 1);
+});

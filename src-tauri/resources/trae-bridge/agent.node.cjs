@@ -93,6 +93,7 @@ test("model diagnostics expose only a recognized operation and numeric code", ()
     "model_add_failed:409",
     "model_restore_failed",
     "model_recovery_unavailable",
+    "foreign_model_conflict",
   ])
     assert.equal(safeModelError(value), value);
   for (const message of [
@@ -102,6 +103,7 @@ test("model diagnostics expose only a recognized operation and numeric code", ()
     "model_update_failed:409\nprivate",
     "model_restore_failed:private",
     "model_recovery_unavailable private",
+    "foreign_model_conflict private",
   ]) {
     assert.equal(safeModelError(message), "TRAE native bridge unavailable");
   }
@@ -530,7 +532,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
       legacyAudits++;
       throw Error("older helper is disabled");
     },
-    __varyaiTraeAuditV32(payload) {
+    __varyaiTraeAuditV33(payload) {
       audits++;
       const { id, value } = JSON.parse(payload);
       value.body.messages[0].content[0].text = "[REDACTED]";
@@ -543,7 +545,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
   assert.equal(released, 1);
   assert.equal(context.__varyaiTraeNativeBridge.revision, 2);
   assert.equal(context.__varyaiTraeNativeBridge.modelVerification, 1);
-  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 32);
+  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 33);
   assert.equal(context.__varyaiTraeNativeBridge.startingModel, 1);
   const current = context.__varyaiTraeNativeBridge;
   assert.equal(typeof current.bridge.replace, "function");
