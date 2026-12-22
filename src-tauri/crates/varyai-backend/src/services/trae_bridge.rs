@@ -22,7 +22,15 @@ static INTERNATIONAL_HELPER_START: Mutex<()> = Mutex::new(());
 fn command_timeout(command: &Value) -> Duration {
     if matches!(
         command["op"].as_str(),
-        Some("apply" | "replace" | "remove" | "list_foreign" | "remove_foreign" | "select" | "matches")
+        Some(
+            "apply"
+                | "replace"
+                | "remove"
+                | "list_foreign"
+                | "remove_foreign"
+                | "select"
+                | "matches"
+        )
     ) {
         Duration::from_secs(330)
     } else {

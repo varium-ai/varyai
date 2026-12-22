@@ -1589,12 +1589,18 @@ mod tests {
                 .ok_or(FAILED)?;
             assert_eq!(err, FOREIGN_CONFLICT);
             assert_eq!(
-                bridge.bridge_status()?.recovery_reason.map(|r| serde_json::to_value(r).unwrap()),
+                bridge
+                    .bridge_status()?
+                    .recovery_reason
+                    .map(|r| serde_json::to_value(r).unwrap()),
                 Some(serde_json::json!("bridge_foreign_conflict"))
             );
             bridge.bridge_retry()?;
             assert_ne!(
-                bridge.bridge_status()?.recovery_reason.map(|r| serde_json::to_value(r).unwrap()),
+                bridge
+                    .bridge_status()?
+                    .recovery_reason
+                    .map(|r| serde_json::to_value(r).unwrap()),
                 Some(serde_json::json!("bridge_foreign_conflict"))
             );
         }
