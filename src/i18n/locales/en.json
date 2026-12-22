@@ -5239,6 +5239,8 @@
     "metadataOnly": "Recent gateway record · no transcript",
     "search": "Search titles or conversation text…",
     "clearSearch": "Clear search",
+    "svgPreview": "Preview",
+    "svgCode": "Code",
     "searching": "Searching conversations…",
     "searchEmpty": "No matching conversations.",
     "filterAgents": "Filter by Agent",

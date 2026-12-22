@@ -470,6 +470,8 @@ define_invoke_groups! {
         commands::open_notification_settings,
         commands::send_system_notification,
         commands::open_external,
+        commands::local_file_exists,
+        commands::reveal_local_file,
         star_invitation::is_star_invitation_eligible,
         star_invitation::star_varyai_repository,
         commands::get_init_error,

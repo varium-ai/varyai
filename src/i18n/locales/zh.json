@@ -5233,6 +5233,8 @@
     "metadataOnly": "近期网关记录 · 无正文",
     "search": "搜索标题或对话正文…",
     "clearSearch": "清空搜索",
+    "svgPreview": "预览",
+    "svgCode": "代码",
     "searching": "正在搜索对话…",
     "searchEmpty": "没有找到匹配的对话。",
     "filterAgents": "按 Agent 筛选",

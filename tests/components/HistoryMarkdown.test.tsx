@@ -2,6 +2,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { HistoryMarkdown } from "@/components/sessions/HistoryMarkdown";
+import {
+  safeRasterImageUrls,
+  safeTranscriptImageUrls,
+} from "@/components/sessions/TranscriptImages";
 import { settingsApi } from "@/lib/api/settings";
 
 afterEach(() => vi.restoreAllMocks());
@@ -218,4 +222,79 @@ it("reports opener failures without disclosing the destination or native error",
   await waitFor(() =>
     expect(error).toHaveBeenCalledWith("notifications.openLinkFailed"),
   );
+});
+
+it("allows sanitized base64 SVG data URLs only in transcript image helpers, not Markdown", () => {
+  const svgUrl = `data:image/svg+xml;base64,${btoa("<svg viewBox='0 0 10 10'></svg>")}`;
+  const rawSvgUrl = "data:image/svg+xml;utf8,<svg></svg>";
+  expect(safeRasterImageUrls([svgUrl, rawSvgUrl])).toEqual([]);
+  expect(safeTranscriptImageUrls([svgUrl, rawSvgUrl])).toEqual([svgUrl]);
+  const { container } = render(<HistoryMarkdown text={`![svg](${svgUrl})`} />);
+  expect(container.querySelector("img")).toBeNull();
+});
+
+it("reveals existing absolute local file links in the file manager and leaves missing ones inert", async () => {
+  const existing = "/Users/fixture/pelican-bicycle.svg";
+  const missing = "/Users/fixture/missing.svg";
+  vi.spyOn(settingsApi, "localFileExists").mockImplementation(
+    async (path) => path === existing,
+  );
+  const reveal = vi.spyOn(settingsApi, "revealLocalFile").mockResolvedValue();
+  const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
+  render(
+    <HistoryMarkdown
+      text={`Open [pelican-bicycle.svg](${existing}) or [missing.svg](${missing}).`}
+    />,
+  );
+  const link = await screen.findByRole("link", { name: "pelican-bicycle.svg" });
+  expect(link).toHaveAttribute("title", existing);
+  expect(screen.queryByRole("link", { name: "missing.svg" })).toBeNull();
+  fireEvent.click(link);
+  await waitFor(() => expect(reveal).toHaveBeenCalledWith(existing));
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("previews fenced svg code blocks with sanitized SMIL animations and toggles to raw code", () => {
+  const svg = [
+    '<svg viewBox="0 0 100 100" onload="alert(1)">',
+    "<script>alert(1)</script>",
+    "<foreignObject><div>html</div></foreignObject>",
+    '<circle cx="50" cy="50" r="10">',
+    '<animate attributeName="opacity" values="1;0.5;1" dur="1s" repeatCount="indefinite"/>',
+    '<animate attributeName="href" values="https://evil.invalid"/>',
+    "</circle>",
+    "</svg>",
+  ].join("");
+  const { container } = render(
+    <HistoryMarkdown text={`\`\`\`svg\n${svg}\n\`\`\``} />,
+  );
+  const img = container.querySelector("img");
+  expect(img).not.toBeNull();
+  const src = img?.getAttribute("src") ?? "";
+  expect(src.startsWith("data:image/svg+xml;base64,")).toBe(true);
+  const decoded = atob(src.slice("data:image/svg+xml;base64,".length));
+  expect(decoded).toContain('attributeName="opacity"');
+  expect(decoded).not.toContain("<script");
+  expect(decoded).not.toContain("foreignObject");
+  expect(decoded).not.toContain("onload");
+  expect(decoded).not.toContain("evil.invalid");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.svgCode" }),
+  );
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector("pre code")?.textContent).toContain(
+    "<svg viewBox=",
+  );
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.svgPreview" }),
+  );
+  expect(container.querySelector("img")).not.toBeNull();
+
+  const xml = render(
+    <HistoryMarkdown text={"```xml\n<root><item/></root>\n```"} />,
+  );
+  expect(xml.container.querySelector("img")).toBeNull();
+  expect(xml.container.querySelector("pre code")).toHaveTextContent("<root>");
 });
