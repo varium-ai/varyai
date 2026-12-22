@@ -464,6 +464,7 @@ pub(super) fn messages_with_assistant_roots(
                     markdown_urls = resolved;
                 }
             }
+            let allow_svg = turn.role == "assistant";
             let mut urls = Vec::new();
             let mut missing = 0;
             let mut consumed = std::collections::HashSet::new();
@@ -482,7 +483,7 @@ pub(super) fn messages_with_assistant_roots(
                             .get(index)
                             .filter(|image| {
                                 (native::valid_image(image)
-                                    || super::svg::valid_svg_data_url(image))
+                                    || (allow_svg && super::svg::valid_svg_data_url(image)))
                                     && image.len() <= remaining
                             })
                             .map(|image| {
@@ -501,7 +502,8 @@ pub(super) fn messages_with_assistant_roots(
                 if consumed.contains(&index) {
                     continue;
                 }
-                if (native::valid_image(image) || super::svg::valid_svg_data_url(image))
+                if (native::valid_image(image)
+                    || (allow_svg && super::svg::valid_svg_data_url(image)))
                     && image.len() <= remaining
                 {
                     remaining -= image.len();
@@ -554,6 +556,22 @@ mod tests {
         );
         std::fs::write(&image, b"not an image").unwrap();
         assert!(local_image(&image, &[root], &mut { MAX_PAGE }).is_none());
+    }
+
+    #[test]
+    fn svg_data_urls_are_allowed_only_for_assistant_turns() {
+        let svg = super::super::svg::sanitize_visualize_svg(
+            r#"<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>"#,
+        )
+        .unwrap();
+        let mut user = Turn::text("user", "synthetic", "");
+        user.images.push(svg.clone());
+        let mut assistant = Turn::text("assistant", "synthetic", "");
+        assistant.images.push(svg.clone());
+        let loaded = messages([user, assistant].into_iter(), &[]);
+        assert_eq!(loaded[0].images, 1);
+        assert!(loaded[0].image_urls.is_empty());
+        assert_eq!(loaded[1].image_urls, vec![svg]);
     }
 }
 

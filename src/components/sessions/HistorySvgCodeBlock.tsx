@@ -280,7 +280,7 @@ export function HistorySvgCodeBlock({
       </div>
       {mode === "preview" ? (
         <div className="history-svg-preview">
-          <TranscriptImages urls={[dataUrl]} />
+          <TranscriptImages urls={[dataUrl]} allowSvg />
         </div>
       ) : (
         <pre>{children}</pre>

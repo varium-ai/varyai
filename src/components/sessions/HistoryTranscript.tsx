@@ -1,4 +1,8 @@
-import { safeTranscriptImageUrls, TranscriptImages } from "./TranscriptImages";
+import {
+  safeRasterImageUrls,
+  safeTranscriptImageUrls,
+  TranscriptImages,
+} from "./TranscriptImages";
 import { CopyButton } from "@/components/ui/copy-button";
 import { HistoryRuntimeEvent } from "./HistoryRuntimeEvent";
 import { HistoryMarkdown } from "./HistoryMarkdown";
@@ -85,7 +89,10 @@ function Turn({
     <>
       {groups.map((g, i) => {
         const m = g[0];
-        const imageUrls = safeTranscriptImageUrls(m.imageUrls ?? []);
+        const allowSvg = m.role === "assistant";
+        const imageUrls = allowSvg
+          ? safeTranscriptImageUrls(m.imageUrls ?? [])
+          : safeRasterImageUrls(m.imageUrls ?? []);
         return m.role === "error" || m.role === "system" ? (
           <HistoryRuntimeEvent
             key={i}
@@ -124,7 +131,9 @@ function Turn({
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
               <HistoryMarkdown text={m.text} term={term} />
-              {!!imageUrls.length && <TranscriptImages urls={imageUrls} />}
+              {!!imageUrls.length && (
+                <TranscriptImages urls={imageUrls} allowSvg={allowSvg} />
+              )}
               {m.images > imageUrls.length && (
                 <small>
                   {t("sessionHistory.imagesUnavailable", {

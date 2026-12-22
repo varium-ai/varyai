@@ -23,16 +23,19 @@ export function safeTranscriptImageUrls(urls: string[]) {
 export function TranscriptImages({
   urls,
   inline = false,
+  allowSvg = false,
 }: {
   urls: string[];
   inline?: boolean;
+  allowSvg?: boolean;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<{ url: string; index: number }>();
   const opener = useRef<HTMLButtonElement | null>(null);
-  const safeUrls = inline
-    ? safeRasterImageUrls(urls)
-    : safeTranscriptImageUrls(urls);
+  const safeUrls =
+    allowSvg && !inline
+      ? safeTranscriptImageUrls(urls)
+      : safeRasterImageUrls(urls);
   const Grid = inline ? "span" : "div";
   return (
     <>
