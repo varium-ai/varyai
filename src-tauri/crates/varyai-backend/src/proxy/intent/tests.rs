@@ -2446,3 +2446,43 @@ fn compaction_opaque_reasoning_stripper_covers_all_four_protocols_and_keeps_non_
         &idless_gemini
     ));
 }
+
+#[test]
+fn conversion_failure_reason_reports_static_missing_protocol_string_paths() {
+    use super::super::ProxyError;
+    assert_eq!(
+        conversion_failure_reason(&ProxyError::InvalidRequest("Missing protocol string".into())),
+        "missing_protocol_string"
+    );
+    for (message, expected) in [
+        (
+            "Missing protocol string: tools.type",
+            "missing_protocol_string:tools.type",
+        ),
+        (
+            "Missing protocol string: tools.function.name",
+            "missing_protocol_string:tools.function.name",
+        ),
+        (
+            "Missing protocol string: input.tool_search_output.call_id",
+            "missing_protocol_string:input.tool_search_output.call_id",
+        ),
+        (
+            "Missing protocol string: tool_choice.function.name",
+            "missing_protocol_string:tool_choice.function.name",
+        ),
+        (
+            "Missing protocol string: format.type",
+            "missing_protocol_string:format.type",
+        ),
+        (
+            "Missing protocol string: synthetic-private-value",
+            "other",
+        ),
+    ] {
+        assert_eq!(
+            conversion_failure_reason(&ProxyError::InvalidRequest(message.into())),
+            expected
+        );
+    }
+}
