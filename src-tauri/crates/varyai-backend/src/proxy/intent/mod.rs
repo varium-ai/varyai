@@ -2988,6 +2988,7 @@ async fn execute(
         last_input_tokens,
         closed_tool_turn,
         prior_session_binding,
+        native_recovery_eligible,
     ) = {
         let bindings = match scoped.bindings.lock() {
             Ok(bindings) => bindings,
@@ -3220,6 +3221,10 @@ async fn execute(
         let prior_session_binding = conversation
             .as_deref()
             .and_then(|key| bindings.session_snapshot(key));
+        let native_recovery_eligible = !has_server_cursor
+            && !opaque_state
+            && !is_compact
+            && (inline_new_turn || ends_with_user_message(planning_projection));
         (
             pinned,
             affinity,
@@ -3230,6 +3235,7 @@ async fn execute(
             bindings.last_input_tokens,
             closed_tool_turn,
             prior_session_binding,
+            native_recovery_eligible,
         )
     };
     if let Some(forced) = parts.extensions.get::<native::ForcedTarget>() {
@@ -3734,13 +3740,83 @@ async fn execute(
     if pinned.is_none() && session.group.sink {
         scheduling::sink_last(&mut candidates, &states, chrono::Utc::now().timestamp());
     }
+    let demoted = if !count_tokens {
+        state
+            .intent_runtime
+            .protocol_variant_demoted
+            .read()
+            .ok()
+            .map(|set| set.clone())
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    // When a temporary 502/failover pinned a conversation to a non-native
+    // protocol fallback on the same provider/model/account, probe the native
+    // protocol again on a new stateless user turn after its cooldown expires,
+    // keeping the pinned fallback right behind it.
+    let recover_native_variant = if native_recovery_eligible
+        && !count_tokens
+        && parts.extensions.get::<native::ForcedTarget>().is_none()
+    {
+        pinned.and_then(|index| {
+            let current = session.targets.get(index)?;
+            let current_proto = target_output_protocol(current);
+            if current_proto == protocol {
+                return None;
+            }
+            let current_quota = current
+                .credentials
+                .as_ref()
+                .and_then(|c| c.quota_identity());
+            candidates.iter().copied().find(|&candidate_index| {
+                if candidate_index == index || states[candidate_index].cooling(now) {
+                    return false;
+                }
+                let candidate = &session.targets[candidate_index];
+                let candidate_proto = target_output_protocol(candidate);
+                candidate_proto == protocol
+                    && candidate.provider_id == current.provider_id
+                    && candidate.model == current.model
+                    && candidate.fixed_effort == current.fixed_effort
+                    && candidate.official == current.official
+                    && candidate.headers == current.headers
+                    && candidate
+                        .credentials
+                        .as_ref()
+                        .and_then(|c| c.quota_identity())
+                        == current_quota
+                    && !demoted.contains(&(
+                        candidate.provider_id.clone(),
+                        candidate.model.clone(),
+                        candidate_proto.format(),
+                    ))
+            })
+        })
+    } else {
+        None
+    };
+    let allow_protocol_recovery = recover_native_variant.is_some();
+    let pinned_locked = pinned.is_some() && !allow_protocol_recovery;
     let pinned_trace_candidates = if let Some(index) = pinned {
         let mut planned = candidates;
         if let Some(position) = planned.iter().position(|candidate| *candidate == index) {
             planned.remove(position);
         }
         planned.insert(0, index);
-        candidates = vec![index];
+        if let Some(native_index) = recover_native_variant {
+            if let Some(position) = planned
+                .iter()
+                .position(|candidate| *candidate == native_index)
+            {
+                planned.remove(position);
+            }
+            planned.insert(0, native_index);
+            candidates = vec![native_index, index];
+        } else {
+            candidates = vec![index];
+        }
         Some(planned)
     } else {
         if let Some(index) = affinity {
@@ -3809,13 +3885,6 @@ async fn execute(
         }
     }
     if pinned.is_none() && !count_tokens {
-        let demoted = state
-            .intent_runtime
-            .protocol_variant_demoted
-            .read()
-            .ok()
-            .map(|set| set.clone())
-            .unwrap_or_default();
         // Prefer a matching transport within each member's candidate run,
         // unless that (provider, model, protocol) was previously demoted.
         for variants in candidates.chunk_by_mut(|left, right| {
@@ -4068,7 +4137,7 @@ async fn execute(
         };
         let has_alternate_protocol = !count_tokens
             && compact.is_none()
-            && pinned.is_none()
+            && !pinned_locked
             && attempts.iter().any(|&(_, next_index)| {
                 session.targets.get(next_index).is_some_and(|next| {
                     next.provider_id == target.provider_id
@@ -4780,7 +4849,11 @@ async fn execute(
                         upstream,
                         status,
                         body,
-                        pinned,
+                        if allow_protocol_recovery {
+                            None
+                        } else {
+                            pinned
+                        },
                         !attempts.is_empty(),
                     )
             };
@@ -4958,7 +5031,7 @@ async fn execute(
                 Err(super::ProxyError::SafeUpstream(error))
                     if (error.status() == StatusCode::BAD_REQUEST && retry_bad_request)
                         || retry_protocol_variant(error.status().as_u16())
-                        || (pinned.is_none() && failover_status(error.status().as_u16())) =>
+                        || (!pinned_locked && failover_status(error.status().as_u16())) =>
                 {
                     let status = error.status().as_u16();
                     if retry_protocol_variant(status) {
@@ -5155,7 +5228,7 @@ async fn execute(
                     trace.finish(status, trace::State::Failed);
                     return error.to_response();
                 }
-                Err(ref err) if is_connect_failed(err) && pinned.is_none() => {
+                Err(ref err) if is_connect_failed(err) && !pinned_locked => {
                     connect_failed = true;
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
@@ -5412,7 +5485,7 @@ async fn execute(
                     // Connection-establishment failures happen before any bytes are sent upstream,
                     // so trying another candidate carries no duplicate-execution risk.
                     Err(super::ProxyError::ForwardFailed(msg))
-                        if msg == "connect_failed" && pinned.is_none() =>
+                        if msg == "connect_failed" && !pinned_locked =>
                     {
                         connect_failed = true;
                         last_failed = Some(FailedAttempt {
@@ -5570,7 +5643,7 @@ async fn execute(
                     _ if (status == StatusCode::BAD_REQUEST && retry_bad_request)
                         || retry_protocol_variant(status.as_u16())
                         || (inspect_usage_rejection && !inspect_replay_rejection)
-                        || (pinned.is_none() && failover_status(status.as_u16())) =>
+                        || (!pinned_locked && failover_status(status.as_u16())) =>
                     {
                         break super::hyper_client::ProxyResponse::buffered(
                             status,
@@ -5678,7 +5751,7 @@ async fn execute(
                 upstream_status: Some(status.as_u16()),
             });
         }
-        if pinned.is_none() && failover_status(status.as_u16()) {
+        if !pinned_locked && failover_status(status.as_u16()) {
             if let Some(diag) = &diag {
                 diag.record_retry("upstream_failover", Some(status.as_u16()), &[]);
             }
@@ -5936,7 +6009,7 @@ async fn execute(
         }
         let mut buffered = Vec::new();
         let mut observed_first_content = None;
-        if streaming && !attempts.is_empty() && pinned.is_none() {
+        if streaming && !attempts.is_empty() && !pinned_locked {
             let deadline = first_content_deadline
                 .into_iter()
                 .chain(retry_deadline)

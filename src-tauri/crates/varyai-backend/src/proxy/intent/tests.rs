@@ -2451,7 +2451,9 @@ fn compaction_opaque_reasoning_stripper_covers_all_four_protocols_and_keeps_non_
 fn conversion_failure_reason_reports_static_missing_protocol_string_paths() {
     use super::super::ProxyError;
     assert_eq!(
-        conversion_failure_reason(&ProxyError::InvalidRequest("Missing protocol string".into())),
+        conversion_failure_reason(&ProxyError::InvalidRequest(
+            "Missing protocol string".into()
+        )),
         "missing_protocol_string"
     );
     for (message, expected) in [
@@ -2475,14 +2477,239 @@ fn conversion_failure_reason_reports_static_missing_protocol_string_paths() {
             "Missing protocol string: format.type",
             "missing_protocol_string:format.type",
         ),
-        (
-            "Missing protocol string: synthetic-private-value",
-            "other",
-        ),
+        ("Missing protocol string: synthetic-private-value", "other"),
     ] {
         assert_eq!(
             conversion_failure_reason(&ProxyError::InvalidRequest(message.into())),
             expected
         );
     }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn pinned_fallback_chat_recovers_native_responses_after_cooldown_and_keeps_fallback_on_502(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct SecurityRuntimeRestore(crate::proxy::security::SecurityRuntimeConfig);
+    impl Drop for SecurityRuntimeRestore {
+        fn drop(&mut self) {
+            crate::proxy::security::runtime::set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _security =
+        SecurityRuntimeRestore((*crate::proxy::security::get_security_runtime()).clone());
+    crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    use crate::{
+        database::Database,
+        proxy::{server::ProxyServer, ProxyConfig},
+    };
+    use axum::{response::IntoResponse, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let responses_calls = Arc::new(AtomicUsize::new(0));
+    let chat_calls = Arc::new(AtomicUsize::new(0));
+    let responses_fail = Arc::new(AtomicBool::new(true));
+    let (rc, cc, rf) = (
+        responses_calls.clone(),
+        chat_calls.clone(),
+        responses_fail.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/v1/responses",
+                post(move |Json(_body): Json<Value>| {
+                    rc.fetch_add(1, Ordering::SeqCst);
+                    let fail = rf.load(Ordering::SeqCst);
+                    async move {
+                        if fail {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(json!({"error":{"message":"synthetic upstream 502"}})),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({
+                            "id": "resp-native",
+                            "model": "exact-model",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "native-ok"}]
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(_body): Json<Value>| {
+                    cc.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        Json(json!({
+                            "id": "chat-fallback",
+                            "object": "chat.completion",
+                            "model": "exact-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "chat-ok"},
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let group: RoutingGroup = serde_json::from_value(json!({
+        "id": "recover-proto", "name": "Synthetic recover", "revision": 0, "enabled": false,
+        "affinity": "strict",
+        "members": [{"id": "one", "providerId": "fixture", "modelId": "exact-model"}],
+        "defaultMemberId": "one", "fallbackMemberIds": [],
+        "intentRecognitionEnabled": false, "classifierTarget": null,
+        "classificationBudgetMs": 2000, "rules": []
+    }))?;
+    let make_upstream = |format: &str| {
+        let mut provider = crate::provider::Provider::with_id(
+            "fixture".into(),
+            "Synthetic upstream".into(),
+            json!({
+                "base_url": format!("http://{address}/v1"),
+                "api_key": "synthetic-key"
+            }),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some(format.into()),
+            ..Default::default()
+        });
+        provider
+    };
+    let native_scheduling = Arc::new(scheduling::Scheduling::new(false));
+    let chat_scheduling = Arc::new(scheduling::Scheduling::new(false));
+    let targets = vec![
+        Target {
+            fixed_effort: None,
+            provider_id: "fixture".into(),
+            model: "exact-model".into(),
+            upstream: Some(make_upstream("openai_responses")),
+            effort: Default::default(),
+            url: format!("http://{address}/v1/responses")
+                .parse()
+                .expect("fixture URL"),
+            headers: Default::default(),
+            official: false,
+            credentials: None,
+            scheduling: native_scheduling.clone(),
+        },
+        Target {
+            fixed_effort: None,
+            provider_id: "fixture".into(),
+            model: "exact-model".into(),
+            upstream: Some(make_upstream("openai_chat")),
+            effort: Default::default(),
+            url: format!("http://{address}/v1/chat/completions")
+                .parse()
+                .expect("fixture URL"),
+            headers: Default::default(),
+            official: false,
+            credentials: None,
+            scheduling: chat_scheduling,
+        },
+    ];
+    let runtime = Arc::new(Runtime::default());
+    let token = runtime.install(
+        Session {
+            group: group.clone(),
+            targets,
+            classifier: None,
+            client: reqwest::Client::builder().no_proxy().build()?,
+            created: Instant::now(),
+            bindings: Arc::default(),
+        },
+        None,
+    )?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        Arc::new(Database::memory()?),
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let url = format!("http://127.0.0.1:{}/intent/v1/responses", info.port);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let send = |body: Value| {
+        let client = client.clone();
+        let url = url.clone();
+        let token = token.clone();
+        async move {
+            client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("session_id", "synthetic-session-recover")
+                .json(&body)
+                .send()
+                .await
+        }
+    };
+
+    // 1. Native Responses 502 -> falls back to Chat (200) and pins session to Chat.
+    let r1 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 1"}]})).await?;
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
+
+    // 2. While Responses is still cooling, stays on Chat without retrying Responses.
+    let r2 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 2"}]})).await?;
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 2);
+
+    // 3. Cooldown expires, Responses still returns 502 -> retries Responses once, falls back to Chat (200).
+    native_scheduling.succeeded();
+    let r3 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 3"}]})).await?;
+    assert_eq!(r3.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 3);
+
+    // 4. Mid-tool-loop (ends with function_call_output): stays on Chat even when Responses is not cooling.
+    native_scheduling.succeeded();
+    let r4 = send(json!({
+        "model": group.alias(),
+        "input": [
+            {"type":"message","role":"user","content":"turn 3"},
+            {"type":"function_call","call_id":"call-1","name":"echo","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call-1","output":"ok"}
+        ]
+    }))
+    .await?;
+    assert_eq!(r4.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    // 5. Cooldown expires and Responses is healthy again -> recovers to native Responses on a new user turn.
+    responses_fail.store(false, Ordering::SeqCst);
+    let r5 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 5"}]})).await?;
+    assert_eq!(r5.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    // 6. Next turn remains on native Responses (no more Chat fallback).
+    let r6 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 6"}]})).await?;
+    assert_eq!(r6.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    server.stop().await?;
+    task.abort();
+    Ok(())
 }
