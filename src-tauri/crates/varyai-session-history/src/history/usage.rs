@@ -849,7 +849,11 @@ fn lookup_for_sessions(
             output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
             cache_read_tokens: (total_input > 0 || output_tokens > 0).then_some(total_hits),
             cache_creation_tokens: (total_input > 0 || output_tokens > 0).then_some(write_tokens),
-            cache_hit_rate: (total_input > 0).then(|| total_hits as f64 / total_input as f64),
+            cache_hit_rate: if total_input > 0 {
+                Some(total_hits as f64 / total_input as f64)
+            } else {
+                None
+            },
             cache_saved_usd: saved
                 .filter(|v| total_hits > 0 && *v > Decimal::ZERO)
                 .map(|v| v.normalize().to_string()),

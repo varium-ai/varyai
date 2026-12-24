@@ -486,7 +486,18 @@ mod tests {
         std::fs::write(&file, "<svg><circle/></svg>").unwrap();
         let mut budget = 4096;
         assert!(chat_svg(&home, &file, &mut budget).is_some());
-        assert!(chat_svg(&home, &file.with_file_name("../task/bird.svg"), &mut budget).is_none());
+        // Joining onto a verbatim Windows path would normalize away the parent component.
+        let mut traversal = file.parent().unwrap().to_path_buf();
+        for part in ["..", "task", "bird.svg"] {
+            traversal
+                .as_mut_os_string()
+                .push(std::path::MAIN_SEPARATOR_STR);
+            traversal.as_mut_os_string().push(part);
+        }
+        assert!(traversal
+            .components()
+            .any(|part| part == std::path::Component::ParentDir));
+        assert!(chat_svg(&home, &traversal, &mut budget).is_none());
         assert!(chat_svg(&home.join("other"), &file, &mut budget).is_none());
     }
 
