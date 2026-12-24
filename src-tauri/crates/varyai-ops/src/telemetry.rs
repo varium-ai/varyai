@@ -418,7 +418,10 @@ fn backend_report_due(state: &TelemetryState, today: &str, app_version: &str) ->
             || state.last_backend_reported_version.as_deref() != Some(app_version))
 }
 
-fn build_backend_payload(state: &TelemetryState, app_version: &str) -> Option<BackendLaunchPayload> {
+fn build_backend_payload(
+    state: &TelemetryState,
+    app_version: &str,
+) -> Option<BackendLaunchPayload> {
     let installation_id = state.installation_id.clone()?;
     let (os, arch) = supported_platform()?;
     Some(BackendLaunchPayload {
@@ -537,10 +540,9 @@ async fn telemetry_worker(manager: Weak<TelemetryManager>, app: tauri::AppHandle
         let date = today_in_statistics_timezone();
         // Dual-send #1: first-party backend (reliable in mainland China, deduplicated by installation_id).
         if backend_report_due(&state, &date, version) {
-            if let (Some(url), Some(payload)) = (
-                backend_launch_url(),
-                build_backend_payload(&state, version),
-            ) {
+            if let (Some(url), Some(payload)) =
+                (backend_launch_url(), build_backend_payload(&state, version))
+            {
                 let outcome = tokio::select! {
                     biased;
                     _ = changes.changed() => None,

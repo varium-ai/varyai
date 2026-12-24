@@ -3,9 +3,7 @@ use std::fs;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-use crate::telemetry::{
-    backend_report_due, build_backend_payload, report_due, TelemetryManager,
-};
+use crate::telemetry::{backend_report_due, build_backend_payload, report_due, TelemetryManager};
 
 #[test]
 fn fresh_installation_automatically_persists_an_identifier_and_reports() {
