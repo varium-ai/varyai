@@ -346,13 +346,12 @@ impl TraeBridge<'_> {
         self.bridge_save(&Outbox {
             enabled,
             revision: Some(uuid::Uuid::new_v4().simple().to_string()),
-            token: old.as_ref().map(|o| o.token.clone()).unwrap_or_else(|| {
-                format!(
-                    "{}{}",
-                    uuid::Uuid::new_v4().simple(),
-                    uuid::Uuid::new_v4().simple()
-                )
-            }),
+            // A disabled outbox may outlive disconnect while offline cleanup waits.
+            token: old
+                .as_ref()
+                .filter(|o| o.enabled && !o.token.is_empty())
+                .map(|o| o.token.clone())
+                .unwrap_or_else(super::new_token),
             provider: old.and_then(|o| o.provider),
             delivered,
             admission_acknowledged: Some(admission_acknowledged),
@@ -1173,6 +1172,10 @@ mod tests {
             manager.bridge_retry()?;
             assert_eq!(read()?["replace_pending"], true);
             assert_eq!(read()?["delivered"], false);
+            assert!(read()?["token"] == delivered["token"]);
+            manager.bridge_select(false)?;
+            manager.bridge_select(true)?;
+            assert!(read()?["token"] != delivered["token"]);
         }
         Ok(())
     }

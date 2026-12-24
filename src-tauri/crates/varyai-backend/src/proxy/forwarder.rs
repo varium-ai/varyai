@@ -4627,13 +4627,23 @@ fn append_query_to_full_url(base_url: &str, query: Option<&str>) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum CodexStandaloneEndpoint {
+pub(super) enum CodexStandaloneEndpoint {
     AlphaSearch,
     ImagesGenerations,
     ImagesEdits,
 }
 
 impl CodexStandaloneEndpoint {
+    pub(super) fn takeover_image(path: &str) -> Option<Self> {
+        let suffix = path
+            .strip_prefix("/intent/v1")
+            .or_else(|| path.strip_prefix("/backend-api/codex"))?;
+        match Self::from_effective_endpoint(suffix)? {
+            Self::AlphaSearch => None,
+            image => Some(image),
+        }
+    }
+
     fn from_effective_endpoint(endpoint: &str) -> Option<Self> {
         match split_endpoint_and_query(endpoint).0 {
             "/alpha/search" => Some(Self::AlphaSearch),
@@ -4643,7 +4653,7 @@ impl CodexStandaloneEndpoint {
         }
     }
 
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::AlphaSearch => "/alpha/search",
             Self::ImagesGenerations => "/images/generations",
@@ -4715,7 +4725,7 @@ impl CodexStandaloneEndpoint {
 /// posted to chat/responses endpoints. Only rewrite URL shapes whose sibling
 /// endpoint is unambiguous; opaque full URLs fail closed instead of leaking the
 /// payload to an unrelated route.
-fn rewrite_codex_standalone_full_url(
+pub(super) fn rewrite_codex_standalone_full_url(
     base_url: &str,
     request_query: Option<&str>,
     endpoint: CodexStandaloneEndpoint,

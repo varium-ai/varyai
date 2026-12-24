@@ -687,3 +687,63 @@ test("extracts generated images from gen_image_block without duplicating thumb/o
   assert.equal(Array.isArray(result.diagnostics.genImageShapes), true);
   assert.equal(Array.isArray(result.diagnostics.richMediaLayoutShapes), true);
 });
+
+test("image history tries an alternate safe source or local copy when the primary expires", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgo=";
+  const msg = row(1, 1, "Synthetic attachment");
+  msg.content_block.push({
+    content: {
+      attachment_block: {
+        attachments: [
+          {
+            type: 8,
+            src: { url: "https://cdn.invalid/expired", preview_url: png },
+          },
+          {
+            type: "image",
+            src: "unavailable",
+            local_item: { abs_path: "/tmp/synthetic.png" },
+          },
+          {
+            type: 8,
+            src: "",
+            extra: { extra: JSON.stringify({ image_url: png }) },
+          },
+          {
+            type: 8,
+            src: "https://cdn.invalid/expired",
+            local_item: JSON.stringify({ abs_path: "C:/Temp/fixture.png" }),
+          },
+          { type: 8, src: "https://cdn.invalid/missing" },
+        ],
+      },
+    },
+  });
+  const f = fixture({
+    fetchImpl: async () => ({ ok: false, status: 403 }),
+    response: { code: 0, data: { messages: [msg], has_more: false } },
+  });
+  const result = await f.read(input);
+  const [message] = JSON.parse(JSON.stringify(result.messages));
+  assert.equal(message.images, 5);
+  assert.equal(message.text, "Synthetic attachment");
+  assert.deepEqual(message.imageUrls, [png, png]);
+  assert.deepEqual(message.localImagePaths, [
+    "/tmp/synthetic.png",
+    "C:/Temp/fixture.png",
+  ]);
+  assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
+});
+
+test("visible SVG code blocks retain their code without extracting hidden tool fields", async () => {
+  const msg = row(2, 1, "Caption");
+  const code = '<svg viewBox="0 0 20 20"><circle r="5"/></svg>';
+  msg.content_block.push({
+    content: { code_block: { language: "svg", code } },
+  });
+  const f = fixture({
+    response: { code: 0, data: { messages: [msg], has_more: false } },
+  });
+  const result = await f.read(input);
+  assert.equal(result.messages[0]?.text, `Caption\n\n${code}`);
+});

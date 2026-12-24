@@ -1004,12 +1004,17 @@ pub(super) fn load(
                         FROM sessions s WHERE s.id=?1 {parent}"), [&file.id], |r| r.get(0),
                 ).ok()
             };
-            hermes_query = format!("SELECT role,substr(content,1,65536),CAST({time} AS TEXT) FROM messages
+            hermes_query = format!("SELECT role,
+                CASE WHEN substr(ltrim(content),1,1)='[' AND length(content)<={MAX_BYTES}
+                     THEN content ELSE substr(content,1,65536) END,
+                CAST({time} AS TEXT) FROM messages
                 WHERE session_id=?1 AND role IN ('user','assistant'){active} ORDER BY {time},rowid LIMIT 4096");
             Some(hermes_query.as_str())
         }
         Agent::T3code if db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get(0)).unwrap_or(false) => Some(
-            "SELECT role,substr(json_extract(payload_json,'$.text'),1,65536),CAST(created_at AS TEXT) FROM orchestration_v2_projection_messages
+            "SELECT role,substr(json_extract(payload_json,'$.text'),1,65536),CAST(created_at AS TEXT),
+               CASE WHEN json_type(payload_json,'$.attachments')='array' AND length(payload_json)<=25165824
+               THEN json_extract(payload_json,'$.attachments') END FROM orchestration_v2_projection_messages
              WHERE thread_id=?1 AND role IN ('user','assistant') AND json_valid(payload_json) ORDER BY created_at,message_id LIMIT 4096"
         ),
         Agent::T3code => Some(
@@ -1042,10 +1047,16 @@ pub(super) fn load(
                 let role: String = row.get(0).map_err(|_| UNSUPPORTED)?;
                 let text: Option<String> = row.get(1).map_err(|_| UNSUPPORTED)?;
                 let at: Option<String> = row.get(2).map_err(|_| UNSUPPORTED)?;
-                let Some(text) = text.filter(|s| !s.trim().is_empty()) else {
-                    continue;
+                let text = text.unwrap_or_default();
+                let attachments: Option<String> = if row.as_ref().column_count() > 3 {
+                    row.get(3).map_err(|_| UNSUPPORTED)?
+                } else {
+                    None
                 };
-                total += text.len();
+                if text.trim().is_empty() && attachments.is_none() {
+                    continue;
+                }
+                total += text.len() + attachments.as_ref().map_or(0, String::len);
                 if total > MAX_BYTES {
                     break;
                 }
@@ -1054,7 +1065,32 @@ pub(super) fn load(
                     hash.update((part.len() as u64).to_be_bytes());
                     hash.update(part.as_bytes());
                 }
-                parsed.turns.push(Turn::text(&role, &text, &at));
+                // Hermes also stores multimodal message content as a JSON array.
+                // Only unwrap recognized media; literal JSON replies are still text.
+                if agent == Agent::Hermes && text.trim_start().starts_with('[') {
+                    if let Ok(parts) = serde_json::from_str::<Value>(&text) {
+                        if parts
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(native::is_image_block))
+                        {
+                            files::message(&mut parsed, Some(&role), &parts, Some(&at));
+                            continue;
+                        }
+                    }
+                }
+                let mut turn = Turn::text(&role, &text, &at);
+                if let Some(raw) = attachments {
+                    if let Ok(parts) = serde_json::from_str::<Value>(&raw) {
+                        turn.images = files::content_images(&parts);
+                        for url in &turn.images {
+                            hash.update((url.len() as u64).to_be_bytes());
+                            hash.update(url.as_bytes());
+                        }
+                    }
+                }
+                if !turn.text.trim().is_empty() || !turn.images.is_empty() {
+                    parsed.turns.push(turn);
+                }
             }
         }
     }

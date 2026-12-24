@@ -318,3 +318,54 @@ it("keeps SVG preview mounted with reserved aspect-ratio across parent rerenders
   expect(container.querySelector(".history-svg-preview")).toBe(preview);
   expect(container.querySelector("img")).toBe(img);
 });
+
+it("previews standalone assistant SVG safely and retains unavailable image links", async () => {
+  const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
+  const { container } = render(
+    <HistoryMarkdown
+      assistant
+      text={[
+        "Before",
+        '<svg viewBox="0 0 30 20" onload="bad()"><script>bad()</script><circle r="5"/></svg>',
+        "![chart](https://example.invalid/plot.svg)",
+        "![diagram](outputs/diagram.svg)",
+        "After",
+      ].join("\n\n")}
+    />,
+  );
+  const preview = container.querySelector(".history-svg-preview img");
+  expect(preview).not.toBeNull();
+  const decoded = atob(preview!.getAttribute("src")!.split(",")[1]);
+  expect(decoded).toContain("circle");
+  expect(decoded).not.toContain("bad()");
+  expect(container.querySelector("script, img[src^='https:']")).toBeNull();
+  expect(container).toHaveTextContent("outputs/diagram.svg");
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("link", { name: "chart" }));
+  expect(open).toHaveBeenCalledWith("https://example.invalid/plot.svg");
+});
+
+it.each(["standalone", "fenced"])(
+  "keeps shapes in the SVG namespace for %s assistant fragments",
+  (kind) => {
+    const svg =
+      '<svg viewBox="0 0 96 60"><g><rect width="96" height="60" fill="#ebe6fe"/></g></svg>';
+    const text = kind === "fenced" ? `\`\`\`svg\n${svg}\n\`\`\`` : svg;
+    const serializer = vi.spyOn(XMLSerializer.prototype, "serializeToString");
+    const { container } = render(<HistoryMarkdown assistant text={text} />);
+    const url = container.querySelector("img")!.getAttribute("src")!;
+    const decoded = atob(url.split(",")[1]);
+    const document = new DOMParser().parseFromString(decoded, "image/svg+xml");
+    // WebKit serializes unnamespaced children with xmlns="", unlike jsdom.
+    // Check the actual DOM handed to the serializer as well as its output.
+    const root = serializer.mock.calls.at(-1)?.[0] as Element;
+    expect(root.querySelector("rect")?.namespaceURI).toBe(
+      "http://www.w3.org/2000/svg",
+    );
+    for (const tag of ["svg", "g", "rect"]) {
+      expect(document.querySelector(tag)?.namespaceURI).toBe(
+        "http://www.w3.org/2000/svg",
+      );
+    }
+  },
+);

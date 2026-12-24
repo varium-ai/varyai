@@ -432,6 +432,7 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
                     && l.contains(&format!("agent={app} "))
                     && l.contains("status=401")
                     && l.contains("code=agent_connection_unavailable")
+                    && l.contains("origin=local_auth")
                     && l.contains(&format!("detail={detail} "))),
                 "missing 401 diagnostic detail {detail} for {app}"
             );
@@ -462,6 +463,7 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
                 && l.contains(&format!("agent={app} "))
                 && l.contains(&format!("status={}", StatusCode::BAD_REQUEST.as_u16()))
                 && l.contains("upstream_status=400")
+                && l.contains("origin=upstream")
                 && l.contains("provider=fixture-provider")
                 && l.contains("hints=[")
                 && l.contains("tools")
@@ -936,4 +938,39 @@ fn star_invitation_qualifies_known_agent_model_completions_only(
         assert!(!is_invitation_model_path(path), "{path}");
     }
     Ok(())
+}
+
+#[test]
+fn ambiguous_http_status_has_a_stable_failure_origin() {
+    for (stage, code, status, expected) in [
+        (
+            "connection_auth",
+            "agent_connection_unavailable",
+            None,
+            "local_auth",
+        ),
+        ("catalog_check", "routing_catalog_stale", None, "catalog"),
+        (
+            "policy_auth",
+            "gateway_policy_unavailable",
+            None,
+            "gateway_policy",
+        ),
+        ("intent_execute", "dlp_unavailable", None, "security"),
+        (
+            "intent_execute",
+            "routing_upstream_rejected",
+            Some(503),
+            "upstream",
+        ),
+        (
+            "upstream_send",
+            "routing_upstream_connection_failed",
+            None,
+            "upstream",
+        ),
+        ("route_select", "routing_all_members_paused", None, "local"),
+    ] {
+        assert_eq!(failure_origin(stage, code, status), expected);
+    }
 }

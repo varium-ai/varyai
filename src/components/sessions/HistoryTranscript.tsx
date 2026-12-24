@@ -130,7 +130,7 @@ function Turn({
             <div
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
-              <HistoryMarkdown text={m.text} term={term} />
+              <HistoryMarkdown text={m.text} term={term} assistant={allowSvg} />
               {!!imageUrls.length && (
                 <TranscriptImages urls={imageUrls} allowSvg={allowSvg} />
               )}

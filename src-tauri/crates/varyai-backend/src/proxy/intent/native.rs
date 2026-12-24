@@ -695,7 +695,11 @@ fn body_error(
 ) -> Box<axum::response::Response> {
     use axum::response::IntoResponse;
     let request_id = uuid::Uuid::new_v4().to_string();
-    let endpoint = if parts.uri.path() == "/backend-api/codex/responses/compact" {
+    let endpoint = if let Some(image) =
+        super::super::forwarder::CodexStandaloneEndpoint::takeover_image(parts.uri.path())
+    {
+        image.path()
+    } else if parts.uri.path() == "/backend-api/codex/responses/compact" {
         "/backend-api/codex/responses/compact"
     } else {
         "/backend-api/codex/responses"
@@ -755,7 +759,7 @@ fn body_error(
     Box::new(response)
 }
 
-async fn read_body(
+pub(super) async fn read_body(
     parts: &http::request::Parts,
     body: axum::body::Body,
 ) -> Result<bytes::Bytes, Box<axum::response::Response>> {
@@ -926,6 +930,14 @@ pub async fn handle(
         Some(p) => (Some(p.menu), p.model_map),
         None => (None, Arc::new(BTreeMap::new())),
     };
+    if request.method() == http::Method::POST {
+        if let Some(endpoint) =
+            super::super::forwarder::CodexStandaloneEndpoint::takeover_image(path)
+        {
+            return super::images::handle(state, request, endpoint, menu, None, Some(&context))
+                .await;
+        }
+    }
     let legacy = path == "/backend-api/codex/responses/compact";
     if request.method() != http::Method::POST || !(legacy || path == "/backend-api/codex/responses")
     {
@@ -1095,9 +1107,11 @@ pub async fn handle(
             );
         }
         if !side_request {
-            state
-                .intent_runtime
-                .record_native_session(&consumer, super::identity::named(&parts.headers));
+            state.intent_runtime.record_native_session(
+                &consumer,
+                super::legacy_codex::session_id(&parts.headers, &original)
+                    .or_else(|| super::identity::named(&parts.headers)),
+            );
         }
         if let Some(diag) = &diag {
             diag.set_route_target(

@@ -131,6 +131,8 @@ pub enum GatewayError {
     UnsupportedOperation,
     #[error("Gateway token budget exhausted")]
     Exhausted(Option<i64>),
+    #[error("Routing catalog unavailable")]
+    Catalog,
     #[error("Gateway policy unavailable")]
     Storage,
 }

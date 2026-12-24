@@ -23,6 +23,8 @@ struct Inventory {
 struct Message {
     role: String,
     text: String,
+    #[serde(default, rename = "imageUrls")]
+    images: Vec<String>,
     time: i64,
 }
 
@@ -195,7 +197,8 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
     let mut hash = Sha256::new();
     hash.update(file.id.as_bytes());
     for message in snapshot.messages.into_iter().take(120) {
-        if !matches!(message.role.as_str(), "user" | "assistant") || message.text.trim().is_empty()
+        if !matches!(message.role.as_str(), "user" | "assistant")
+            || (message.text.trim().is_empty() && message.images.is_empty())
         {
             continue;
         }
@@ -207,9 +210,13 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part.as_bytes());
         }
-        parsed
-            .turns
-            .push(Turn::text(&message.role, &message.text, &at));
+        let mut turn = Turn::text(&message.role, &message.text, &at);
+        for url in message.images {
+            hash.update((url.len() as u64).to_le_bytes());
+            hash.update(url.as_bytes());
+            turn.images.push(url);
+        }
+        parsed.turns.push(turn);
     }
     Ok((parsed, format!("{:x}", hash.finalize())))
 }
@@ -283,6 +290,11 @@ mod tests {
             )
             .unwrap();
             assert!(detail.complete);
+            let (media,_) = project(&rows[1],json!({"complete":true,"messages":[{"role":"assistant","text":"","time":0,"imageUrls":["data:image/png;base64,iVBORw0KGgo="]}]})).unwrap();
+            assert_eq!(
+                media.turns[0].images,
+                ["data:image/png;base64,iVBORw0KGgo="]
+            );
             assert_eq!(
                 detail
                     .turns

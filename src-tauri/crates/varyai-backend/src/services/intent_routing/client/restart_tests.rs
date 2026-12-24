@@ -180,6 +180,7 @@ async fn codex_restart_accepts_cached_credentials_and_old_conversation_model(
         401
     );
     let fresh = menu(&origin).await?;
+    let rotated = fresh.token.clone();
     restarted.activate_menu_with_native(Arc::new(fresh), &base, None, true)?;
     assert_eq!(
         client
@@ -188,10 +189,20 @@ async fn codex_restart_accepts_cached_credentials_and_old_conversation_model(
             .send()
             .await?
             .status(),
-        200,
-        "explicitly re-enabling routing must restore the existing client's identity"
+        401,
+        "explicit disconnect must permanently revoke cached credentials"
     );
-    assert_eq!(send(cached_model).send().await?.status(), 200);
+    assert_eq!(send(cached_model.clone()).send().await?.status(), 401);
+    assert_eq!(
+        client
+            .post(format!("{base}/responses"))
+            .bearer_auth(rotated)
+            .json(&json!({"model":cached_model,"input":"Synthetic follow-up","stream":false}))
+            .send()
+            .await?
+            .status(),
+        200
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 4);
     restarted.disconnect()?;
     gateway.stop().await?;
@@ -227,5 +238,39 @@ async fn saved_codex_identity_is_private_and_rejects_a_different_config(
     fs::write(identity_path, "invalid synthetic identity")?;
     assert!(matches!(manager.activate_menu(prepared, base), Err(error) if error == FAILED));
     assert!(!manager.runtime.menu_active());
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_receipt_survives_crash_without_shutdown_snapshot(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, first) = tests::setup();
+    let base = "http://127.0.0.1:1234/intent/v1";
+    let original = menu("https://synthetic.invalid").await?;
+    let key = original.token.clone();
+    first.activate_menu(Arc::new(original), base)?;
+    let restarted = Manager::new(first.config.clone(), first.receipt.clone(), Arc::default());
+    restarted.activate_menu_with_native(
+        Arc::new(menu("https://synthetic.invalid").await?),
+        base,
+        None,
+        true,
+    )?;
+    assert!(restarted
+        .runtime
+        .menu_snapshot()?
+        .is_some_and(|m| m.token == key));
+    restarted.restore()?;
+    restarted.disconnect()?;
+    restarted.activate_menu_with_native(
+        Arc::new(menu("https://synthetic.invalid").await?),
+        base,
+        None,
+        true,
+    )?;
+    assert!(restarted
+        .runtime
+        .menu_snapshot()?
+        .is_some_and(|m| m.token != key));
     Ok(())
 }

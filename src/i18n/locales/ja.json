@@ -5533,6 +5533,7 @@
       "orphaned": "接続の復元記録がありません",
       "bridgeSetupRequired": "接続を再適用して {{app}} の起動設定を復元してください",
       "desktopStopped": "未起動",
+      "catalogPending": "接続済み · モデル一覧の同期待ちです。解消しない場合はクライアントの設定を確認してください。",
       "bridgePending": "{{app}} への接続待ち · モデル同期または削除が未完了",
       "bridgeCleanupPending": "切断済み · {{app}} のモデル削除が未完了",
       "bridgeModelRejected": "{{app}} のモデル設定が未完了です · 再接続して再試行してください",

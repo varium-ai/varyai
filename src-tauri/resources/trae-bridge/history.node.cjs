@@ -392,3 +392,36 @@ test("IDE replies retain typed text blocks and exclude adjacent reasoning and to
     ],
   });
 });
+
+test("image-only visible parts survive without sending remote URLs or tool content", async () => {
+  const url = "data:image/png;base64,iVBORw0KGgo=";
+  const items = [
+    { role: "user", query: [{ type: "image_url", image_url: { url } }] },
+    {
+      role: "assistant",
+      content: {
+        messages: [
+          {
+            type: "text_message",
+            text_message: {
+              content: [
+                { type: "image", url },
+                { type: "tool_result", url },
+                { type: "image", url: "https://invalid.example/private" },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const history = createHistory({
+    getClient: async () => ({
+      request: async () => ({ code: 0, data: { items } }),
+    }),
+  });
+  assert.deepEqual((await history.messages(id)).messages, [
+    { role: "user", text: "", time: 0, imageUrls: [url] },
+    { role: "assistant", text: "", time: 0, imageUrls: [url, ""] },
+  ]);
+});

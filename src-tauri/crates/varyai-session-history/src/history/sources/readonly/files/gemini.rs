@@ -60,7 +60,11 @@ pub(super) fn messages<'a>(
             {
                 parsed.countable_history = false;
             }
-            push_text(parsed, role, &text, field(msg, "timestamp"));
+            let mut images = content_images(&msg["displayContent"]);
+            if images.is_empty() {
+                images = content_images(&msg["content"]);
+            }
+            push_media(parsed, role, &text, images, field(msg, "timestamp"));
         }
     }
     parsed.native_prompt_count = Some(prompts);

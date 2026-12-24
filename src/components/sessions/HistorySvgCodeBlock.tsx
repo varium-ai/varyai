@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { TranscriptImages } from "./TranscriptImages";
 
 const MAX_SVG_BYTES = 512 * 1024;
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const SVG_DATA_PREFIX = "data:image/svg+xml;base64,";
 
 const DROPPED_ELEMENTS = new Set([
@@ -147,10 +148,24 @@ export function parseSvgPreview(
   ) {
     return null;
   }
-  const doc = new DOMParser().parseFromString(trimmed, "image/svg+xml");
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(trimmed, "image/svg+xml");
   if (doc.querySelector("parsererror")) return null;
+  // Adding xmlns after parsing does not change the children's namespace.
+  // WebKit serializes them with xmlns="", producing a blank image.
+  if (!doc.documentElement.hasAttribute("xmlns")) {
+    doc = parser.parseFromString(
+      trimmed.replace(/^<svg/i, `$& xmlns="${SVG_NAMESPACE}"`),
+      "image/svg+xml",
+    );
+  }
   const root = doc.documentElement;
-  if (!root || root.localName.toLowerCase() !== "svg") return null;
+  if (
+    root.localName !== "svg" ||
+    root.namespaceURI !== SVG_NAMESPACE ||
+    doc.querySelector("parsererror")
+  )
+    return null;
 
   const walk = (node: Node) => {
     for (const child of Array.from(node.childNodes)) {
@@ -215,9 +230,6 @@ export function parseSvgPreview(
   }
   walk(root);
 
-  if (!root.hasAttribute("xmlns")) {
-    root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  }
   const viewBox = root.getAttribute("viewBox");
   const widthAttr = root.getAttribute("width")?.trim() ?? "";
   if (widthAttr.endsWith("%") && viewBox) {

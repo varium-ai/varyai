@@ -258,6 +258,8 @@ async function varyaiDoubaoHistory(input) {
       "text_block",
       "markdown_block",
       "attachment_block",
+      "code_block",
+      "svg_block",
       "thinking_block",
       "generic_tool_block",
     ]);
@@ -594,7 +596,9 @@ async function varyaiDoubaoHistory(input) {
       }
       return out;
     };
-    const extractImageSource = (attachment) => {
+    const inlineSvg = (value) => typeof value === "string" &&
+      value.length <= 768 * 1024 && value.startsWith("data:image/svg+xml;base64,");
+    const imageSources = (attachment) => {
       const candidates = [
         attachment?.src,
         attachment?.src?.url,
@@ -608,24 +612,33 @@ async function varyaiDoubaoHistory(input) {
         attachment?.image?.url,
         attachment?.url,
       ];
-      for (const candidate of candidates) {
-        if (typeof candidate === "string" && candidate.trim()) {
-          return candidate.trim();
-        }
-      }
-      return (
-        findNestedImageUrl(attachment?.local_item) ||
-        findNestedImageUrl(attachment?.extra) ||
-        findNestedImageUrl(attachment?.src) ||
-        null
+      // Desktop can keep an opaque upload ID or an expired URL alongside a
+      // usable thumbnail. Only try distinct image representations of this item.
+      candidates.push(
+        attachment?.image_url,
+        attachment?.preview_url,
+        attachment?.thumb_url,
+        findNestedImageUrl(attachment?.local_item),
+        findNestedImageUrl(attachment?.extra),
+        findNestedImageUrl(attachment?.extra?.extra),
+        findNestedImageUrl(attachment?.src),
       );
+      const sources = candidates
+        .filter((v) => typeof v === "string")
+        .map((v) => v.trim())
+        .filter((v) => safeRasterDataUrl(v) || inlineSvg(v) || v.startsWith("https://"));
+      // Prefer an embedded preview over a potentially expired signed URL.
+      return [...new Set(sources)].sort((a, b) =>
+        Number(a.startsWith("https://")) - Number(b.startsWith("https://")));
+
     };
-    const resolveRasterImage = async (source) => {
+    const resolveImage = async (source, assistant) => {
       if (!source) {
         countFailure("missing_src");
         return null;
       }
-      if (safeRasterDataUrl(source)) {
+      // SVG data is sanitized by the Rust projector before reaching the UI.
+      if (safeRasterDataUrl(source) || (assistant && inlineSvg(source))) {
         if (source.length > remainingImageBytes) {
           countFailure("page_budget");
           return null;
@@ -731,6 +744,7 @@ async function varyaiDoubaoHistory(input) {
       let images = 0;
       let richMediaCardImages = 0;
       let genBlockImages = 0;
+      let hasSvg = false;
       const layoutFallbackBlocks = [];
       if (Array.isArray(row.content_block) && row.content_block.length) {
         for (const block of row.content_block) {
@@ -753,9 +767,19 @@ async function varyaiDoubaoHistory(input) {
               for (const ref of card.refs) {
                 images += 1;
                 richMediaCardImages += 1;
-                const resolved = await resolveRasterImage(ref);
+                const resolved = await resolveImage(ref, row.user_type === 2);
                 if (resolved) imageUrls.push(resolved);
               }
+            }
+          }
+          if (row.user_type === 2) {
+            const code = block?.content?.code_block;
+            const svg = block?.content?.svg_block?.svg ??
+              (typeof code?.language === "string" && code.language.toLowerCase() === "svg" ? code.code ?? code.text : null);
+            if (typeof svg === "string" && svg.length <= 512 * 1024 &&
+                /^<svg[\s>]/i.test(svg.trim()) && svg.trim().endsWith("</svg>")) {
+              hasSvg = true;
+              texts.push(svg.trim());
             }
           }
           if (block?.content?.gen_image_block) {
@@ -767,7 +791,7 @@ async function varyaiDoubaoHistory(input) {
             for (const url of extractMediaBlockUrls(rawGen)) {
               images += 1;
               genBlockImages += 1;
-              const resolved = await resolveRasterImage(url);
+              const resolved = await resolveImage(url, row.user_type === 2);
               if (resolved) imageUrls.push(resolved);
             }
           }
@@ -820,17 +844,22 @@ async function varyaiDoubaoHistory(input) {
                   imageExtraInnerShapes.push(inner);
                 }
               }
-              const source = extractImageSource(value);
-              if (source) {
-                const resolved = await resolveRasterImage(source);
-                if (resolved) imageUrls.push(resolved);
+              const sources = imageSources(value);
+              const local = safeParseObject(value.local_item);
+              let resolved = null;
+              for (const source of sources.slice(0, 3)) {
+                resolved = await resolveImage(source, row.user_type === 2);
+                if (resolved) break;
+              }
+              if (resolved) {
+                imageUrls.push(resolved);
               } else if (
-                typeof value?.local_item?.abs_path === "string" &&
-                value.local_item.abs_path.trim()
+                typeof local?.abs_path === "string" &&
+                local.abs_path.trim()
               ) {
-                localImagePaths.push(value.local_item.abs_path.trim());
+                localImagePaths.push(local.abs_path.trim());
                 countFailure("local_path_pending");
-              } else {
+              } else if (!sources.length) {
                 countFailure("missing_src");
               }
             }
@@ -854,7 +883,7 @@ async function varyaiDoubaoHistory(input) {
             if (card.text) texts.push(card.text);
             for (const ref of card.refs) {
               images += 1;
-              const resolved = await resolveRasterImage(ref);
+              const resolved = await resolveImage(ref, row.user_type === 2);
               if (resolved) imageUrls.push(resolved);
             }
           }
@@ -871,12 +900,12 @@ async function varyaiDoubaoHistory(input) {
         for (const rawLayout of layoutFallbackBlocks) {
           for (const url of extractMediaBlockUrls(rawLayout, [], seenLayout)) {
             images += 1;
-            const resolved = await resolveRasterImage(url);
+            const resolved = await resolveImage(url, row.user_type === 2);
             if (resolved) imageUrls.push(resolved);
           }
         }
       }
-      const text = texts.join("\n");
+      const text = texts.join(hasSvg ? "\n\n" : "\n");
       if (text || images) {
         totalTextBytes += encoder.encode(text).length;
         messages.push({

@@ -326,6 +326,7 @@ impl Manager {
         }
         let _ = fs::remove_file(dir.join("status.json"));
         let mut command = std::process::Command::new(node);
+        super::loopback::for_child(&mut command, app);
         command
             .arg(dir.join("agent.cjs"))
             .arg(executable)

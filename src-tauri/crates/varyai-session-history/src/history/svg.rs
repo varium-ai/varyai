@@ -1,4 +1,4 @@
-//! Safe SVG sanitizer for Claude Desktop `mcp__visualize__show_widget` previews.
+//! SVG sanitizer for isolated assistant previews, including Claude Desktop widgets.
 //!
 //! Only standalone `<svg>...</svg>` documents are accepted. Output is emitted as
 //! `data:image/svg+xml;base64,...` and rendered strictly inside `<img>`, where browsers
@@ -44,6 +44,26 @@ pub(super) fn sanitize_visualize_svg(raw: &str) -> Option<String> {
     (encoded.len() <= MAX_SVG_DATA_LEN).then_some(encoded)
 }
 
+/// Never trust a data URL's declared SVG MIME type. Decode and sanitize it
+/// before it can reach an assistant preview, even for native image blocks.
+pub(super) fn sanitize_data_url(url: &str) -> Option<String> {
+    if url.len() > MAX_SVG_DATA_LEN {
+        return None;
+    }
+    let (header, payload) = url.split_once(',')?;
+    let decoded = match header {
+        "data:image/svg+xml;base64" => String::from_utf8(STANDARD.decode(payload).ok()?).ok()?,
+        "data:image/svg+xml" | "data:image/svg+xml;utf8" | "data:image/svg+xml;charset=utf-8" => {
+            percent_encoding::percent_decode_str(payload)
+                .decode_utf8()
+                .ok()?
+                .into_owned()
+        }
+        _ => return None,
+    };
+    sanitize_visualize_svg(&decoded)
+}
+
 pub(super) fn valid_svg_data_url(url: &str) -> bool {
     let Some(data) = url.strip_prefix(SVG_DATA_PREFIX) else {
         return false;
@@ -61,10 +81,17 @@ pub(super) fn valid_svg_data_url(url: &str) -> bool {
 }
 
 fn sanitize_svg_str(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim_start();
     if trimmed.is_empty() || trimmed.len() > MAX_SVG_BYTES {
         return None;
     }
+    // A standalone file can carry an XML declaration, unlike an inline widget.
+    // Do not accept a DTD, stylesheet or any other prologue.
+    let trimmed = if trimmed.starts_with("<?xml ") {
+        trimmed.split_once("?>")?.1.trim_start()
+    } else {
+        trimmed
+    };
     let lower = trimmed.to_ascii_lowercase();
     if !starts_with_svg_open(&lower) || !lower.ends_with("</svg>") {
         return None;
@@ -410,6 +437,11 @@ fn sanitize_attributes(input: &str, is_root: bool) -> Option<Vec<(String, String
                 attrs.push(("height".into(), h));
             }
         }
+    }
+    // Fragments often omit the namespace expected by standalone SVG images.
+    if is_root {
+        attrs.retain(|(key, _)| key != "xmlns");
+        attrs.push(("xmlns".into(), "http://www.w3.org/2000/svg".into()));
     }
     Some(attrs)
 }

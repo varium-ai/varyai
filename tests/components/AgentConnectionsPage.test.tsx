@@ -3806,6 +3806,28 @@ describe("Agent connections", () => {
     },
   );
 
+  it("keeps a connected Agent switch usable while its catalog delivery is pending", async () => {
+    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+      {
+        app: "t3code",
+        enabled: true,
+        configured: false,
+        recoveryPending: true,
+        recoveryReason: "catalog_pending",
+        model: "vary-auto/shared",
+        restartRequired: false,
+      },
+    ]);
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.t3code" });
+    expect(within(row).getByRole("status")).toHaveTextContent(
+      "agentConnections.states.catalogPending",
+    );
+    const toggle = within(row).getByRole("switch");
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeEnabled();
+  });
+
   it("keeps Codex configuration drift ahead of reload errors", async () => {
     vi.mocked(agentConnectionsApi.list).mockResolvedValue([
       {

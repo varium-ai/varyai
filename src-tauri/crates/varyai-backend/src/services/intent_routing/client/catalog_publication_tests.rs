@@ -116,14 +116,15 @@ fn legacy_64_catalogs_allow_refresh_and_reconnect_after_restart(
         });
         restarted.activate_menu_with_selection(menu, BASE, None, disconnected, Some(&alias))?;
         assert!(restarted.status()?.enabled);
-        assert_eq!(
-            restarted
-                .runtime
-                .menu_snapshot()?
-                .ok_or("missing active menu")?
-                .token,
+        let expected = if disconnected {
+            "synthetic-restarted-runtime-token"
+        } else {
             TOKEN
-        );
+        };
+        assert!(restarted
+            .runtime
+            .menu_snapshot()?
+            .is_some_and(|m| m.token == expected));
         let receipt = restarted.load()?.ok_or("missing new receipt")?;
         assert_eq!(receipt.catalogs, paths);
         assert_eq!(receipt.model_map, aliases);
@@ -135,9 +136,9 @@ fn legacy_64_catalogs_allow_refresh_and_reconnect_after_restart(
         assert!(paths.iter().all(|path| path.is_file()));
         let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
         assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
-        assert_eq!(
-            doc["model_providers"][PROVIDER]["experimental_bearer_token"].as_str(),
-            Some(TOKEN)
+        assert!(
+            doc["model_providers"][PROVIDER]["experimental_bearer_token"].as_str()
+                == Some(expected)
         );
         restarted.disconnect()?;
         let restored: toml::Value = fs::read_to_string(&manager.config)?.parse()?;

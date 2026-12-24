@@ -235,7 +235,7 @@ impl Manager {
                 }
             }
         }
-        let token = if previous.token.is_empty() {
+        let token = if !previous.enabled || previous.token.is_empty() {
             format!(
                 "{}{}",
                 uuid::Uuid::new_v4().simple(),
@@ -387,6 +387,7 @@ impl Manager {
         crate::pi_config::replace_pi_providers(&current, &next)
             .map_err(|_| "piRouting.conflict")?;
         settings.enabled = false;
+        settings.token.clear();
         settings.providers.clear();
         settings.previous_providers.clear();
         settings.originals.clear();

@@ -282,12 +282,21 @@ pub(crate) async fn get_agent_connection(
     if status.configured && !state.proxy_service.intent_runtime.connections.active(&app) {
         state.proxy_service.sync_shared_agent_catalog(&app).await;
     }
-    if status.configured && !state.proxy_service.intent_runtime.connections.active(&app) {
+    reflect_admission(&mut status, &state.proxy_service.intent_runtime.connections);
+    Ok(status)
+}
+
+fn reflect_admission(status: &mut Status, connections: &crate::proxy::connections::Connections) {
+    let active = connections.active(&status.app);
+    if active && connections.catalog_pending(&status.app) {
+        status.enabled = true;
+        status.recovery_pending = true;
+        status.recovery_reason = Some(RecoveryReason::CatalogPending);
+    } else if status.configured && !active {
         status.configured = false;
         status.recovery_pending = true;
         status.recovery_reason = Some(RecoveryReason::ConnectionInactive);
     }
-    Ok(status)
 }
 
 #[tauri::command]
@@ -329,17 +338,7 @@ pub(crate) async fn list_agent_connections(
         state.proxy_service.sync_shared_agent_catalogs().await;
     }
     for status in &mut statuses {
-        if status.configured
-            && !state
-                .proxy_service
-                .intent_runtime
-                .connections
-                .active(&status.app)
-        {
-            status.configured = false;
-            status.recovery_pending = true;
-            status.recovery_reason = Some(RecoveryReason::ConnectionInactive);
-        }
+        reflect_admission(status, &state.proxy_service.intent_runtime.connections);
     }
     let client = state.proxy_service.intent_client.clone();
     let manager = state.proxy_service.agent_connections.clone();
@@ -790,7 +789,7 @@ pub(crate) async fn set_agent_model_visibility(
     let manager = state.proxy_service.agent_connections.clone();
     let runtime = state.proxy_service.intent_runtime.clone();
     let running = state.proxy_service.is_running().await;
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         match manager.set_model_visibility(
             &app,
             &visibility,
@@ -800,7 +799,9 @@ pub(crate) async fn set_agent_model_visibility(
             Ok(Some(receipt)) if running => runtime.connections.install(&receipt),
             Ok(_) => Ok(()),
             Err(error) => {
-                if manager.status(&app).map_or(true, |s| s.recovery_pending) {
+                if error == agent_connections::CONFLICT
+                    && manager.status(&app).map_or(true, |s| s.recovery_pending)
+                {
                     runtime
                         .connections
                         .revoke(&app, "model_visibility_recovery");
@@ -810,7 +811,21 @@ pub(crate) async fn set_agent_model_visibility(
         }
     })
     .await
-    .map_err(|_| FAILED)?
+    .map_err(|_| FAILED)?;
+    drop(_guard);
+    if running
+        && result
+            .as_ref()
+            .is_err_and(|error| error != agent_connections::CONFLICT)
+    {
+        // A partial profile read is not an ownership conflict. Redeliver the
+        // last committed visibility policy through the normal recovery path.
+        state
+            .proxy_service
+            .sync_shared_agent_catalog("claude-desktop")
+            .await;
+    }
+    result
 }
 #[tauri::command]
 pub(crate) async fn set_agent_connection(
@@ -936,15 +951,6 @@ async fn set_agent_connection_inner(
         ) {
             log::warn!("Codex pre-switch desktop freshness observation remains unavailable");
         }
-        let desired = if enabled {
-            model.clone()
-        } else {
-            let client = state.proxy_service.intent_client.clone();
-            tokio::task::spawn_blocking(move || client.selected_model().ok().flatten())
-                .await
-                .unwrap_or_default()
-                .or_else(|| model.clone())
-        };
         if enabled {
             state.proxy_service.start().await?;
             state
@@ -964,18 +970,6 @@ async fn set_agent_connection_inner(
                     }
                 })?;
         }
-        let manager = state.proxy_service.agent_connections.clone();
-        let client = state.proxy_service.intent_client.clone();
-        tokio::task::spawn_blocking(move || {
-            let desired = if enabled {
-                client.selected_model().ok().flatten().or(desired)
-            } else {
-                desired
-            };
-            manager.set_codex_intent(desired.as_deref(), enabled)
-        })
-        .await
-        .map_err(|_| FAILED)??;
         return Ok(());
     }
     set_native_connection(state.inner(), app, enabled, model).await

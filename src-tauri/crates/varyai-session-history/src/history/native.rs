@@ -71,7 +71,7 @@ impl Parsed {
                 match field(b, "type") {
                     "input_text" | "output_text" | "text" => parts.push(field(b, "text")),
                     "thinking" | "redacted_thinking" => (),
-                    "image" | "input_image" | "output_image" => {
+                    _ if is_image_block(b) => {
                         if self.activity_only {
                             if role == "user" {
                                 images.push(String::new());
@@ -350,19 +350,48 @@ fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn image_data_url(block: &Value) -> String {
+pub(super) fn is_image_block(block: &Value) -> bool {
+    if block["thought"] == true || block["ignored"] == true || block["synthetic"] == true {
+        return false;
+    }
+    match field(block, "type") {
+        "image" | "image_url" | "input_image" | "output_image" => true,
+        "file" | "input_file" => {
+            field(block, "mime").starts_with("image/")
+                || field(block, "mime_type").starts_with("image/")
+        }
+        "" | "inline_data" => {
+            field(&block["inlineData"], "mimeType").starts_with("image/")
+                || field(&block["inline_data"], "mime_type").starts_with("image/")
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn image_data_url(block: &Value) -> String {
     if let Some(url) = block["image_url"]
         .as_str()
         .or_else(|| block["image_url"]["url"].as_str())
+        .or_else(|| block["url"].as_str())
+        .or_else(|| block["dataUrl"].as_str())
+        .or_else(|| block["source"]["url"].as_str())
     {
-        url.to_owned()
-    } else {
-        format!(
-            "data:{};base64,{}",
-            field(&block["source"], "media_type"),
-            field(&block["source"], "data")
-        )
+        return url.to_owned();
     }
+    let source = block
+        .get("source")
+        .or_else(|| block.get("inlineData"))
+        .or_else(|| block.get("inline_data"))
+        .unwrap_or(block);
+    let mime = ["media_type", "mimeType", "mime_type", "mime"]
+        .into_iter()
+        .find_map(|key| source[key].as_str())
+        .unwrap_or_default();
+    let data = field(source, "data");
+    if data.starts_with("data:image/") {
+        return data.to_owned();
+    }
+    format!("data:{mime};base64,{data}")
 }
 
 fn generated_image_url(payload: &Value) -> Option<String> {

@@ -448,7 +448,7 @@ impl Manager {
         Ok(incomplete)
     }
 
-    fn save_thread_receipt(&self, receipt: &Receipt) -> Result<(), String> {
+    pub(super) fn save_thread_receipt(&self, receipt: &Receipt) -> Result<(), String> {
         crate::config::atomic_write_private(
             &self.receipt,
             &serde_json::to_vec(receipt).map_err(|_| FAILED)?,

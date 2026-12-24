@@ -145,12 +145,12 @@ pub async fn agent_policy_catalog(
     state: &ProxyState,
 ) -> Result<Option<PublishedMenu>, GatewayError> {
     if !state.intent_runtime.ensure_global_current(&state.db).await {
-        return Err(GatewayError::Storage);
+        return Err(GatewayError::Catalog);
     }
     state
         .intent_runtime
         .global_publication()
-        .map_err(|_| GatewayError::Storage)
+        .map_err(|_| GatewayError::Catalog)
 }
 
 pub(super) fn path_model(path: &str) -> Option<String> {
@@ -379,6 +379,9 @@ impl Database {
 
 // Resolve the agent from its route, never from a caller-controlled header.
 fn route_agent(path: &str) -> Option<&str> {
+    if crate::proxy::forwarder::CodexStandaloneEndpoint::takeover_image(path).is_some() {
+        return Some("codex");
+    }
     if matches!(
         path,
         "/intent/v1/responses"
@@ -467,7 +470,11 @@ pub async fn enforce_agent(
     let reject_policy = |agent: &str, model: &str, err: GatewayError| {
         if let Some(diag) = &diag {
             diag.record_error(
-                "agent_policy",
+                if matches!(err, GatewayError::Catalog) {
+                    "catalog_check"
+                } else {
+                    "agent_policy"
+                },
                 super::error_code(&err),
                 None,
                 None,

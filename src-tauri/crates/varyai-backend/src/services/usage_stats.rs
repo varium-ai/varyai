@@ -303,8 +303,7 @@ fn usage_model_filter_aliases(model: &str) -> Option<[String; 2]> {
     None
 }
 
-/// Match provider display names and any observed request, response or billing ID.
-/// Callers filtering providers must include [`providers_join`] in the query.
+/// A saved provider or a session label takes precedence over a routing identity.
 fn resolve_routing_provider_name(
     routing_names: &HashMap<String, String>,
     provider_id: &str,
@@ -317,53 +316,54 @@ fn resolve_routing_provider_name(
     }
 }
 
-fn push_provider_name_filter(
-    conditions: &mut Vec<String>,
-    params: &mut Vec<Box<dyn rusqlite::ToSql>>,
-    log_alias: &str,
-    provider_alias: &str,
-    data_source: Option<&str>,
-    provider_name: Option<&str>,
-    routing_names: &HashMap<String, String>,
-) {
-    let Some(name) = provider_name else {
-        return;
-    };
-    let coalesce = provider_name_coalesce(log_alias, provider_alias, data_source);
-    let matching_ids: Vec<&String> = routing_names
-        .iter()
-        .filter_map(|(id, resolved)| (resolved == name).then_some(id))
-        .collect();
-    if matching_ids.is_empty() {
-        conditions.push(format!("{coalesce} = ?"));
-        params.push(Box::new(name.to_string()));
-        return;
+/// Resolve the selected display name once for both live and rolled-up rows.
+/// Only routing IDs whose SQL label falls back to the ID can use this mapping.
+struct ProviderFilter<'a> {
+    name: &'a str,
+    routing_ids: Vec<String>,
+}
+
+impl<'a> ProviderFilter<'a> {
+    fn new(name: &'a str, names: &HashMap<String, String>) -> Self {
+        let routing_ids = names
+            .iter()
+            .filter(|(_, label)| label.as_str() == name)
+            .map(|(id, _)| id.clone())
+            .collect();
+        Self { name, routing_ids }
     }
-    let placeholders = vec!["?"; matching_ids.len()].join(", ");
-    conditions.push(format!(
-        "({coalesce} = ? OR ({provider_alias}.name IS NULL AND {coalesce} = {log_alias}.provider_id AND {log_alias}.provider_id IN ({placeholders})))"
-    ));
-    params.push(Box::new(name.to_string()));
-    for id in matching_ids {
-        params.push(Box::new(id.clone()));
+
+    // Resolve extension metadata before taking the shared ledger lock. No
+    // extension lookup is needed for aggregates without a provider filter.
+    fn for_aggregate(db: &Database, name: Option<&'a str>) -> Option<Self> {
+        name.map(|name| Self::new(name, &db.routing_usage_names().unwrap_or_default()))
     }
 }
 
+/// Match the same provider display name and model aliases in every dashboard query.
 fn push_provider_model_filters(
     conditions: &mut Vec<String>,
     params: &mut Vec<Box<dyn rusqlite::ToSql>>,
     log_alias: &str,
     provider_alias: &str,
     data_source: Option<&str>,
-    provider_name: Option<&str>,
+    provider: Option<&ProviderFilter<'_>>,
     model: Option<&str>,
 ) {
-    if let Some(name) = provider_name {
-        conditions.push(format!(
-            "{} = ?",
-            provider_name_coalesce(log_alias, provider_alias, data_source)
-        ));
-        params.push(Box::new(name.to_string()));
+    if let Some(provider) = provider {
+        let coalesce = provider_name_coalesce(log_alias, provider_alias, data_source);
+        params.push(Box::new(provider.name.to_owned()));
+        if provider.routing_ids.is_empty() {
+            conditions.push(format!("{coalesce} = ?"));
+        } else {
+            let placeholders = vec!["?"; provider.routing_ids.len()].join(", ");
+            conditions.push(format!(
+                "({coalesce} = ? OR ({provider_alias}.name IS NULL AND {coalesce} = {log_alias}.provider_id AND {log_alias}.provider_id IN ({placeholders})))"
+            ));
+            for id in &provider.routing_ids {
+                params.push(Box::new(id.clone()));
+            }
+        }
     }
     if let Some(m) = model {
         if let Some(aliases) = usage_model_filter_aliases(m) {
@@ -814,6 +814,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<UsageSummary, AppError> {
+        let provider = ProviderFilter::for_aggregate(self, provider_name);
         let conn = lock_conn!(self.conn);
 
         // Build detail WHERE clause
@@ -838,7 +839,7 @@ impl Database {
             "l",
             "p",
             Some("l.data_source"),
-            provider_name,
+            provider.as_ref(),
             model,
         );
 
@@ -874,7 +875,7 @@ impl Database {
             "r",
             "p2",
             None,
-            provider_name,
+            provider.as_ref(),
             model,
         );
 
@@ -976,6 +977,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<UsageSummaryByApp>, AppError> {
+        let provider = ProviderFilter::for_aggregate(self, provider_name);
         let conn = lock_conn!(self.conn);
 
         let mut detail_conditions = vec![effective_usage_log_filter("l")];
@@ -994,7 +996,7 @@ impl Database {
             "l",
             "p",
             Some("l.data_source"),
-            provider_name,
+            provider.as_ref(),
             model,
         );
         let detail_where = format!("WHERE {}", detail_conditions.join(" AND "));
@@ -1019,7 +1021,7 @@ impl Database {
             "r",
             "p2",
             None,
-            provider_name,
+            provider.as_ref(),
             model,
         );
         let rollup_where = if rollup_conditions.is_empty() {
@@ -1139,6 +1141,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<DailyStats>, AppError> {
+        let provider = ProviderFilter::for_aggregate(self, provider_name);
         let conn = lock_conn!(self.conn);
 
         let end_ts = end_date.unwrap_or_else(|| Local::now().timestamp());
@@ -1173,7 +1176,7 @@ impl Database {
                 "l",
                 "p",
                 Some("l.data_source"),
-                provider_name,
+                provider.as_ref(),
                 model,
             );
             let extra_filter = extra_conditions
@@ -1287,7 +1290,7 @@ impl Database {
             "l",
             "p",
             Some("l.data_source"),
-            provider_name,
+            provider.as_ref(),
             model,
         );
         let extra_filter = extra_conditions
@@ -1371,7 +1374,7 @@ impl Database {
             "r",
             "p2",
             None,
-            provider_name,
+            provider.as_ref(),
             model,
         );
 
@@ -1483,6 +1486,7 @@ impl Database {
         model: Option<&str>,
     ) -> Result<Vec<ProviderStats>, AppError> {
         let routing_names = self.routing_usage_names().unwrap_or_default();
+        let provider = provider_name.map(|name| ProviderFilter::new(name, &routing_names));
         let conn = lock_conn!(self.conn);
 
         let mut detail_conditions = vec![effective_usage_log_filter("l")];
@@ -1499,22 +1503,13 @@ impl Database {
             detail_conditions.push("l.app_type = ?".to_string());
             detail_params.push(Box::new(at.to_string()));
         }
-        push_provider_name_filter(
-            &mut detail_conditions,
-            &mut detail_params,
-            "l",
-            "p",
-            Some("l.data_source"),
-            provider_name,
-            &routing_names,
-        );
         push_provider_model_filters(
             &mut detail_conditions,
             &mut detail_params,
             "l",
             "p",
             Some("l.data_source"),
-            None,
+            provider.as_ref(),
             model,
         );
         let detail_where = if detail_conditions.is_empty() {
@@ -1536,22 +1531,13 @@ impl Database {
             rollup_conditions.push("r.app_type = ?".to_string());
             rollup_params.push(Box::new(at.to_string()));
         }
-        push_provider_name_filter(
-            &mut rollup_conditions,
-            &mut rollup_params,
-            "r",
-            "p2",
-            None,
-            provider_name,
-            &routing_names,
-        );
         push_provider_model_filters(
             &mut rollup_conditions,
             &mut rollup_params,
             "r",
             "p2",
             None,
-            None,
+            provider.as_ref(),
             model,
         );
         let rollup_where = if rollup_conditions.is_empty() {
@@ -1653,6 +1639,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<ModelStats>, AppError> {
+        let provider = ProviderFilter::for_aggregate(self, provider_name);
         let conn = lock_conn!(self.conn);
 
         let mut detail_conditions = vec![effective_usage_log_filter("l")];
@@ -1675,7 +1662,7 @@ impl Database {
             "l",
             "p",
             Some("l.data_source"),
-            provider_name,
+            provider.as_ref(),
             model,
         );
         let detail_where = if detail_conditions.is_empty() {
@@ -1708,7 +1695,7 @@ impl Database {
             "r",
             "p2",
             None,
-            provider_name,
+            provider.as_ref(),
             model,
         );
         let rollup_where = if rollup_conditions.is_empty() {
@@ -1817,6 +1804,10 @@ impl Database {
         page_size: u32,
     ) -> Result<PaginatedLogs, AppError> {
         let routing_names = self.routing_usage_names().unwrap_or_default();
+        let provider = filters
+            .provider_name
+            .as_deref()
+            .map(|name| ProviderFilter::new(name, &routing_names));
         let conn = lock_conn!(self.conn);
 
         let mut conditions = vec![effective_usage_log_filter("l")];
@@ -1828,22 +1819,13 @@ impl Database {
         }
         // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
         // 行如 "Claude (Session)" 也能命中），模型按有效计价模型匹配。
-        push_provider_name_filter(
-            &mut conditions,
-            &mut params,
-            "l",
-            "p",
-            Some("l.data_source"),
-            filters.provider_name.as_deref(),
-            &routing_names,
-        );
         push_provider_model_filters(
             &mut conditions,
             &mut params,
             "l",
             "p",
             Some("l.data_source"),
-            None,
+            provider.as_ref(),
             filters.model.as_deref(),
         );
         if let Some(status) = filters.status_code {
@@ -5607,6 +5589,142 @@ mod tests {
     }
 
     #[test]
+    fn routing_provider_filter_matches_logs_across_agents_and_buckets() -> Result<(), AppError> {
+        // Keep routing metadata separate from the shared usage ledger as in native storage.
+        let mut db = Database::memory()?;
+        let ext = Connection::open_in_memory()?;
+        Database::create_extension_tables_on_conn(&ext)?;
+        let execution = "provider-b791eeb05b3f48d79040259382855a79";
+        for (id, name) in [("renamed-provider", "GPT pro"), ("test-provider", "测试")] {
+            let config =
+                serde_json::json!({"id":id,"name":name,"source":{"kind":"api"},"enabled":false});
+            ext.execute(
+                "INSERT INTO routing_upstreams (id, revision, config) VALUES (?1, 1, ?2)",
+                params![id, config.to_string()],
+            )?;
+        }
+        ext.execute(
+            "INSERT INTO intent_routing_preferences (key, value) VALUES ('provider_identities', ?1)",
+            [serde_json::json!({"renamed-provider":execution}).to_string()],
+        )?;
+        db.extension_conn = Some(std::sync::Mutex::new(ext));
+        let ts = local_ts(2026, 6, 10, 12, 0, 0);
+        let start = local_ts(2026, 6, 7, 0, 0, 0);
+        let end = local_ts(2026, 6, 11, 0, 0, 0);
+        let agents: Vec<_> = crate::AppType::all().collect();
+        {
+            let conn = lock_conn!(db.conn);
+            for agent in &agents {
+                let app = agent.as_str();
+                insert_usage_log(
+                    &conn, app, app, execution, "fixture", "proxy", ts, 100, 10, 0, 0, 200, "0.50",
+                )?;
+                insert_usage_log(
+                    &conn,
+                    &format!("other-{app}"),
+                    app,
+                    "test-provider",
+                    "fixture",
+                    "proxy",
+                    ts,
+                    300,
+                    20,
+                    0,
+                    0,
+                    200,
+                    "2.00",
+                )?;
+                conn.execute(
+                    "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model,
+                         request_count, success_count, input_tokens, output_tokens,
+                         cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms)
+                     VALUES ('2026-06-08', ?1, ?2, 'fixture', 2, 2, 200, 20, 0, 0, '1.00', 100)",
+                    params![app, execution],
+                )?;
+            }
+        }
+        let count = agents.len() as u64;
+        for (name, requests, tokens, cost) in [("GPT pro", 3, 330, 1.5), ("测试", 1, 320, 2.0)] {
+            let filter = Some(name);
+            let logs = db.get_request_logs(
+                &LogFilters {
+                    provider_name: Some(name.into()),
+                    ..Default::default()
+                },
+                0,
+                100,
+            )?;
+            assert_eq!(u64::from(logs.total), count);
+            assert!(logs
+                .data
+                .iter()
+                .all(|row| row.provider_name.as_deref() == filter));
+            let by_app = db.get_usage_summary_by_app(Some(start), Some(end), filter, None)?;
+            assert_eq!(by_app.len(), agents.len(), "dashboard: {name}");
+            let total = db.get_usage_summary(Some(start), Some(end), None, filter, None)?;
+            assert_eq!(total.total_requests, requests * count);
+            assert_eq!(total.real_total_tokens, tokens * count);
+            assert_eq!(
+                total.total_cost.parse::<f64>().unwrap(),
+                cost * count as f64
+            );
+            for agent in &agents {
+                let app = agent.as_str();
+                let summary = &by_app.iter().find(|r| r.app_type == app).unwrap().summary;
+                assert_eq!(summary.total_requests, requests, "{name}/{app}");
+                assert_eq!(summary.real_total_tokens, tokens, "{name}/{app}");
+                let daily = db.get_daily_trends(
+                    Some(start),
+                    Some(end),
+                    Some(app),
+                    filter,
+                    Some("fixture"),
+                )?;
+                assert_eq!(daily.iter().map(|r| r.request_count).sum::<u64>(), requests);
+                assert_eq!(daily.iter().map(|r| r.total_tokens).sum::<u64>(), tokens);
+                let hourly = db.get_daily_trends(
+                    Some(ts - 1800),
+                    Some(ts + 1800),
+                    Some(app),
+                    filter,
+                    Some("fixture"),
+                )?;
+                assert_eq!(hourly.iter().map(|r| r.request_count).sum::<u64>(), 1);
+                let models = db.get_model_stats(Some(start), Some(end), Some(app), filter, None)?;
+                assert_eq!(models.len(), 1);
+                assert_eq!(models[0].request_count, requests);
+                assert_eq!(models[0].total_tokens, tokens);
+                let providers = db.get_provider_stats(
+                    Some(start),
+                    Some(end),
+                    Some(app),
+                    filter,
+                    Some("fixture"),
+                )?;
+                assert_eq!(providers.len(), 1);
+                assert_eq!(providers[0].request_count, requests);
+                assert_eq!(providers[0].provider_name, name);
+            }
+        }
+        assert_eq!(
+            db.get_usage_summary(None, None, None, None, None)?
+                .total_requests,
+            4 * count
+        );
+        assert_eq!(
+            db.get_usage_summary(None, None, None, Some("GPT pro"), Some("different"))?
+                .total_requests,
+            0
+        );
+        assert_eq!(
+            db.get_usage_summary(None, None, None, Some("GPT"), None)?
+                .total_requests,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
     fn routing_upstream_provider_names_resolve_in_logs_detail_and_provider_stats(
     ) -> Result<(), AppError> {
         let db = Database::memory()?;
@@ -5694,6 +5812,28 @@ mod tests {
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].provider_id, execution_identity);
         assert_eq!(stats[0].provider_name, "Zhipu Routing");
+
+        // A saved app-specific label must still win over a routing ID. A
+        // different saved provider with the selected name belongs in the same bucket.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config) VALUES
+                 (?1, 'claude', 'Other provider', '{}'),
+                 ('also-zhipu', 'claude', 'Zhipu Routing', '{}')",
+                [execution_identity],
+            )?;
+            for id in [execution_identity, "also-zhipu"] {
+                insert_usage_log(
+                    &conn, id, "claude", id, "fixture", "proxy", now, 10, 1, 0, 0, 200, "1.0",
+                )?;
+            }
+        }
+        let summary = db.get_usage_summary(None, None, None, Some("Zhipu Routing"), None)?;
+        assert_eq!(summary.total_requests, 2);
+        assert_eq!(summary.real_total_tokens, 161);
+        let other = db.get_usage_summary(None, None, None, Some("Other provider"), None)?;
+        assert_eq!(other.total_requests, 1);
 
         Ok(())
     }

@@ -21,6 +21,8 @@ type Element = NonNullable<ExtraProps["node"]>;
 
 interface MarkdownNode {
   type: string;
+  value?: string;
+  lang?: string;
   children?: MarkdownNode[];
   position?: { start: { offset?: number }; end: { offset?: number } };
 }
@@ -164,6 +166,32 @@ function localFilePath(value: string | undefined): string | null {
   return stripped;
 }
 
+function ExternalLink({
+  url,
+  title,
+  children,
+}: {
+  url: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <a
+      href={url}
+      title={title}
+      onClick={(event) => {
+        event.preventDefault();
+        void settingsApi.openExternal(url).catch(() => {
+          toast.error(t("notifications.openLinkFailed"));
+        });
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
 function LocalFileLink({
   path,
   title,
@@ -236,10 +264,32 @@ function svgCodeFromPre(children: ReactNode): string | null {
   return sanitizeSvgCodeBlock(raw) ? raw : null;
 }
 
+// Convert standalone SVG documents to the existing isolated preview. Never
+// enable raw HTML, and never reinterpret examples inside code or other tags.
+function assistantSvgBlocks() {
+  return (root: MarkdownNode, file: { value: unknown }) => {
+    const source = String(file.value);
+    for (const node of root.children ?? []) {
+      if (node.type !== "html" && node.type !== "paragraph") continue;
+      const position = node.position;
+      if (!position) continue;
+      const raw = source
+        .slice(position.start.offset, position.end.offset)
+        .trim();
+      if (!/^<svg[\s>]/i.test(raw) || !sanitizeSvgCodeBlock(raw)) continue;
+      node.type = "code";
+      node.lang = "svg";
+      node.value = raw;
+      delete node.children;
+    }
+  };
+}
+
 const REMARK_PLUGINS = [
   [remarkGfm, { singleTilde: false }] as const,
   literalLinkText,
 ];
+const ASSISTANT_PLUGINS = [...REMARK_PLUGINS, assistantSvgBlocks];
 const DEFAULT_REHYPE_PLUGINS = [linkText];
 
 function markdownUrlTransform(url: string, key: string) {
@@ -252,8 +302,10 @@ function markdownUrlTransform(url: string, key: string) {
 export function HistoryMarkdown({
   text,
   term,
+  assistant = false,
 }: {
   text: string;
+  assistant?: boolean;
   term?: string;
 }) {
   const { t } = useTranslation();
@@ -263,12 +315,30 @@ export function HistoryMarkdown({
   );
   const components = useMemo(
     () => ({
-      img: ({ src }: { src?: string }) => {
+      img: ({ src, alt }: { src?: string; alt?: string }) => {
         if (
           typeof src === "string" &&
           safeRasterImageUrls([src]).length === 1
         ) {
           return <TranscriptImages urls={[src]} inline />;
+        }
+        if (assistant && src) {
+          // A remote reference is a user-initiated link, never a network image.
+          const url = externalUrl(src);
+          if (url)
+            return (
+              <ExternalLink url={url}>
+                {alt || new URL(url).hostname}
+              </ExternalLink>
+            );
+          const local = localFilePath(src);
+          if (local) return <LocalFileLink path={local}>{local}</LocalFileLink>;
+          if (
+            !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src) &&
+            /\.(?:svg|png|jpe?g|gif|webp)$/i.test(src)
+          ) {
+            return <code>{src}</code>;
+          }
         }
         return (
           <small className="history-image-unavailable">
@@ -302,18 +372,9 @@ export function HistoryMarkdown({
         const url = externalUrl(href);
         if (url) {
           return (
-            <a
-              href={url}
-              title={title}
-              onClick={(event) => {
-                event.preventDefault();
-                void settingsApi.openExternal(url).catch(() => {
-                  toast.error(t("notifications.openLinkFailed"));
-                });
-              }}
-            >
+            <ExternalLink url={url} title={title}>
               {children}
-            </a>
+            </ExternalLink>
           );
         }
         const local = localFilePath(href);
@@ -327,12 +388,14 @@ export function HistoryMarkdown({
         return <>{children}</>;
       },
     }),
-    [t],
+    [t, assistant],
   );
   return (
     <div className="history-markdown">
       <Markdown
-        remarkPlugins={REMARK_PLUGINS as never}
+        remarkPlugins={
+          (assistant ? ASSISTANT_PLUGINS : REMARK_PLUGINS) as never
+        }
         skipHtml
         urlTransform={markdownUrlTransform}
         components={components}

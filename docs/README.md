@@ -48,6 +48,7 @@
 
 ## Design specifications (not release promises)
 
+- [Software architecture optimization plan](design/architecture-optimization-plan.md)
 - [Agent plugin architecture (RFC)](design/agent-plugin-architecture.md) — [Incremental migration plan](design/agent-plugin-migration-plan.md)
 - [Sessions: final implementation plan](design/sessions-execution-plan.md) — [Magpie source analysis and per-Agent matrix](research/magpie-session-sources.md)
 - [Multi-agent profiles](design/profile-schemes.md)

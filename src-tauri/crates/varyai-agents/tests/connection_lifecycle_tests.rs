@@ -76,6 +76,7 @@ fn unrelated_route_publication_preserves_each_agents_explicit_selection(
         "zcode",
     ] {
         let initial = manager.build(app, &menu, origin, &original)?;
+        let key = initial.token.clone();
         manager.install(initial)?;
         let selected = manager
             .update(app, &menu, origin, Some(chosen))?
@@ -90,6 +91,10 @@ fn unrelated_route_publication_preserves_each_agents_explicit_selection(
         revised.groups.remove("vary-auto/third");
         for publication in [&revised, &menu] {
             let refreshed = manager.refresh(app, publication, origin)?.ok_or(FAILED)?;
+            assert!(
+                selected.token == key && refreshed.token == key,
+                "{app} selection key"
+            );
             assert_eq!(refreshed.model, chosen, "{app} refreshed selection");
             assert_eq!(
                 manager.status(app)?.model.as_deref(),
@@ -190,6 +195,17 @@ async fn explicit_connections_replace_changed_routes_for_all_native_agents(
                 .map_err(|error| format!("{app} initial build: {error}"))?,
         )?;
         let old = manager.load(app)?.ok_or("receipt")?;
+        manager.suspend(app)?;
+        let manager = Manager {
+            root: manager.root.clone(),
+        };
+        let resumed = manager
+            .refresh(app, &menu, "http://127.0.0.1:1")?
+            .ok_or("resume")?;
+        assert!(
+            resumed.token == old.token && !resumed.suspended,
+            "{app} resume"
+        );
         let reapplied = manager
             .refresh_for_reapply(app, &menu, "http://127.0.0.1:1", selected)?
             .ok_or("missing stable receipt")?;
@@ -243,6 +259,10 @@ async fn explicit_connections_replace_changed_routes_for_all_native_agents(
         assert!(manager.load(app)?.is_none(), "{app} restored connection");
         // A stale catalog without a receipt is replaced when ownership is recoverable.
         manager.install(manager.build(app, &menu, "http://127.0.0.1:3", selected)?)?;
+        assert!(
+            manager.load(app)?.is_some_and(|new| new.token != old.token),
+            "{app} revoked key"
+        );
         fs::remove_file(manager.path(app)?)?;
         if app == "bosagent" {
             assert_eq!(

@@ -106,6 +106,7 @@ impl ClientIntegrationAdapter for ClaudePlugin {
                 };
                 put(value, &["env".into(), key.into()], Some(json!(next)))?;
             }
+            varyai_backend::services::agent_connections::loopback::project(&mut value["env"]);
             for role in ["SONNET", "OPUS", "HAIKU"] {
                 put(
                     value,

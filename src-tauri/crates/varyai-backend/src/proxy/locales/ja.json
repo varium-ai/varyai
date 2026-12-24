@@ -8,6 +8,7 @@
   "routing_invalid_json": "リクエストボディが有効な JSON ではありません。",
   "routing_invalid_encoding": "圧縮されたリクエストボディをデコードできませんでした。",
   "routing_invalid_input": "ルーティングリクエストまたはターゲット設定が無効です。",
+  "agent_connection_unavailable": "Vary AI のローカル Agent 接続を認証できませんでした。「ツール/Agent」で接続を確認してクライアントを完全に終了してから再度開くか、新しい CLI セッションを開始してください。",
   "routing_catalog_stale": "ルーティングカタログを更新中か一時的に利用できません。しばらくしてから再試行してください。",
   "routing_model_unavailable": "この会話に保存されたモデルは VaryAI で利用できません。利用可能なモデルを選択して再試行してください。",
   "routing_native_select_published_model": "選択されたモデルは Vary AI で利用できません。ルーティンググループの場合は有効なメンバーを設定するか、別のモデルを選択してください。",

@@ -83,6 +83,18 @@ can show the recorded cost when it can match the request to a session. Replies
 without recorded token counts or a configured model price may still show an
 unknown cost. The change applies to new requests.
 
+## Usage totals and trends show zero for a provider with request logs
+
+Older versions matched some routing providers by display name in request logs
+but not in totals and charts. The same selection now resolves the provider's
+execution ID for summary cards, hourly and daily trends, provider and model
+statistics, and request logs. Reopen the same date range and provider after
+updating the backend. Existing usage does not need to be reimported or repriced.
+
+When comparing counts, check the Agent, model and date range as well as any
+log-only status filter. Older full days may be included in the totals even
+when individual requests have already been rolled up.
+
 ## Usage model filters show routing identifiers
 
 Direct models in the unified routing menu use stable internal identifiers of the
@@ -247,6 +259,54 @@ do not update an already running backend. These fixes cover JSONC publication
 and complete model limits; they do not establish complete Magpie feature parity
 or a successful inference request. See the
 [verification record](qa/2026-11-09-opencode-jsonc.md).
+
+## An image is missing from a saved conversation
+
+First check whether the original Agent still displays the image. A successful
+image generation request does not guarantee that the client saved its bytes.
+History can display supported embedded raster files and sanitized assistant
+SVGs. A standalone SVG or a fenced SVG/XML reply has a preview and code view.
+An SVG saved as a file needs a valid path under an existing allowed root.
+Remote Markdown image references appear as links instead of loading automatically.
+A relative path with no usable working directory remains visible as text.
+
+For Doubao Work, check that desktop history access is enabled and that the
+original account is selected. If the synced message shows literal Markdown and
+Base64 instead of a PNG, older readers can miss Doubao's entity-encoded image
+delimiters. Reload the same conversation with the updated backend; no new
+image generation request is needed. A native generation quota notice is a
+separate issue, not evidence of a missing history preview.
+
+The desktop reader can use an embedded preview,
+an alternate image source or a surviving local copy in the allowed directories.
+An expired link without a copy, a missing file, a disallowed path, unsupported
+content or an exhausted image budget may still produce an unavailable count.
+The reader does not scan the rest of the computer for a replacement. Report the
+Agent edition, OS, message role and whether the image was sent or generated;
+omit private file paths, signed image URLs and raw conversation data.
+
+## Codex ImageGen returns HTTP 404
+
+For JSON `POST /images/generations` and `/images/edits`, check the diagnostic
+stage and attempt count. On older builds `intent_ingress` with
+`routing_endpoint_unsupported` and zero attempts means the local gateway rejected
+the operation; it says nothing about the supplier. Load the updated backend
+before retesting. No Codex reconfiguration is required.
+
+Both `/intent/v1` and `/backend-api/codex` accept the standalone Codex requests,
+including edits with inline image data. They consume an optional `client_version`
+locally, retain the supplier's own URL parameters and keep the image model in
+the JSON body. A managed conversation uses its selected route and bound member
+when available, otherwise the group's prepared order. Temporary sessions stay
+on their own group. Native official sessions use Codex's own credentials. These
+requests are not retried against another supplier.
+
+If an upstream attempt returns 404, verify that the selected supplier supports
+the corresponding Images API path and that the account can use the requested
+image model. Chat support alone is not sufficient. Opaque full URLs cannot be
+used to infer image endpoints. Gateway keys bound to the Agent still disallow
+standalone image operations. Do not share credentials, prompts or image data
+when reporting an issue.
 
 ## Codex reports a missing reasoning item after switching models
 
@@ -571,7 +631,9 @@ Closing the window with **Minimize to tray on close** enabled leaves the gateway
 
 Startup resumes saved shared Agent connections, including connections suspended during normal exit and the international TRAE bridge. Codex retains its private local connection credential, historical model-name mappings and published catalogs across shutdown. After VaryAI reopens, an already running Codex session can send its next request without restarting Codex. New sessions can also use the restored connection. Deleted models, invalid upstream login and externally changed configuration still require their usual recovery actions.
 
-Explicitly switching Codex routing off restores the previous native configuration and rejects requests using the inactive local route. It does not change the provider already loaded by a running conversation. Explicitly switching routing on again restores the saved local identity and historical model mappings, allowing the old conversation to make a new request. The saved identity alone never enables forwarding or causes a disconnected tool to reconnect at startup. While routing is off, a new session can use the restored provider only if Codex loads that configuration and the provider is usable.
+To reset a local routing key, including after suspected disclosure, **Disconnect** the affected Agent and then **Connect** it again. Reload the client if it still sends the revoked credential. This is different from normal shutdown or a catalog refresh. Codex keeps historical model mappings but does not accept the old key. The saved identity alone never enables forwarding or reconnects a disconnected tool at startup.
+
+If Codex reports `503 routing_catalog_stale`, VaryAI has withdrawn an unavailable catalog. Wait a few seconds and retry the turn. Background recovery retries three times and runs again on the next routing catalog change. If the problem persists, check for a missing model, an external provider change or an invalid configuration before reapplying the connection. `401 routing_session_expired` instead means the local credential was not recognized or the temporary session expired. Neither error requires deleting conversations or changing upstream credentials.
 
 ## WorkBuddy reports an unsupported cross-protocol field
 
@@ -1230,7 +1292,7 @@ requests could report `routing_session_expired`.
 
 Updated builds reuse the latest owned catalog file across changes and reconnects,
 including existing records with 64 paths. They preserve historical files, model
-aliases and the retained local credential. Catalog changes still expire the
+aliases and, for a still-authorized connection, the local credential. Catalog changes still expire the
 model cache. A failed configuration write restores the previous catalog without
 overwriting a concurrent edit; malformed catalog contents receive a private
 recovery copy before repair. The same implementation runs on macOS and Windows.
@@ -1801,6 +1863,40 @@ cached with short TTLs (15s when a proxy is set, 2s when none).
 - **Loopback and LAN bypass**: loopback destinations are never proxied, and
   system proxies automatically bypass private/LAN addresses and OS `ExceptionsList` /
   `ProxyOverride` rules.
+
+## Agent connection works, then a model update reports 401 or 503
+
+A client may replace its configuration while Vary AI is publishing model
+changes. **Connected · model list sync pending** means an existing local
+credential is still admitted, not that all models remain available. Allow the
+client to finish writing. Vary AI retries delivery after delays of 0.5, 1.5
+and 3 seconds. If the notice remains, check the client's file format and
+permissions, then use the existing retry action or republish the catalog.
+A changed owner, invalid private receipt or explicit disconnect is not a
+transient publication failure. Do not paste tokens into a bug report.
+
+For T3 Code, a 503 at `/connections/t3code/v1/responses` is not proof of an
+upstream outage or of an invalid token. Match its time to `[AgentDiag]
+HTTP_ERROR` in the Vary AI log and check `origin`, `stage`, `code`, `detail`,
+`attempts` and `upstream_status`:
+
+| Origin | Typical code | Next step |
+| --- | --- | --- |
+| `local_auth` | `agent_connection_unavailable` | Check registration or client reload; see the 401 details below. |
+| `catalog` | `routing_catalog_stale` | Wait for a fresh publication; withdrawn targets stay unavailable. |
+| `security` | `dlp_unavailable` | Check local security initialization. Security failures are not bypassed. |
+| `gateway_policy` | `gateway_policy_unavailable` | Check gateway policy storage separately from catalog health. |
+| `upstream` | `routing_upstream_rejected` or `upstream_error` | Check actual upstream status, attempts and provider availability. |
+| `local` | `routing_all_members_paused` | Check local routing configuration and member health. |
+
+If there is no matching gateway request, check whether the desktop client
+actually reached loopback. Managed T3 driver environments, supported native
+configuration projections and Vary AI child launches merge `127.0.0.1`,
+`localhost` and `::1` into proxy exclusions. Reload the affected client after
+configuration changes. Independently launched shells, OS package activation,
+already running applications, and tunnel or system proxy software can still
+require explicit direct rules. Vary AI does not change the system proxy or
+route the upstream provider outside its configured proxy.
 
 ## Pinpointing Agent HTTP 400/500 errors and stalled requests
 

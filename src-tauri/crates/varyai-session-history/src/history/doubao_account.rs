@@ -153,10 +153,10 @@ fn project_with_roots(
     let mut local_rejected: Vec<&'static str> = Vec::new();
     let mut messages = Vec::with_capacity(page.messages.len());
     for message in page.messages {
+        let assistant = message.role == "assistant";
         let mut valid = Vec::new();
         for url in message.image_urls {
-            if native::valid_image(&url) && url.len() <= remaining_image_bytes {
-                remaining_image_bytes -= url.len();
+            if let Some(url) = images::preview_url(&url, assistant, &mut remaining_image_bytes) {
                 valid.push(url);
             }
         }
@@ -194,10 +194,24 @@ fn project_with_roots(
                 local_rejected.push(classify_local_path(path, local_roots));
             }
         }
+        let mut images = message.images.max(valid.len());
+        let mut text = message.text;
+        if text.contains("!&#91;") || (assistant && text.contains("![")) {
+            let (rewritten, urls) = images::resolve_markdown_images(
+                &text,
+                images::MarkdownSource::DoubaoAccount { assistant },
+                None,
+                local_roots,
+                &mut remaining_image_bytes,
+            );
+            text = rewritten;
+            images = images.saturating_add(urls.len());
+            valid.extend(urls);
+        }
         messages.push(Message {
             role: message.role,
-            text: message.text,
-            images: message.images.max(valid.len()),
+            text,
+            images,
             image_urls: valid,
         });
     }
@@ -393,6 +407,75 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn doubao_encoded_image_delimiters_preserve_text_and_image_counts() {
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAcAQMAAAAdoq6JAAAABlBMVEUQpqbma00S3bToAAAAEklEQVR42mNgYGD4//8/w1CmAIzrU61qu0xnAAAAAElFTkSuQmCC";
+        let photo = format!("!&#91;swatch&#93;&#40;{png}&#41;");
+        let page = project(json!({"outcome":"ok","messages":[
+            {"role":"user","text":format!("Before {photo} after"),"images":0},
+            {"role":"assistant","text":format!("OK\n\n```svg\n<svg><circle r=\"1\"/></svg>\n```\n\n{photo}"),"images":0},
+            {"role":"assistant","text":format!("{photo} ![plain]({png})"),"images":2,"imageUrls":[png]}
+        ]}),None).unwrap();
+        assert_eq!(page.messages[0].text, "Before  after");
+        assert_eq!(
+            page.messages[1].text.trim_end(),
+            "OK\n\n```svg\n<svg><circle r=\"1\"/></svg>\n```"
+        );
+        for message in &page.messages[..2] {
+            assert_eq!(message.images, 1);
+            assert_eq!(message.image_urls, [png]);
+        }
+        assert_eq!(page.messages[2].images, 4);
+        assert_eq!(page.messages[2].image_urls, [png; 3]);
+    }
+
+    #[test]
+    fn doubao_encoded_images_do_not_decode_arbitrary_entities_or_code() {
+        let png = "!&#91;demo&#93;&#40;data:image/png;base64,iVBORw0KGgo=&#41;";
+        let ignored = format!("`{png}`\n~~~md\n{png}\n~~~\n!&#91;x&#93;&#40;https://example.invalid/x.png&#41;\n!&#91;x&#93;&#40;file:///tmp/example.png&#41;\n!&#91;x&#93;&#40;data:image/png;base64,broken&#41;\n&#60;script&#62;");
+        let svg = "!&#91;figure&#93;&#40;data:image/svg+xml,%3Csvg%3E%3Ccircle%20r%3D%225%22/%3E%3C/svg%3E&#41;";
+        let page = project(
+            json!({"outcome":"ok","messages":[
+                {"role":"assistant","text":ignored,"images":0},
+                {"role":"user","text":svg,"images":0},
+                {"role":"assistant","text":svg,"images":0}
+            ]}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.messages[0].text, ignored);
+        assert_eq!(page.messages[0].images, 0);
+        assert!(page.messages[1].image_urls.is_empty());
+        assert_eq!(page.messages[2].images, 1);
+        assert!(super::super::svg::valid_svg_data_url(
+            &page.messages[2].image_urls[0]
+        ));
+        let other = images::messages_with_assistant_roots(
+            std::iter::once(Turn::text("assistant", png, "")),
+            &[],
+            None,
+            &[],
+        );
+        assert_eq!(other[0].images, 0);
+        assert_eq!(other[0].text, png);
+    }
+
+    #[test]
+    fn history_media_account_page_sanitizes_assistant_svg_only() {
+        let encoded="data:image/svg+xml,%3Csvg%3E%3Cscript%3Ebad%3C/script%3E%3Ccircle%20r%3D%223%22/%3E%3C/svg%3E";
+        let page = project(
+            json!({"outcome":"ok","next":null,"complete":true,"preserved":true,"messages":[
+                {"role":"assistant","text":format!("![figure]({encoded})"),"images":0},
+                {"role":"user","text":"","images":1,"imageUrls":[encoded]}
+            ]}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.messages[0].images, 1);
+        assert!(svg::valid_svg_data_url(&page.messages[0].image_urls[0]));
+        assert!(page.messages[1].image_urls.is_empty());
+    }
+
     #[test]
     fn short_selection_requires_complete_desktop_history_or_two_confirmed_prompts() {
         let page = |users: usize, complete: bool, preserved: bool| DesktopPage {

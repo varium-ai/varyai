@@ -452,6 +452,38 @@ struct RequestDiagState {
     invitation_excluded: bool,
 }
 
+// Classify only stable protocol codes and observed upstream responses. HTTP
+// status alone cannot tell a failed local admission from a provider refusal.
+fn failure_origin(stage: &str, code: &str, upstream: Option<u16>) -> &'static str {
+    if stage == "connection_auth"
+        || matches!(
+            code,
+            "agent_connection_unavailable" | "routing_session_expired" | "invalid_gateway_key"
+        )
+    {
+        "local_auth"
+    } else if code.starts_with("routing_catalog_") || stage == "catalog_check" {
+        "catalog"
+    } else if code.starts_with("dlp_")
+        || stage.starts_with("dlp_")
+        || code == "routing_inspection_failed"
+    {
+        "security"
+    } else if matches!(stage, "policy_auth" | "agent_policy" | "gateway_auth")
+        || code.starts_with("gateway_")
+    {
+        "gateway_policy"
+    } else if upstream.is_some()
+        || stage.starts_with("upstream_")
+        || code.starts_with("routing_upstream_")
+        || matches!(code, "upstream_error" | "routing_candidates_unavailable")
+    {
+        "upstream"
+    } else {
+        "local"
+    }
+}
+
 impl RequestDiagState {
     fn trace_suffix(&self) -> String {
         self.route_trace_id
@@ -1229,7 +1261,7 @@ pub async fn observe(
                 .map_or_else(|| "none".to_string(), |v| v.to_string());
             let hints = format_hints(&s.upstream_hints);
             let line = format!(
-                "[AgentDiag] HTTP_ERROR req_id={} agent={} method={} route={} status={} upstream_status={} stage={} code={} detail={} provider={} model={} proto={} attempts={} elapsed_ms={} stage_elapsed_ms={} hints=[{}]{}",
+                "[AgentDiag] HTTP_ERROR req_id={} agent={} method={} route={} status={} upstream_status={} stage={} code={} detail={} origin={} provider={} model={} proto={} attempts={} elapsed_ms={} stage_elapsed_ms={} hints=[{}]{}",
                 s.req_id,
                 s.agent,
                 s.method,
@@ -1239,6 +1271,7 @@ pub async fn observe(
                 s.stage,
                 s.error_code.unwrap_or("none"),
                 s.error_detail.unwrap_or("none"),
+                failure_origin(s.stage,s.error_code.unwrap_or(""),s.upstream_status),
                 s.provider_id.as_deref().unwrap_or("none"),
                 s.model.as_deref().unwrap_or("none"),
                 s.protocol.unwrap_or("unknown"),

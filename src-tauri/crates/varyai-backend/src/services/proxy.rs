@@ -486,9 +486,10 @@ impl ProxyService {
             .iter()
             .filter(|app| **app != "codex")
         {
-            if agent_connections
-                .status(app)
-                .is_ok_and(|status| status.configured)
+            if agent_connections.owns_admission(app, &intent_runtime.connections)
+                && agent_connections
+                    .status(app)
+                    .is_ok_and(|status| status.configured)
             {
                 if let Ok(Some(receipt)) = agent_connections.load(app) {
                     if !receipt.suspended {
@@ -536,11 +537,13 @@ impl ProxyService {
                 })
             }));
         }
+        // Serialize on-demand publication with refresh, suspension and disconnect.
+        let switch_locks = SwitchLockManager::new();
         {
             let db = db.clone();
             let codex_oauth_manager = codex_oauth_manager.clone();
             let weak_runtime = Arc::downgrade(&intent_runtime);
-            let menu_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            let menu_lock = switch_locks.clone();
             intent_runtime.set_menu_refresher(Some(Arc::new(move || {
                 let db = db.clone();
                 let codex_oauth_manager = codex_oauth_manager.clone();
@@ -573,7 +576,7 @@ impl ProxyService {
             server: Arc::new(RwLock::new(None)),
             server_start_lock: Arc::default(),
             app_handle: Arc::new(RwLock::new(None)),
-            switch_locks: SwitchLockManager::new(),
+            switch_locks,
             trae_audit_lock: Arc::new(tokio::sync::Mutex::new(())),
             trae_refresh: Arc::default(),
             upstream_protocol_backfill_inflight: Arc::default(),
@@ -660,6 +663,7 @@ impl ProxyService {
             *env = json!({});
         }
 
+        super::agent_connections::loopback::project(env);
         let env = env
             .as_object_mut()
             .expect("Claude env should be normalized to an object");
@@ -933,6 +937,7 @@ impl ProxyService {
         let settings = &mut effective_provider.settings_config;
         settings["env"]["GOOGLE_GEMINI_BASE_URL"] = json!(proxy_url);
         settings["env"]["GEMINI_API_KEY"] = json!(PROXY_TOKEN_PLACEHOLDER);
+        super::agent_connections::loopback::project(&mut settings["env"]);
         crate::services::provider::write_gemini_live(&effective_provider)
             .map_err(|e| format!("Failed to write Gemini configuration: {e}"))
     }
@@ -2139,7 +2144,8 @@ impl ProxyService {
             .then(|| self.intent_runtime.global_snapshot().ok().flatten())
             .flatten();
         // A paused or unprepared catalog must never remove models used by open chats.
-        if !suspend && menu.is_none() && bridge.bridge_enabled() {
+        if !suspend && menu.as_ref().is_none_or(|m| m.models.is_empty()) && bridge.bridge_enabled()
+        {
             return;
         }
         let port = self
@@ -2427,10 +2433,7 @@ impl ProxyService {
                     Err("intentRouting.clientConflict".into())
                 };
             }
-            let manager = self.intent_client.clone();
-            return tokio::task::spawn_blocking(move || manager.restore())
-                .await
-                .map_err(|_| "intentRouting.clientFailed")?;
+            return self.restore_codex_locked(true).await;
         }
 
         self.set_ordinary_takeover_inner(&app, enabled, true).await
@@ -3143,9 +3146,13 @@ impl ProxyService {
         if !self.agent_connections.owns(app) {
             return Ok(());
         }
-        self.intent_runtime
-            .connections
-            .revoke(app, "agent_settings_restored");
+        if preserve_intent {
+            self.intent_runtime.connections.suspend(app);
+        } else {
+            self.intent_runtime
+                .connections
+                .revoke(app, "agent_settings_restored");
+        }
         let manager = self.agent_connections.clone();
         if let Some(edition) = Edition::parse(app) {
             if keep_trae_catalogs && manager.bridge_for(edition).bridge_enabled() {
@@ -3198,10 +3205,17 @@ impl ProxyService {
         self.reset_native_status();
         self.intent_runtime.flush_continuations().await;
         let _guard = self.lock_switch_for_app("codex").await;
+        self.restore_codex_locked(explicit).await
+    }
+
+    async fn restore_codex_locked(&self, explicit: bool) -> Result<(), String> {
         let manager = self.intent_client.clone();
+        let connections = self.agent_connections.clone();
         let result = tokio::task::spawn_blocking(move || {
             if explicit {
-                manager.disconnect()
+                let selected = manager.selected_model().ok().flatten();
+                manager.disconnect()?;
+                connections.set_codex_intent(selected.as_deref(), false)
             } else {
                 manager.restore()
             }
@@ -3255,10 +3269,10 @@ impl ProxyService {
         db: Arc<Database>,
         codex_oauth_manager: Arc<CodexOAuthManager>,
         intent_runtime: Arc<crate::proxy::intent::Runtime>,
-        menu_lock: Arc<tokio::sync::Mutex<()>>,
+        menu_lock: SwitchLockManager,
     ) -> Result<(), String> {
         use super::intent_routing::{catalog, menu};
-        let _guard = menu_lock.lock().await;
+        let _guard = menu_lock.lock_for_app("codex").await;
         if !intent_runtime.menu_active() {
             return Ok(());
         }
@@ -3676,42 +3690,6 @@ impl ProxyService {
         .await;
     }
 
-    pub async fn sync_shared_agent_catalog(&self, app: &str) {
-        if !self.is_running().await {
-            return;
-        }
-        let _guard = self.lock_switch_for_app(app).await;
-        if self.catalog_sync.clients_paused() {
-            return;
-        }
-        let Some(menu) = self.intent_runtime.global_snapshot().ok().flatten() else {
-            // Admission belongs to the Agent connection. Catalog readiness is
-            // checked independently before model discovery or forwarding.
-            return;
-        };
-        let port = match self.get_status().await {
-            Ok(status) => status.port,
-            Err(_) => return,
-        };
-        let manager = self.agent_connections.clone();
-        let origin = format!("http://127.0.0.1:{port}");
-        let app_id = app.to_owned();
-        match tokio::task::spawn_blocking(move || manager.refresh(&app_id, &menu, &origin)).await {
-            Ok(Ok(Some(receipt))) => {
-                let _ = self.intent_runtime.connections.install(&receipt);
-            }
-            Ok(Ok(None)) => {}
-            _ => {
-                self.intent_runtime
-                    .connections
-                    .revoke(app, "agent_catalog_sync_failed");
-                log::warn!(
-                    "Agent catalog could not be synchronized; reconnect is required: agent={app}"
-                );
-            }
-        }
-    }
-
     pub async fn reapply_agent_connection(&self, app: &str) -> Result<(), String> {
         use super::agent_connections::{self, EMPTY, FAILED};
         if !agent_connections::APPS.contains(&app) {
@@ -3754,14 +3732,10 @@ impl ProxyService {
             .or_else(|| catalog.first().map(|entry| entry.id.clone()))
             .ok_or(EMPTY)?;
         if app == "codex" {
-            self.connect_codex_agent_inner(true, false, Some(selected.clone()), true)
-                .await?;
-            let manager = self.agent_connections.clone();
-            return tokio::task::spawn_blocking(move || {
-                manager.set_codex_intent(Some(&selected), true)
-            })
-            .await
-            .map_err(|_| FAILED)?;
+            return self
+                .connect_codex_agent_inner(true, false, Some(selected), true)
+                .await
+                .map(|_| ());
         }
         let _guard = self.lock_switch_for_app(app).await;
         let manager = self.agent_connections.clone();
@@ -3824,7 +3798,10 @@ impl ProxyService {
         }
         let generation = self.db.routing_generation();
         let result = async {
-            if !consent && !self.intent_runtime.menu_active() {
+            if !consent
+                && !self.intent_runtime.menu_active()
+                && !self.intent_runtime.menu_refresh_pending()
+            {
                 return Err("intentRouting.invalid".into());
             }
             if !self.is_running().await {
@@ -3888,21 +3865,31 @@ impl ProxyService {
                 crate::proxy::intent::PublishedMenu::new(Arc::new(menu), generation),
                 format!("http://127.0.0.1:{port}/intent/v1"),
                 consent,
-                selected,
+                selected.clone(),
                 reapply,
             )
             .await?;
             let manager = self.intent_client.clone();
-            tokio::task::spawn_blocking(move || manager.status())
-                .await
-                .map_err(|_| "intentRouting.clientFailed")?
+            let connections = self.agent_connections.clone();
+            tokio::task::spawn_blocking(move || {
+                let status = manager.status()?;
+                // Both the routing switch and the Agent picker own the same intent.
+                // Keep this write inside the switch lock so disconnect always wins.
+                if consent {
+                    let desired = manager.selected_model()?.or(selected);
+                    connections.set_codex_intent(desired.as_deref(), true)?;
+                }
+                Ok(status)
+            })
+            .await
+            .map_err(|_| "intentRouting.clientFailed")?
         }
         .await;
         if result.is_err() && self.db.routing_generation() == generation {
             self.reset_native_status();
             if !consent {
-                // Revoke stale targets before releasing the configuration switch lock.
-                self.intent_runtime.clear_menu();
+                // Drop every target, but allow only this existing connection to recover.
+                self.intent_runtime.suspend_menu();
             }
         }
         result
@@ -4051,7 +4038,7 @@ impl ProxyService {
         }
         self.schedule_codex_thread_sync();
         let result = activation.map(|_| ());
-        if result.is_ok() {
+        if result.is_ok() && !reconnect {
             let manager = self.agent_connections.clone();
             let _ = tokio::task::spawn_blocking(move || manager.record_codex_desktop_application())
                 .await;
@@ -4421,6 +4408,7 @@ impl ProxyService {
                     "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
                 });
             }
+            super::agent_connections::loopback::project(&mut live_config["env"]);
             self.write_gemini_live(&live_config)?;
             log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
         }
@@ -4478,6 +4466,7 @@ impl ProxyService {
                     });
                 }
 
+                super::agent_connections::loopback::project(&mut live_config["env"]);
                 self.write_gemini_live(&live_config)?;
                 log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
             }
@@ -4547,6 +4536,7 @@ impl ProxyService {
                         });
                     }
 
+                    super::agent_connections::loopback::project(&mut live_config["env"]);
                     let _ = self.write_gemini_live(&live_config);
                 }
             }
@@ -7726,7 +7716,6 @@ mod tests {
             .agent_connections
             .set_codex_intent(Some(&chosen), true)?;
         service.disconnect_codex_agent().await?;
-        service.agent_connections.set_codex_intent(None, false)?;
         assert_eq!(service.agent_connections.codex_intent()?, None);
         assert_eq!(
             service
@@ -8231,6 +8220,75 @@ mod tests {
             .expect("runtime")
             .expect("menu");
         assert_eq!(before.groups.len(), 1);
+        let desired = service
+            .agent_connections
+            .codex_intent()
+            .expect("saved intent")
+            .expect("menu connection intent");
+        service.stop().await.expect("suspend");
+        service.start().await.expect("restart");
+        service
+            .connect_codex_agent(true, false, desired)
+            .await
+            .expect("resume");
+        assert!(service
+            .intent_runtime
+            .menu_snapshot()
+            .expect("runtime")
+            .is_some_and(|restored| restored.token == before.token));
+        let config_path = service.intent_client.config_path();
+        let installed = std::fs::read(config_path).expect("installed config");
+        let base = format!(
+            "http://127.0.0.1:{}/intent/v1",
+            service.get_status().await.expect("status").port
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("loopback");
+        let models = |key: &str| client.get(format!("{base}/models")).bearer_auth(key);
+        std::fs::write(config_path, "[malformed").expect("simulate incomplete external edit");
+        service.schedule_routing_refresh().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while service.intent_runtime.menu_active() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("revoked stale targets");
+        assert_eq!(
+            models("synthetic-unknown")
+                .send()
+                .await
+                .expect("unknown")
+                .status(),
+            401
+        );
+        assert_eq!(
+            models(&before.token)
+                .send()
+                .await
+                .expect("pending")
+                .status(),
+            503
+        );
+        assert!(service.intent_runtime.native.menu().is_err());
+        std::fs::write(config_path, installed).expect("finish external edit");
+        service.catalog_sync.drain().await;
+        assert_eq!(
+            models(&before.token)
+                .send()
+                .await
+                .expect("recovered")
+                .status(),
+            200
+        );
+        assert!(service.intent_client.status().expect("status").enabled);
+        let before = service
+            .intent_runtime
+            .menu_snapshot()
+            .expect("runtime")
+            .expect("recovered");
         let direct_alias = before
             .default_model
             .clone()
@@ -8369,6 +8427,30 @@ mod tests {
                 .status()
                 .expect("status")
                 .recovery_pending
+        );
+        // Another sync cannot claim an externally replaced projection. Explicit
+        // disconnect must cancel pending recovery, even if a job is queued.
+        assert!(service.connect_codex_menu(false, false).await.is_err());
+        assert!(!service.intent_runtime.menu_active());
+        service.schedule_routing_refresh().await;
+        service
+            .set_takeover_for_app("codex", false)
+            .await
+            .expect("disconnect");
+        assert!(service
+            .agent_connections
+            .codex_intent()
+            .expect("disconnected")
+            .is_none());
+        service.catalog_sync.drain().await;
+        assert!(!service.intent_runtime.menu_refresh_pending());
+        assert_eq!(
+            models(&before.token)
+                .send()
+                .await
+                .expect("disconnected")
+                .status(),
+            401
         );
         service.stop().await.expect("stop");
         assert!(

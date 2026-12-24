@@ -3,7 +3,7 @@ use std::fs;
 use tempfile::tempdir;
 use uuid::Uuid;
 
-use crate::telemetry::{report_due, TelemetryManager};
+use crate::telemetry::{backend_report_due, build_backend_payload, report_due, TelemetryManager};
 
 #[test]
 fn fresh_installation_automatically_persists_an_identifier_and_reports() {
@@ -82,6 +82,37 @@ fn legacy_automatic_state_preserves_identity_and_explicit_disabled_choices() {
             expected_enabled
         );
     }
+}
+
+#[test]
+fn first_party_backend_dual_send_tracks_independently_and_clears_on_opt_out() {
+    let directory = tempdir().expect("temporary directory");
+    let path = directory.path().join("installation-analytics.json");
+    let manager = TelemetryManager::load(Some(path.clone()));
+    let state = manager.snapshot();
+    assert!(backend_report_due(&state, "2026-12-22", "0.5.25"));
+    let payload = build_backend_payload(&state, "0.5.25").expect("backend payload");
+    let json = serde_json::to_value(&payload).expect("serialize payload");
+    assert_eq!(json["app_version"], "0.5.25");
+    assert!(json["installation_id"].as_str().is_some());
+    assert!(json["os"].as_str().is_some());
+    assert!(json["arch"].as_str().is_some());
+
+    assert!(manager
+        .record_backend_success(&state, "2026-12-22".into(), "0.5.25")
+        .expect("record backend success"));
+    let after = manager.snapshot();
+    assert!(!backend_report_due(&after, "2026-12-22", "0.5.25"));
+    assert!(backend_report_due(&after, "2026-12-23", "0.5.25"));
+    assert!(backend_report_due(&after, "2026-12-22", "0.5.26"));
+    // GA4 marker remains independent so backend success does not skip GA4.
+    assert!(report_due(&after, "2026-12-22", "0.5.25"));
+
+    manager.set_enabled(false).expect("opt out");
+    let disabled = manager.snapshot();
+    assert!(!backend_report_due(&disabled, "2026-12-22", "0.5.25"));
+    assert!(disabled.last_backend_observed_date.is_none());
+    assert!(disabled.last_backend_reported_version.is_none());
 }
 
 #[test]
