@@ -8,6 +8,7 @@
   "routing_invalid_json": "请求体不是有效的 JSON 格式。",
   "routing_invalid_encoding": "请求体压缩编码无法解码，数据可能损坏或与 Content-Encoding 不一致。",
   "routing_invalid_input": "路由请求参数或目标配置无效。",
+  "agent_connection_unavailable": "Vary AI 本地 Agent 连接鉴权失败。请在「工具/Agent」检查连接，然后完全退出并重新打开客户端，或新建 CLI 会话。",
   "routing_catalog_stale": "路由目录正在更新或暂不可用，请稍后重试。",
   "routing_model_unavailable": "当前对话保存的模型在 VaryAI 中不可用，请在对话中重新选择当前可用模型后重试。",
   "routing_native_select_published_model": "所选模型在 Vary AI 中不可用。如果是路由组，请在 Vary AI 中启用可用成员，或在 Codex 中切换其他模型。",

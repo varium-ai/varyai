@@ -329,6 +329,15 @@ pub(super) fn command(
     resume_line(cwd, exe, &[(name, root.to_owned())], flag, id)
 }
 
+// Expand exclusions in the destination shell, not in a copied command or log.
+// PowerShell terminals stay open after the client exits, so restore the old value.
+#[cfg(any(not(windows), test))]
+const POSIX_BYPASS: &str = r#"NO_PROXY="${NO_PROXY:+${NO_PROXY},}${no_proxy:+${no_proxy},}127.0.0.1,localhost,::1" no_proxy="${NO_PROXY:+${NO_PROXY},}${no_proxy:+${no_proxy},}127.0.0.1,localhost,::1" "#;
+#[cfg(any(windows, test))]
+const PS_BYPASS: &str = "$priorBypass=$env:NO_PROXY; try { $env:NO_PROXY=(@($priorBypass,'127.0.0.1','localhost','::1') -ne $null) -join ','; ";
+#[cfg(any(windows, test))]
+const PS_RESTORE: &str = " } finally { $env:NO_PROXY=$priorBypass }";
+
 fn resume_line(
     cwd: &str,
     exe: &Path,
@@ -365,9 +374,9 @@ fn resume_line(
         line.push_str(&format!("{name}={value} "));
     }
     #[cfg(windows)]
-    line.push_str(&format!("& {exe} {flag} {arg} }}"));
+    line.push_str(&format!("{PS_BYPASS}& {exe} {flag} {arg}{PS_RESTORE} }}"));
     #[cfg(not(windows))]
-    line.push_str(&format!("{exe} {flag} {arg}"));
+    line.push_str(&format!("{POSIX_BYPASS}{exe} {flag} {arg}"));
     Ok(line)
 }
 
@@ -739,4 +748,26 @@ fn publish_file(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     })();
     let _ = dir.remove_file(&tmp);
     result
+}
+
+#[test]
+fn resume_loopback_keeps_shell_exclusions_scoped_to_one_process() {
+    for host in ["127.0.0.1", "localhost", "::1"] {
+        assert!(POSIX_BYPASS.contains(host));
+        assert!(PS_BYPASS.contains(host));
+    }
+    assert!(PS_RESTORE.contains("finally { $env:NO_PROXY=$priorBypass }"));
+    #[cfg(unix)]
+    {
+        let command = format!(
+            r#"env {POSIX_BYPASS} /bin/sh -c 'test "$NO_PROXY" = "$no_proxy" && test "$NO_PROXY" = "upper.test,lower.test,127.0.0.1,localhost,::1"' && test "$NO_PROXY" = upper.test"#
+        );
+        let result = std::process::Command::new("/bin/sh")
+            .args(["-c", &command])
+            .env("NO_PROXY", "upper.test")
+            .env("no_proxy", "lower.test")
+            .status()
+            .unwrap();
+        assert!(result.success());
+    }
 }

@@ -8,6 +8,7 @@
   "routing_invalid_json": "The request body is not valid JSON.",
   "routing_invalid_encoding": "The compressed request body could not be decoded.",
   "routing_invalid_input": "Invalid routing request or target configuration.",
+  "agent_connection_unavailable": "Vary AI could not authenticate this local Agent connection. Check the connection in Vary AI under Tools > Agents, then fully quit and reopen the Agent or start a new CLI session.",
   "routing_catalog_stale": "The routing catalog is updating or temporarily unavailable. Please retry in a moment.",
   "routing_model_unavailable": "This conversation's saved model is unavailable in VaryAI. Select a model from the current list in this conversation, then retry.",
   "routing_native_select_published_model": "The selected model is unavailable in Vary AI. If it is a routing group, enable a usable member in Vary AI, or select another available model in Codex.",

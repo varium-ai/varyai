@@ -6,6 +6,7 @@ export interface AgentConnection {
   configured: boolean;
   recoveryPending: boolean;
   recoveryReason?:
+    | "catalog_pending"
     | "configuration_changed"
     | "connection_inactive"
     | "orphaned"

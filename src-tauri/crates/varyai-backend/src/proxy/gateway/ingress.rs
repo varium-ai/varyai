@@ -17,6 +17,7 @@ pub fn error_code(err: &GatewayError) -> &'static str {
         GatewayError::Forbidden => "model_not_allowed",
         GatewayError::UnsupportedOperation => "gateway_operation_not_supported",
         GatewayError::Exhausted(_) => "gateway_budget_exhausted",
+        GatewayError::Catalog => "routing_catalog_stale",
         GatewayError::Storage => "gateway_policy_unavailable",
     }
 }
@@ -51,6 +52,7 @@ pub fn error(err: GatewayError) -> Response {
         GatewayError::Forbidden => (StatusCode::FORBIDDEN, None),
         GatewayError::UnsupportedOperation => (StatusCode::FORBIDDEN, None),
         GatewayError::Exhausted(reset) => (StatusCode::PAYMENT_REQUIRED, reset),
+        GatewayError::Catalog => return crate::proxy::intent::catalog_stale(),
         GatewayError::Storage => (StatusCode::SERVICE_UNAVAILABLE, None),
     };
     let message = crate::proxy::error_i18n::gateway_message(code);
@@ -168,13 +170,13 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
                 if let Some(diag) = &diag {
                     diag.record_error(
                         "catalog_check",
-                        error_code(&GatewayError::Storage),
+                        error_code(&GatewayError::Catalog),
                         None,
                         None,
                         Vec::new(),
                     );
                 }
-                return policy_error_for("external", "<models>", GatewayError::Storage);
+                return policy_error_for("external", "<models>", GatewayError::Catalog);
             }
         };
         let data = menu
@@ -257,7 +259,7 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         Ok(catalog) => catalog,
         Err(err) => {
             if let Some(diag) = &diag {
-                diag.record_error("gateway_auth", error_code(&err), None, None, Vec::new());
+                diag.record_error("catalog_check", error_code(&err), None, None, Vec::new());
             }
             return policy_error_for("external", &requested_model, err);
         }
@@ -338,13 +340,13 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
             if let Some(diag) = &diag {
                 diag.record_error(
                     "catalog_check",
-                    error_code(&GatewayError::Storage),
+                    error_code(&GatewayError::Catalog),
                     None,
                     None,
                     Vec::new(),
                 );
             }
-            return error(GatewayError::Storage);
+            return error(GatewayError::Catalog);
         }
     };
     let reserved = match state.intent_runtime.global_alias_reserved(&requested_model) {
@@ -353,13 +355,13 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
             if let Some(diag) = &diag {
                 diag.record_error(
                     "catalog_check",
-                    error_code(&GatewayError::Storage),
+                    error_code(&GatewayError::Catalog),
                     None,
                     None,
                     Vec::new(),
                 );
             }
-            return error(GatewayError::Storage);
+            return error(GatewayError::Catalog);
         }
     };
     if let Some(diag) = &diag {

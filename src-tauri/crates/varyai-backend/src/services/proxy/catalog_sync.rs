@@ -3,6 +3,8 @@ use super::ProxyService;
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Notify};
 
+const RETRY_DELAYS: [u64; 3] = [500, 1500, 3000];
+
 #[derive(Default)]
 struct Pending {
     dirty: bool,
@@ -60,6 +62,7 @@ impl Job {
 
 pub(super) struct CatalogSync {
     global: Arc<Job>,
+    retries: HashMap<&'static str, Arc<Job>>,
     clients: HashMap<&'static str, Arc<Job>>,
     clients_paused: std::sync::atomic::AtomicBool,
 }
@@ -69,6 +72,12 @@ impl Default for CatalogSync {
         Self {
             global: Arc::default(),
             clients_paused: std::sync::atomic::AtomicBool::new(false),
+            retries: crate::services::agent_connections::APPS
+                .iter()
+                .copied()
+                .filter(|app| *app != "codex")
+                .map(|app| (app, Arc::default()))
+                .collect(),
             clients: varyai_agent_spec::all_specs()
                 .iter()
                 .filter(|spec| {
@@ -97,10 +106,108 @@ impl CatalogSync {
     pub async fn drain(&self) {
         self.global.drain().await;
         futures::future::join_all(self.clients.values().map(|job| job.drain())).await;
+        futures::future::join_all(self.retries.values().map(|job| job.drain())).await;
     }
 }
 
 impl ProxyService {
+    /// The first delivery participates in the caller's barrier; delayed attempts
+    /// never hold the switch lock while sleeping or block other clients.
+    pub async fn sync_shared_agent_catalog(&self, app: &str) {
+        let Some((&app, retry)) = self.catalog_sync.retries.get_key_value(app) else {
+            return;
+        };
+        if !self.deliver_catalog(app, false).await {
+            return;
+        }
+        let service = self.clone();
+        retry
+            .request(move || {
+                let service = service.clone();
+                async move {
+                    for delay in RETRY_DELAYS {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        if !service.deliver_catalog(app, true).await {
+                            return;
+                        }
+                    }
+                    log::warn!("[AgentConnections] Catalog delivery still pending: agent={app}");
+                }
+            })
+            .await;
+    }
+
+    /// Return true only for a retryable delivery. A retry re-reads the receipt,
+    /// port and latest publication instead of replaying an old configuration.
+    async fn deliver_catalog(&self, app: &'static str, retry: bool) -> bool {
+        let _guard = self.lock_switch_for_app(app).await;
+        let connections = &self.intent_runtime.connections;
+        if self.catalog_sync.clients_paused()
+            || !self.is_running().await
+            || !connections.can_sync(app, retry)
+        {
+            return false;
+        }
+        let Some(menu) = self.intent_runtime.global_snapshot().ok().flatten() else {
+            // Catalog withdrawal is not an authentication decision. Request admission
+            // checks the current publication independently, including on every retry.
+            return retry;
+        };
+        let Ok(status) = self.get_status().await else {
+            return retry;
+        };
+        let origin = format!("http://127.0.0.1:{}", status.port);
+        let manager = self.agent_connections.clone();
+        let runtime = self.intent_runtime.clone();
+        let sync = self.catalog_sync.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            use crate::services::agent_connections::{EMPTY, FAILED, INVALID_CONFIG, PERMISSION_DENIED};
+            let connections = &runtime.connections;
+            if !manager.owns_admission(app, connections) {
+                if connections.active(app) || connections.catalog_pending(app) {
+                    connections.revoke(app, "agent_receipt_unavailable");
+                }
+                return false;
+            }
+            let result = manager.refresh(app, &menu, &origin);
+            if sync.clients_paused() || !connections.can_sync(app, retry) {
+                return false;
+            }
+            match result {
+                Ok(Some(receipt)) if connections.publish(&receipt, true).is_ok() => {
+                    if retry {
+                        log::info!("[AgentConnections] Catalog delivery recovered: agent={app}");
+                    }
+                    false
+                }
+                Err(error) if matches!(error.as_str(), FAILED | EMPTY | INVALID_CONFIG | PERMISSION_DENIED)
+                    && manager.owns_admission(app, connections) => {
+                    // Never install a key on an error. Existing admission remains
+                    // usable while the client is replacing its projection.
+                    let reason = match error.as_str() {
+                        INVALID_CONFIG => "client_config_unreadable",
+                        EMPTY => "catalog_empty",
+                        PERMISSION_DENIED => "client_file_permission",
+                        _ => "projection_failed",
+                    };
+                    log::warn!("[AgentConnections] Catalog delivery pending: agent={app} reason={reason} retry={retry}");
+                    connections.defer_sync(app)
+                }
+                _ => {
+                    connections.revoke(app, "agent_catalog_ownership_lost");
+                    false
+                }
+            }
+        }).await;
+        match result {
+            Ok(pending) => pending,
+            Err(_) => {
+                log::warn!("[AgentConnections] Catalog worker unavailable: agent={app}");
+                connections.defer_sync(app)
+            }
+        }
+    }
+
     async fn refresh_codex_connection(&self) {
         self.sync_codex_configuration().await;
         if !self.intent_runtime.menu_active() && !self.intent_runtime.menu_refresh_pending() {
@@ -108,7 +215,7 @@ impl ProxyService {
         }
         // Coalesce retries with edits. A later catalog edit can retry even after this
         // bounded window. The switch lock rechecks shutdown and revocation each time.
-        for delay in [0, 500, 1500, 3000] {
+        for delay in std::iter::once(0).chain(RETRY_DELAYS) {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 if !self.intent_runtime.menu_refresh_pending() {
@@ -147,6 +254,22 @@ impl ProxyService {
                         log::warn!(
                             "Global routing catalog refresh failed; stale targets were revoked"
                         );
+                        // A concurrent request may already republish the catalog. Never
+                        // restore an old menu or block the next scheduled resource edit.
+                        for delay in RETRY_DELAYS {
+                            if service.catalog_sync.clients_paused() {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            if service.catalog_sync.clients_paused()
+                                || service.catalog_sync.global.state.lock().await.dirty
+                            {
+                                return;
+                            }
+                            if service.ensure_global_routing().await.is_ok() {
+                                break;
+                            }
+                        }
                     }
                     for (&app, job) in &service.catalog_sync.clients {
                         let service = service.clone();

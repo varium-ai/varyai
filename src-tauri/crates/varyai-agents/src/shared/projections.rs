@@ -206,6 +206,7 @@ fn edit(
     FileEdit::prepare_format(path, format, |value| {
         match app {
             "gemini" => {
+                varyai_backend::services::agent_connections::loopback::project(value);
                 for (key, next) in [
                     ("GOOGLE_GEMINI_BASE_URL", base.to_owned()),
                     ("GEMINI_API_KEY", token.to_owned()),
@@ -263,6 +264,15 @@ fn edit(
                 set(value, &["features", "campaigns"], json!(false))?;
             }
             "openclaw" => {
+                let env = value
+                    .as_object_mut()
+                    .ok_or(FAILED)?
+                    .entry("env")
+                    .or_insert_with(|| json!({}));
+                if let Some(map) = env.as_object_mut() {
+                    let vars = map.entry("vars").or_insert_with(|| json!({}));
+                    varyai_backend::services::agent_connections::loopback::project(vars);
+                }
                 let previous = value
                     .pointer("/models/providers/varyai/models")
                     .and_then(Value::as_array)

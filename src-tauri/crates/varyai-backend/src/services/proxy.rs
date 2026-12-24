@@ -486,9 +486,10 @@ impl ProxyService {
             .iter()
             .filter(|app| **app != "codex")
         {
-            if agent_connections
-                .status(app)
-                .is_ok_and(|status| status.configured)
+            if agent_connections.owns_admission(app, &intent_runtime.connections)
+                && agent_connections
+                    .status(app)
+                    .is_ok_and(|status| status.configured)
             {
                 if let Ok(Some(receipt)) = agent_connections.load(app) {
                     if !receipt.suspended {
@@ -662,6 +663,7 @@ impl ProxyService {
             *env = json!({});
         }
 
+        super::agent_connections::loopback::project(env);
         let env = env
             .as_object_mut()
             .expect("Claude env should be normalized to an object");
@@ -935,6 +937,7 @@ impl ProxyService {
         let settings = &mut effective_provider.settings_config;
         settings["env"]["GOOGLE_GEMINI_BASE_URL"] = json!(proxy_url);
         settings["env"]["GEMINI_API_KEY"] = json!(PROXY_TOKEN_PLACEHOLDER);
+        super::agent_connections::loopback::project(&mut settings["env"]);
         crate::services::provider::write_gemini_live(&effective_provider)
             .map_err(|e| format!("Failed to write Gemini configuration: {e}"))
     }
@@ -2141,7 +2144,8 @@ impl ProxyService {
             .then(|| self.intent_runtime.global_snapshot().ok().flatten())
             .flatten();
         // A paused or unprepared catalog must never remove models used by open chats.
-        if !suspend && menu.is_none() && bridge.bridge_enabled() {
+        if !suspend && menu.as_ref().is_none_or(|m| m.models.is_empty()) && bridge.bridge_enabled()
+        {
             return;
         }
         let port = self
@@ -3142,9 +3146,13 @@ impl ProxyService {
         if !self.agent_connections.owns(app) {
             return Ok(());
         }
-        self.intent_runtime
-            .connections
-            .revoke(app, "agent_settings_restored");
+        if preserve_intent {
+            self.intent_runtime.connections.suspend(app);
+        } else {
+            self.intent_runtime
+                .connections
+                .revoke(app, "agent_settings_restored");
+        }
         let manager = self.agent_connections.clone();
         if let Some(edition) = Edition::parse(app) {
             if keep_trae_catalogs && manager.bridge_for(edition).bridge_enabled() {
@@ -3680,42 +3688,6 @@ impl ProxyService {
                 }),
         )
         .await;
-    }
-
-    pub async fn sync_shared_agent_catalog(&self, app: &str) {
-        if !self.is_running().await {
-            return;
-        }
-        let _guard = self.lock_switch_for_app(app).await;
-        if self.catalog_sync.clients_paused() {
-            return;
-        }
-        let Some(menu) = self.intent_runtime.global_snapshot().ok().flatten() else {
-            // Admission belongs to the Agent connection. Catalog readiness is
-            // checked independently before model discovery or forwarding.
-            return;
-        };
-        let port = match self.get_status().await {
-            Ok(status) => status.port,
-            Err(_) => return,
-        };
-        let manager = self.agent_connections.clone();
-        let origin = format!("http://127.0.0.1:{port}");
-        let app_id = app.to_owned();
-        match tokio::task::spawn_blocking(move || manager.refresh(&app_id, &menu, &origin)).await {
-            Ok(Ok(Some(receipt))) => {
-                let _ = self.intent_runtime.connections.install(&receipt);
-            }
-            Ok(Ok(None)) => {}
-            _ => {
-                self.intent_runtime
-                    .connections
-                    .revoke(app, "agent_catalog_sync_failed");
-                log::warn!(
-                    "Agent catalog could not be synchronized; reconnect is required: agent={app}"
-                );
-            }
-        }
     }
 
     pub async fn reapply_agent_connection(&self, app: &str) -> Result<(), String> {
@@ -4436,6 +4408,7 @@ impl ProxyService {
                     "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
                 });
             }
+            super::agent_connections::loopback::project(&mut live_config["env"]);
             self.write_gemini_live(&live_config)?;
             log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
         }
@@ -4493,6 +4466,7 @@ impl ProxyService {
                     });
                 }
 
+                super::agent_connections::loopback::project(&mut live_config["env"]);
                 self.write_gemini_live(&live_config)?;
                 log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
             }
@@ -4562,6 +4536,7 @@ impl ProxyService {
                         });
                     }
 
+                    super::agent_connections::loopback::project(&mut live_config["env"]);
                     let _ = self.write_gemini_live(&live_config);
                 }
             }

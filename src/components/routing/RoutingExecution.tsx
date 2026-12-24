@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import {
   routingExecutionApi,
@@ -50,19 +51,7 @@ export function RoutingExecution({ group }: { group: RoutingGroup }) {
       if (active.current) setPending(false);
     }
   }
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  const command = session
-    ? [
-        `VARYAI_ROUTING_TOKEN=${quote(session.token)} codex`,
-        `-c ${quote('model_provider="varyai_session"')}`,
-        `-c ${quote(`model=${JSON.stringify(session.model)}`)}`,
-        `-c ${quote(`model_catalog_json=${JSON.stringify(session.modelCatalogPath)}`)}`,
-        `-c ${quote('model_providers.varyai_session.name="VaryAI routing session"')}`,
-        `-c ${quote(`model_providers.varyai_session.base_url=${JSON.stringify(session.baseUrl)}`)}`,
-        `-c ${quote('model_providers.varyai_session.env_key="VARYAI_ROUTING_TOKEN"')}`,
-        `-c ${quote('model_providers.varyai_session.wire_api="responses"')}`,
-      ].join(" \\\n  ")
-    : "";
+  const command = session ? routingCommand(session, isWindows()) : "";
   return (
     <details className="rounded-lg border border-border p-3">
       <summary className="cursor-pointer text-sm font-medium">
@@ -111,4 +100,40 @@ export function RoutingExecution({ group }: { group: RoutingGroup }) {
       )}
     </details>
   );
+}
+
+// Only the launched process gets loopback exclusions. Actual environment
+// values are read by the destination shell and never copied into the UI.
+export function routingCommand(
+  session: RoutingExecutionSession,
+  windows: boolean,
+) {
+  const quote = (value: string) =>
+    windows
+      ? `'${value.replaceAll("'", "''")}'`
+      : `'${value.replaceAll("'", "'\\''")}'`;
+  const args = [
+    'model_provider="varyai_session"',
+    `model=${JSON.stringify(session.model)}`,
+    `model_catalog_json=${JSON.stringify(session.modelCatalogPath)}`,
+    'model_providers.varyai_session.name="VaryAI routing session"',
+    `model_providers.varyai_session.base_url=${JSON.stringify(session.baseUrl)}`,
+    'model_providers.varyai_session.env_key="VARYAI_ROUTING_TOKEN"',
+    'model_providers.varyai_session.wire_api="responses"',
+  ].map((arg) => `-c ${quote(arg)}`);
+  if (windows) {
+    return [
+      "& { $priorProxy=$env:NO_PROXY; $priorToken=$env:VARYAI_ROUTING_TOKEN; try {",
+      "$env:NO_PROXY=(@($priorProxy,'127.0.0.1','localhost','::1') -ne $null) -join ',';",
+      `$env:VARYAI_ROUTING_TOKEN=${quote(session.token)};`,
+      `codex ${args.join(" ")}`,
+      "} finally { $env:NO_PROXY=$priorProxy; $env:VARYAI_ROUTING_TOKEN=$priorToken } }",
+    ].join("\n");
+  }
+  const bypass =
+    '"${NO_PROXY:+${NO_PROXY},}${no_proxy:+${no_proxy},}127.0.0.1,localhost,::1"';
+  return [
+    `NO_PROXY=${bypass} no_proxy=${bypass} VARYAI_ROUTING_TOKEN=${quote(session.token)} codex`,
+    ...args,
+  ].join(" \\\n  ");
 }

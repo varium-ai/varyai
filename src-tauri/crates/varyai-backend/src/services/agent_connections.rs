@@ -13,6 +13,7 @@ pub fn hermes_history_home() -> Result<PathBuf, String> {
         .ok_or_else(|| FAILED.into())
 }
 pub mod jsonc;
+pub mod loopback;
 pub mod model_control;
 pub mod native;
 mod picker;
@@ -361,6 +362,7 @@ pub enum RecoveryReason {
     BridgeModelRejected,
     BridgeSelectionPending,
     ConfigurationChanged,
+    CatalogPending,
     ConnectionInactive,
     Orphaned,
 }
@@ -911,14 +913,37 @@ impl Manager {
             log::warn!("Agent model preference could not be saved");
         }
     }
-    pub fn load(&self, app: &str) -> Result<Option<Receipt>, String> {
+    // Validate durable connection authority independently from parsing mutable
+    // client files. Only successful publication may (re)activate a credential.
+    pub(super) fn owns_admission(
+        &self,
+        app: &str,
+        connections: &crate::proxy::connections::Connections,
+    ) -> bool {
+        self.stored_receipt(app).is_ok_and(|receipt| {
+            receipt.is_some_and(|r| {
+                r.token.len() == 64
+                    && r.token.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !(r.suspended && connections.active(app))
+                    && connections.accepts_receipt(app, &r.token)
+                    && !r.files.iter().any(|file| file.path.is_symlink())
+            })
+        })
+    }
+    fn stored_receipt(&self, app: &str) -> Result<Option<Receipt>, String> {
         let Some(text) = read(&self.path(app)?)? else {
             return Ok(None);
         };
-        let mut receipt: Receipt = serde_json::from_str(&text).map_err(|_| FAILED)?;
+        let receipt: Receipt = serde_json::from_str(&text).map_err(|_| FAILED)?;
         if receipt.app != app || receipt.files.is_empty() {
             return Err(FAILED.into());
         }
+        Ok(Some(receipt))
+    }
+    pub fn load(&self, app: &str) -> Result<Option<Receipt>, String> {
+        let Some(mut receipt) = self.stored_receipt(app)? else {
+            return Ok(None);
+        };
         for file in &mut receipt.files {
             if matches!(file.format, Format::Cordis) {
                 file.installed = super::deepseek_harness::normalize(&file.installed)?;
@@ -1285,13 +1310,22 @@ impl Manager {
             self.remember_model(app, Some(&next.model));
             return Ok(Some(next));
         }
-        if !old.files.iter().all(|file| {
-            if app == "claude-desktop" {
-                desktop_config::refreshable(file).unwrap_or(false)
+        // A partial client write is not proof of configuration drift. Inspect
+        // every projected file before releasing ownership or rewriting anything.
+        let mut intact = true;
+        for file in &old.files {
+            let checked = if app == "claude-desktop" {
+                desktop_config::refreshable(file)
             } else {
-                file.intact().unwrap_or(false)
+                file.intact()
+            };
+            match checked {
+                Ok(true) => (),
+                Err(error) if selected.is_none() => return Err(error),
+                _ => intact = false,
             }
-        }) {
+        }
+        if !intact {
             if app == "deepseek-harness" {
                 if let Some(next) = harness_credentials::rebuild_stripped(self, &old, || {
                     build_with_token(

@@ -1852,6 +1852,40 @@ cached with short TTLs (15s when a proxy is set, 2s when none).
   system proxies automatically bypass private/LAN addresses and OS `ExceptionsList` /
   `ProxyOverride` rules.
 
+## Agent connection works, then a model update reports 401 or 503
+
+A client may replace its configuration while Vary AI is publishing model
+changes. **Connected · model list sync pending** means an existing local
+credential is still admitted, not that all models remain available. Allow the
+client to finish writing. Vary AI retries delivery after delays of 0.5, 1.5
+and 3 seconds. If the notice remains, check the client's file format and
+permissions, then use the existing retry action or republish the catalog.
+A changed owner, invalid private receipt or explicit disconnect is not a
+transient publication failure. Do not paste tokens into a bug report.
+
+For T3 Code, a 503 at `/connections/t3code/v1/responses` is not proof of an
+upstream outage or of an invalid token. Match its time to `[AgentDiag]
+HTTP_ERROR` in the Vary AI log and check `origin`, `stage`, `code`, `detail`,
+`attempts` and `upstream_status`:
+
+| Origin | Typical code | Next step |
+| --- | --- | --- |
+| `local_auth` | `agent_connection_unavailable` | Check registration or client reload; see the 401 details below. |
+| `catalog` | `routing_catalog_stale` | Wait for a fresh publication; withdrawn targets stay unavailable. |
+| `security` | `dlp_unavailable` | Check local security initialization. Security failures are not bypassed. |
+| `gateway_policy` | `gateway_policy_unavailable` | Check gateway policy storage separately from catalog health. |
+| `upstream` | `routing_upstream_rejected` or `upstream_error` | Check actual upstream status, attempts and provider availability. |
+| `local` | `routing_all_members_paused` | Check local routing configuration and member health. |
+
+If there is no matching gateway request, check whether the desktop client
+actually reached loopback. Managed T3 driver environments, supported native
+configuration projections and Vary AI child launches merge `127.0.0.1`,
+`localhost` and `::1` into proxy exclusions. Reload the affected client after
+configuration changes. Independently launched shells, OS package activation,
+already running applications, and tunnel or system proxy software can still
+require explicit direct rules. Vary AI does not change the system proxy or
+route the upstream provider outside its configured proxy.
+
 ## Pinpointing Agent HTTP 400/500 errors and stalled requests
 
 Exported application logs (`varyai.log`) record structured `[AgentDiag]` and `[Diagnostics]`

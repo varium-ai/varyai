@@ -116,11 +116,12 @@ impl Manager {
         policy.validate()?;
         let previous = self.model_visibility(app)?;
         let old = self.load(app)?;
-        if old
-            .as_ref()
-            .is_some_and(|r| !r.suspended && !r.files.iter().all(|f| f.intact().unwrap_or(false)))
-        {
-            return Err(CONFLICT.into());
+        if let Some(receipt) = old.as_ref().filter(|receipt| !receipt.suspended) {
+            for file in &receipt.files {
+                if !file.intact()? {
+                    return Err(CONFLICT.into());
+                }
+            }
         }
         self.write_model_visibility(app, policy)?;
         if old.is_none_or(|r| r.suspended) {

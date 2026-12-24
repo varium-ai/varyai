@@ -36,9 +36,18 @@ impl Connection {
 }
 #[derive(Clone, Copy)]
 pub struct Agent(pub &'static str);
+// Admission is independent from the latest catalog delivery. A revoked slot
+// cannot be activated by a delayed refresh, even if disk cleanup failed.
+#[derive(Default)]
+struct Registration {
+    connection: Option<Connection>,
+    revoked: bool,
+    pending: bool,
+}
+
 #[derive(Default)]
 pub struct Connections {
-    entries: RwLock<BTreeMap<String, Connection>>,
+    entries: RwLock<BTreeMap<String, Registration>>,
     desktop: desktop::Desktop,
 }
 impl Connections {
@@ -54,12 +63,48 @@ impl Connections {
     pub fn active(&self, app: &str) -> bool {
         self.entries
             .read()
-            .is_ok_and(|connections| connections.contains_key(app))
+            .is_ok_and(|map| map.get(app).is_some_and(|slot| slot.connection.is_some()))
+    }
+    pub fn catalog_pending(&self, app: &str) -> bool {
+        self.entries
+            .read()
+            .is_ok_and(|map| map.get(app).is_some_and(|slot| slot.pending))
+    }
+    pub(crate) fn can_sync(&self, app: &str, retry: bool) -> bool {
+        self.entries.read().is_ok_and(|map| match map.get(app) {
+            None => !retry,
+            Some(slot) => !slot.revoked && (!retry || slot.pending),
+        })
+    }
+    pub(crate) fn defer_sync(&self, app: &str) -> bool {
+        let Ok(mut map) = self.entries.write() else {
+            return false;
+        };
+        let slot = map.entry(app.into()).or_default();
+        slot.pending = !slot.revoked;
+        slot.pending
+    }
+    pub(crate) fn accepts_receipt(&self, app: &str, token: &str) -> bool {
+        self.entries.read().is_ok_and(|map| {
+            map.get(app).is_none_or(|slot| {
+                !slot.revoked && slot.connection.as_ref().is_none_or(|c| c.token == token)
+            })
+        })
     }
     pub fn install(
         &self,
         receipt: &crate::services::agent_connections::Receipt,
     ) -> Result<(), String> {
+        self.publish(receipt, false)
+    }
+    pub(crate) fn publish(
+        &self,
+        receipt: &crate::services::agent_connections::Receipt,
+        background: bool,
+    ) -> Result<(), String> {
+        if receipt.suspended || receipt.token.is_empty() {
+            return Err("agentConnections.conflict".into());
+        }
         let mut model_map = receipt.model_map.clone();
         if receipt.app == "claude-desktop" {
             // Publish valid native names, but retain the old aliases for existing conversations.
@@ -82,31 +127,54 @@ impl Connections {
                 );
             }
         }
-        self.entries
+        let mut map = self
+            .entries
             .write()
-            .map_err(|_| "agentConnections.failed")?
-            .insert(
-                receipt.app.clone(),
-                Connection {
-                    token: receipt.token.clone(),
-                    model_map,
-                    visible_models: receipt.visible_models.clone(),
-                },
-            );
+            .map_err(|_| "agentConnections.failed")?;
+        let slot = map.entry(receipt.app.clone()).or_default();
+        if background
+            && (slot.revoked
+                || slot
+                    .connection
+                    .as_ref()
+                    .is_some_and(|c| c.token != receipt.token))
+        {
+            return Err("agentConnections.conflict".into());
+        }
+        *slot = Registration {
+            connection: Some(Connection {
+                token: receipt.token.clone(),
+                model_map,
+                visible_models: receipt.visible_models.clone(),
+            }),
+            ..Default::default()
+        };
         Ok(())
     }
     pub fn revoke(&self, app: &str, reason: &'static str) {
-        let removed = self
-            .entries
-            .write()
-            .is_ok_and(|mut connections| connections.remove(app).is_some());
-        if removed {
-            log::info!("[AgentConnections] Registration revoked: agent={app} reason={reason}");
+        if let Ok(mut map) = self.entries.write() {
+            let slot = map.entry(app.to_owned()).or_default();
+            slot.revoked = true;
+            slot.pending = false;
+            if slot.connection.take().is_some() {
+                log::info!("[AgentConnections] Registration revoked: agent={app} reason={reason}");
+            }
+        }
+    }
+    pub(crate) fn suspend(&self, app: &str) {
+        if let Ok(mut map) = self.entries.write() {
+            if let Some(slot) = map.get_mut(app) {
+                slot.pending = false;
+                slot.connection = None;
+            }
         }
     }
     fn authenticate(&self, app: &str, supplied: &str) -> Result<Connection, &'static str> {
         let connections = self.entries.read().map_err(|_| "registry_unavailable")?;
-        let connection = connections.get(app).ok_or("registration_missing")?;
+        let connection = connections
+            .get(app)
+            .and_then(|slot| slot.connection.as_ref())
+            .ok_or("registration_missing")?;
         if supplied.is_empty() {
             return Err("credential_missing");
         }
@@ -293,7 +361,7 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"error": {
                     "code": "agent_connection_unavailable",
-                    "message": "Vary AI could not authenticate this local Agent connection. Check the connection in Vary AI under Tools > Agents, then fully quit and reopen the Agent or start a new CLI session."
+                    "message": super::error_i18n::routing_message("agent_connection_unavailable")
                 }})),
             )
                 .into_response();
@@ -597,7 +665,7 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         Err(error) => {
             if let Some(diag) = &diag {
                 diag.record_error(
-                    "policy_auth",
+                    "catalog_check",
                     super::gateway::error_code(&error),
                     None,
                     None,

@@ -896,6 +896,7 @@ mod macos {
                 .arg(bundle)
                 .env_remove("ELECTRON_RUN_AS_NODE")
                 .env_remove("NODE_OPTIONS");
+            super::super::loopback::for_open(&mut command, self.app);
             let arguments = launch_arguments(self.app);
             if !arguments.is_empty() {
                 command.arg("--args").args(arguments);

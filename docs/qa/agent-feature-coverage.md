@@ -10157,3 +10157,7 @@ Backend-only `omp` is history-only and has no routing credential or connection c
   nested filtered child runs. Synthetic checks do not establish native acceptance. Installed-client
   self-tests, an actual update, Windows, Linux, WSL2 and remote CI remain unverified.
   The reset path is explicit disconnect/reconnect, not automatic leak detection.
+
+## Background projection recovery and loopback bypass (2026-12-24)
+
+See the [pre-implementation per-Agent matrix and verification record](2026-12-24-agent-catalog-recovery.md).

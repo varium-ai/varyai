@@ -5615,6 +5615,7 @@
       "orphaned": "Connection recovery record is missing",
       "bridgeSetupRequired": "Reapply the connection to restore {{app}} launch settings",
       "desktopStopped": "Not running",
+      "catalogPending": "Connected · model list sync pending. Check the client configuration if this persists.",
       "bridgePending": "Waiting for {{app}} connection · delivery or cleanup pending",
       "bridgeCleanupPending": "Disconnected · {{app}} model cleanup pending",
       "bridgeModelRejected": "{{app}} model configuration is incomplete · Reconnect to retry",

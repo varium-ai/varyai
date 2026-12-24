@@ -50,6 +50,47 @@ impl AgentPlugin for T3CodePlugin {
     }
 }
 
+// T3 launches a separate Codex process. Preserve arbitrary existing entries
+// and metadata; never replace a secret reference with a plaintext value.
+fn driver_environment(settings: &Value) -> Result<Value, String> {
+    use varyai_backend::services::agent_connections::{loopback, INVALID_CONFIG};
+    let mut entries = match settings.pointer("/providerInstances/varyai/environment") {
+        None => Vec::new(),
+        Some(Value::Array(rows)) => rows.clone(),
+        _ => return Err(INVALID_CONFIG.into()),
+    };
+    let matches = |row: &Value| {
+        row["name"]
+            .as_str()
+            .is_some_and(|s| loopback::KEYS.contains(&s))
+    };
+    if entries.iter().filter(|v| matches(v)).any(|v| {
+        v["sensitive"] == true
+            || v["valueRedacted"] == true
+            || v.get("secret").is_some()
+            || !v["value"].is_string()
+    }) {
+        return Err(INVALID_CONFIG.into());
+    }
+    let value = loopback::exclusions(
+        entries
+            .iter()
+            .filter(|v| matches(v))
+            .filter_map(|v| v["value"].as_str()),
+    );
+    for key in loopback::KEYS {
+        let mut found = false;
+        for variable in entries.iter_mut().filter(|v| v["name"] == key) {
+            variable["value"] = json!(value);
+            found = true;
+        }
+        if !found {
+            entries.push(json!({"name":key,"value":value,"sensitive":false}));
+        }
+    }
+    Ok(Value::Array(entries))
+}
+
 pub fn project(
     settings: &Path,
     catalog: &Value,
@@ -76,7 +117,7 @@ pub fn project(
             ("driver", json!("codex")),
             ("displayName", json!("VaryAI")),
             ("enabled", json!(true)),
-            ("environment", json!([])),
+            ("environment", driver_environment(value)?),
         ] {
             put(
                 value,
@@ -296,10 +337,22 @@ mod tests {
     }
 
     #[test]
+    fn t3code_does_not_replace_opaque_proxy_exceptions() {
+        for row in [
+            json!({"name":"NO_PROXY","valueRedacted":true}),
+            json!({"name":"no_proxy","secret":{"type":"local"}}),
+            json!({"name":"NO_PROXY","value":false}),
+        ] {
+            let settings = json!({"providerInstances":{"varyai":{"environment":[row]}}});
+            assert!(super::driver_environment(&settings).is_err());
+        }
+    }
+
+    #[test]
     fn t3code_replaces_an_existing_varyai_provider_and_restores_it() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|_| FAILED)?;
         let settings = dir.path().join("settings.json");
-        let source = r#"{"providerInstances":{"varyai":{"driver":"claude"}}}"#;
+        let source = r#"{"providerInstances":{"varyai":{"driver":"claude","environment":[{"name":"NO_PROXY","value":"example.invalid"},{"name":"KEEP","value":"unchanged"}]}}}"#;
         std::fs::write(&settings, source).map_err(|_| FAILED)?;
         let mut receipt = Receipt {
             app: "t3code".into(),
@@ -324,6 +377,22 @@ mod tests {
         let applied = Format::Json.parse(read(&settings)?.as_deref())?;
         assert_eq!(applied["providerInstances"]["varyai"]["driver"], "codex");
         assert_eq!(applied["defaultModelSelection"]["model"], "Synthetic-model");
+        let env = applied["providerInstances"]["varyai"]["environment"]
+            .as_array()
+            .ok_or(FAILED)?;
+        assert!(env
+            .iter()
+            .any(|v| v["name"] == "KEEP" && v["value"] == "unchanged"));
+        for name in ["NO_PROXY", "no_proxy"] {
+            let value = env
+                .iter()
+                .find(|v| v["name"] == name)
+                .and_then(|v| v["value"].as_str())
+                .ok_or(FAILED)?;
+            for host in ["127.0.0.1", "localhost", "::1", "example.invalid"] {
+                assert!(value.split(',').any(|v| v == host));
+            }
+        }
         manager.disconnect("t3code")?;
         assert_eq!(read(&settings)?.as_deref(), Some(source));
         Ok(())

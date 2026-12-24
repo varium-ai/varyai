@@ -555,6 +555,33 @@ fn windows(processes: &[Process], close: bool, app: &str) -> Result<bool, String
     }
     Ok(context.shown)
 }
+// ShellExecute does not accept a per-process environment. Use the verified
+// executable and separate fixed arguments, never a command interpreter.
+fn open_executable(app: &str, image: &std::path::Path) -> Result<(), String> {
+    let arguments = super::super::launch_arguments(app);
+    if !super::super::super::loopback::applies_to_desktop(app) {
+        let args = arguments.join(" ");
+        return shell(
+            app,
+            &image.to_string_lossy(),
+            (!args.is_empty()).then_some(args.as_str()),
+        );
+    }
+    let mut command = std::process::Command::new(image);
+    command
+        .args(arguments)
+        .env_remove("NODE_OPTIONS")
+        .env_remove("ELECTRON_RUN_AS_NODE");
+    super::super::super::loopback::for_child(&mut command, app);
+    command.spawn().map(|_| ()).map_err(|e| {
+        log::warn!(
+            "[DesktopRestart] windows launch_failed app={app} kind={:?}",
+            e.kind()
+        );
+        FAILED.into()
+    })
+}
+
 fn shell(app: &str, file: &str, args: Option<&str>) -> Result<(), String> {
     if file.contains('\0') || args.is_some_and(|args| args.contains('\0')) {
         log::warn!("[DesktopRestart] windows shell_rejected app={app} reason=nul_byte");
@@ -793,14 +820,9 @@ impl Runtime for Native<'_> {
                 );
             })?
         {
-            let arguments = super::super::launch_arguments(self.app).join(" ");
-            shell(
-                self.app,
-                &image.to_string_lossy(),
-                (!arguments.is_empty()).then_some(arguments.as_str()),
-            )?;
+            open_executable(self.app,&image)?;
             log::info!(
-                "[DesktopRestart] windows shell_execute_ok app={} phase=open_installed",
+                "[DesktopRestart] windows executable_launch_ok app={} phase=open_installed",
                 self.app
             );
         }
@@ -983,14 +1005,9 @@ impl Runtime for Native<'_> {
         {
             return Ok(());
         }
-        let arguments = super::super::launch_arguments(self.app).join(" ");
-        shell(
-            self.app,
-            &image.to_string_lossy(),
-            (!arguments.is_empty()).then_some(arguments.as_str()),
-        )?;
+        open_executable(self.app, &image)?;
         log::info!(
-            "[DesktopRestart] windows shell_execute_ok app={} phase=launch",
+            "[DesktopRestart] windows executable_launch_ok app={} phase=launch",
             self.app
         );
         Ok(())
