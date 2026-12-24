@@ -399,7 +399,11 @@ fn function(value: &Value, schema_key: &str) -> Result<Tool, ProxyError> {
     Ok(Tool {
         kind: "function".into(),
         native: None,
-        name: required_string_at(value, "name", "Missing protocol string: tools.function.name")?,
+        name: required_string_at(
+            value,
+            "name",
+            "Missing protocol string: tools.function.name",
+        )?,
         description: string(value, "description")?.unwrap_or_default(),
         schema: schema(value.get(schema_key))?,
         strict: boolean(value, "strict")?,
