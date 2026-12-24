@@ -4498,6 +4498,34 @@ For every Agent-facing change, assess all entries below against its entry point,
 
 ## Usage Statistics Agent filters
 
+### Routing provider selection (2026-12-24)
+
+Pre-implementation coverage: the per-Agent matrix below applies to this change
+on macOS and Windows. Inventory checked against frontend `APP_IDS`, backend
+connection `APPS` and ledger `AppType::all()`. The common query path covers
+all ledger IDs; OMP uses Pi, BosAgent legacy/CN/global share `bosagent`, and
+GLM is historical only. For each row, selecting a provider must use the same
+provider identity in the hero, summary, hourly and daily trends, provider and
+model tables, and request log. No changes to native collection, routing, cost
+calculation, or UI selection semantics. Synthetic regressions and native
+acceptance are tracked separately.
+
+On the working tree over `d7b1ce52f` (macOS 15.3.1 arm64, Rust/Cargo 1.98.1,
+Node 24.11.0, pnpm 10.12.3), the new split-database regression reproduced
+22 matching requests but zero Agent summary rows before the fix. The focused
+`services::usage_stats` suite passed after unifying the filters. The fixtures
+cover renamed and disabled routing sources, display names with spaces or
+non-ASCII characters, combined Agent/model filters, both trend resolutions and
+full-day rollups. No user records or credentials were used. All 49 usage tests,
+`cargo test --lib`, `cargo test`, `cargo check`, workspace rustfmt and Clippy
+with warnings denied passed (`--manifest-path src-tauri/Cargo.toml`). Windows
+`cargo xwin check --tests --target x86_64-pc-windows-msvc --offline` passed,
+as did `pnpm typecheck`, `pnpm build:renderer`, `pnpm format:check`, `pnpm
+test:unit` (5,341 passed), the helper tests and `pnpm audit --prod`. Native UI
+checks, Windows execution and remote CI for this revision remain pending.
+
+### Original Agent filter coverage
+
 The same Statistics entry point on macOS and Windows filters summaries, trends,
 providers, models, and request logs by the original ledger Agent ID. Collection,
 protocol conversion, retention, and cross-source deduplication are unchanged.
@@ -4527,7 +4555,7 @@ includes only the embedded Claude Code traffic observed through its gateway.
 | `deepseek-harness` | DeepSeek Harness; recorded Responses or Chat gateway calls | Existing |
 | `glm` | Legacy ledger ID only | Included in All; no dedicated managed Agent filter |
 | `t3code` | T3 Code desktop; published Responses gateway | New, separate from Codex |
-| `bosagent` | Introduced after this verification. | Unverified. |
+| `bosagent` | Legacy, CN and global client records | Shared BosAgent ledger ID; synthetic provider filter verified |
 
 On macOS 15.3.1 arm64, the working tree over `d0c7f04a` passed the 45
 `services::usage_stats` tests with Rust 1.98.1. The SQLite fixtures verify

@@ -83,6 +83,18 @@ can show the recorded cost when it can match the request to a session. Replies
 without recorded token counts or a configured model price may still show an
 unknown cost. The change applies to new requests.
 
+## Usage totals and trends show zero for a provider with request logs
+
+Older versions matched some routing providers by display name in request logs
+but not in totals and charts. The same selection now resolves the provider's
+execution ID for summary cards, hourly and daily trends, provider and model
+statistics, and request logs. Reopen the same date range and provider after
+updating the backend. Existing usage does not need to be reimported or repriced.
+
+When comparing counts, check the Agent, model and date range as well as any
+log-only status filter. Older full days may be included in the totals even
+when individual requests have already been rolled up.
+
 ## Usage model filters show routing identifiers
 
 Direct models in the unified routing menu use stable internal identifiers of the
