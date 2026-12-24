@@ -28,8 +28,15 @@ function createHistory(manager) {
     if (payload.code !== 0) throw Error("history_unavailable");
     return payload.data;
   };
-  const textParts = (value) => {
+  const textParts = (value, images) => {
     const parts = Array.isArray(value) ? value : [value];
+    if (images) {
+      for (const part of parts.slice(0,100)) {
+        if (part?.thought || part?.hide || !["image","image_url","input_image","output_image"].includes(part?.type)) continue;
+        const url = part.image_url?.url ?? part.image_url ?? part.image_content?.url ?? part.url;
+        images.push(typeof url === "string" && url.startsWith("data:image/") ? url : "");
+      }
+    }
     return text(
       parts
         .slice(0, 100)
@@ -42,7 +49,7 @@ function createHistory(manager) {
       16_384,
     );
   };
-  const visibleText = (value, chat) => {
+  const visibleText = (value, chat, images) => {
     if (typeof value === "string") {
       const candidate = value.trim();
       if (!candidate.startsWith("[") && !candidate.startsWith("{"))
@@ -61,7 +68,7 @@ function createHistory(manager) {
             if (item?.type === "text_message")
               return typeof item.text_message?.content === "string"
                 ? text(item.text_message.content, 16_384)
-                : textParts(item.text_message?.content);
+                : textParts(item.text_message?.content, images);
             if (item?.type !== "plan_item" || item.plan_item?.hide) return "";
             const plan = item.plan_item;
             const tool = plan?.tool_call_info?.name;
@@ -79,7 +86,7 @@ function createHistory(manager) {
         16_384,
       );
     }
-    return textParts(value);
+    return textParts(value, images);
   };
   const sessionPage = async (project, sessions) => {
     let pageToken;
@@ -261,6 +268,8 @@ function createHistory(manager) {
       let pageToken,
         complete = false;
       let remaining = 256 * 1024;
+      // Stay inside the existing two MiB bridge response ceiling.
+      let imageBudget = 512 * 1024;
       for (let page = 0; page < 6; page++) {
         const data = await request("get_messages", {
           chat_session_id: id,
@@ -275,13 +284,19 @@ function createHistory(manager) {
             row.status === "pending"
           )
             return [];
+          const images = [];
           const body =
-            visibleText(row.content, row.agent_type === "chat") ||
-            (row.role === "user" ? visibleText(row.query) : "");
+            visibleText(row.content, row.agent_type === "chat", images) ||
+            (row.role === "user" && !images.length ? visibleText(row.query, false, images) : "");
+          const imageUrls = images.slice(0,32).map((url) => {
+            if (url.length > imageBudget || !/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(url)) return "";
+            imageBudget -= url.length;
+            return url;
+          });
           remaining -= body.length;
           if (remaining < 0) return [];
-          return body
-            ? [{ role: row.role, text: body, time: millis(row.created_at) }]
+          return body || imageUrls.length
+            ? [{ role: row.role, text: body, time: millis(row.created_at), ...(imageUrls.length ? { imageUrls } : {}) }]
             : [];
         });
         messages.unshift(...items);

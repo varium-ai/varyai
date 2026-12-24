@@ -465,6 +465,27 @@ impl Conversations {
         Ok(state)
     }
 
+    // A side operation must not allocate, replace, or move a conversation.
+    pub(super) fn bound_target(
+        &self,
+        consumer: &str,
+        session: &Session,
+        name: &str,
+    ) -> Result<Option<usize>, &'static str> {
+        let hash = continuation::hash("conversation", name);
+        let entries = self.0.lock().map_err(|_| "routing_state_unavailable")?;
+        let Some(entry) = entries.iter().find(|entry| {
+            entry.consumer == consumer
+                && Arc::ptr_eq(&entry.identity, &session.bindings)
+                && entry.name.as_deref() == Some(&hash)
+                && (entry.touched.elapsed() < CONVERSATION_TTL
+                    || Arc::strong_count(&entry.state) > 1)
+        }) else {
+            return Ok(None);
+        };
+        entry.state.update(|bindings| bindings.session(name))
+    }
+
     #[cfg(test)]
     pub fn acquire(
         &self,

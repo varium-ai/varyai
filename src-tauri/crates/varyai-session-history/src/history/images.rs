@@ -1,4 +1,4 @@
-//! Resolve transcript-owned raster attachments without exposing arbitrary local files.
+//! Resolve transcript-owned image attachments without exposing arbitrary local files.
 use super::{native, store, Message, Turn};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cap_std::fs::Dir;
@@ -164,6 +164,15 @@ fn attachment_roots(home: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
+    local_preview(path, roots, remaining, false)
+}
+
+fn local_preview(
+    path: &Path,
+    roots: &[PathBuf],
+    remaining: &mut usize,
+    assistant: bool,
+) -> Option<String> {
     if !path.is_absolute() {
         return None;
     }
@@ -194,6 +203,11 @@ pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize)
         if bytes.len() != size {
             return None;
         }
+        if assistant && is_svg_extension(path) {
+            let url = super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?)?;
+            *remaining = remaining.checked_sub(url.len())?;
+            return Some(url);
+        }
         let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             "image/png"
         } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -209,6 +223,30 @@ pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize)
         return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
     }
     None
+}
+
+fn is_svg_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+pub(super) fn preview_url(url: &str, assistant: bool, remaining: &mut usize) -> Option<String> {
+    if url.len() > *remaining {
+        return None;
+    }
+    let preview = if native::valid_image(url) {
+        url.to_owned()
+    } else if assistant {
+        let cleaned = super::svg::sanitize_data_url(url)?;
+        if !super::svg::valid_svg_data_url(&cleaned) {
+            return None;
+        }
+        cleaned
+    } else {
+        return None;
+    };
+    *remaining = remaining.checked_sub(preview.len())?;
+    Some(preview)
 }
 
 pub(super) fn is_raster_extension(path: &Path) -> bool {
@@ -296,26 +334,53 @@ fn markdown_local_path(raw: &str) -> Option<PathBuf> {
     if path_str.is_empty() {
         return None;
     }
-    let path = PathBuf::from(path_str);
+    let decoded = percent_encoding::percent_decode_str(path_str)
+        .decode_utf8()
+        .ok()?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let path = PathBuf::from(decoded.as_ref());
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
-        || !is_raster_extension(&path)
+        || !(is_raster_extension(&path) || is_svg_extension(&path))
     {
         return None;
     }
     Some(path)
 }
 
-/// Extract resolved assistant Markdown local raster images while preserving code spans/blocks
-/// and leaving unresolved or disallowed image references intact for the UI fallback.
-fn resolve_assistant_markdown_images(
+pub(super) enum MarkdownSource {
+    Assistant,
+    DoubaoAccount { assistant: bool },
+}
+
+// Doubao's desktop history encodes just the Markdown delimiters. Recognize
+// that wire shape without decoding arbitrary entities, paths or remote URLs.
+fn doubao_inline_image(text: &str) -> Option<(&str, usize)> {
+    let label = text.strip_prefix("!&#91;")?;
+    let end = label.find(['&', '!', '\n', '\r', '`'])?;
+    let rest = label[end..].strip_prefix("&#93;&#40;")?;
+    if !rest.starts_with("data:image/") {
+        return None;
+    }
+    let close = rest.find(['&', '!', '\n', '\r', '`'])?;
+    let after = rest[close..].strip_prefix("&#41;")?;
+    Some((&rest[..close], text.len() - after.len()))
+}
+
+/// Preserve code spans and blocks, and keep unresolved references as text.
+pub(super) fn resolve_markdown_images(
     text: &str,
+    source: MarkdownSource,
     cwd: Option<&Path>,
     roots: &[PathBuf],
     remaining: &mut usize,
 ) -> (String, Vec<String>) {
-    if !text.contains("![") || roots.is_empty() {
+    let assistant = !matches!(source, MarkdownSource::DoubaoAccount { assistant: false });
+    let encoded = matches!(source, MarkdownSource::DoubaoAccount { .. }) && text.contains("!&#91;");
+    if !(encoded || assistant && text.contains("![")) {
         return (text.to_owned(), Vec::new());
     }
     let bytes = text.as_bytes();
@@ -368,7 +433,17 @@ fn resolve_assistant_markdown_images(
             continue;
         }
 
-        if inline_ticks == 0 && bytes[i..].starts_with(b"![") {
+        if encoded && inline_ticks == 0 && bytes[i] == b'!' {
+            if let Some((dest, len)) = doubao_inline_image(&text[i..]) {
+                if let Some(url) = preview_url(dest, assistant, remaining) {
+                    urls.push(url);
+                    i += len;
+                    at_line_start = false;
+                    continue;
+                }
+            }
+        }
+        if assistant && inline_ticks == 0 && bytes[i..].starts_with(b"![") {
             if let Some((close_bracket_rel, dest_end_rel)) =
                 text[i + 2..].find("](").and_then(|b| {
                     let dest_start = i + 2 + b + 2;
@@ -387,23 +462,31 @@ fn resolve_assistant_markdown_images(
             {
                 let dest_start = i + 2 + close_bracket_rel + 2;
                 let dest = &text[dest_start..dest_end_rel];
-                if let Some(parsed) = markdown_local_path(dest) {
+                if dest.starts_with("data:image/") {
+                    if let Some(url) = preview_url(dest, true, remaining) {
+                        urls.push(url);
+                        i = dest_end_rel + 1;
+                        at_line_start = false;
+                        continue;
+                    }
+                } else if let Some(parsed) = markdown_local_path(dest) {
                     let candidate = if parsed.is_absolute() {
                         Some(parsed)
                     } else {
                         cwd.map(|base| base.join(parsed))
                     };
                     if let Some(path) = candidate {
-                        let resolved = local_image(&path, roots, remaining);
+                        let resolved = local_preview(&path, roots, remaining, true);
                         #[cfg(target_os = "macos")]
                         let resolved = resolved.or_else(|| {
                             let raw = path.to_str()?;
                             (raw.starts_with("/tmp/") || raw.starts_with("/var/folders/"))
                                 .then(|| {
-                                    local_image(
+                                    local_preview(
                                         Path::new(&format!("/private{raw}")),
                                         roots,
                                         remaining,
+                                        true,
                                     )
                                 })
                                 .flatten()
@@ -453,8 +536,9 @@ pub(super) fn messages_with_assistant_roots(
                     text.truncate(end);
                 }
             } else if turn.role == "assistant" {
-                let (rewritten, resolved) = resolve_assistant_markdown_images(
+                let (rewritten, resolved) = resolve_markdown_images(
                     &text,
+                    MarkdownSource::Assistant,
                     cwd,
                     assistant_image_roots,
                     &mut remaining,
@@ -481,15 +565,7 @@ pub(super) fn messages_with_assistant_roots(
                         consumed.insert(index);
                         turn.images
                             .get(index)
-                            .filter(|image| {
-                                (native::valid_image(image)
-                                    || (allow_svg && super::svg::valid_svg_data_url(image)))
-                                    && image.len() <= remaining
-                            })
-                            .map(|image| {
-                                remaining -= image.len();
-                                image.clone()
-                            })
+                            .and_then(|image| preview_url(image, allow_svg, &mut remaining))
                     })
                     .or_else(|| local_image(Path::new(path), roots, &mut remaining));
                 if let Some(image) = image {
@@ -502,12 +578,8 @@ pub(super) fn messages_with_assistant_roots(
                 if consumed.contains(&index) {
                     continue;
                 }
-                if (native::valid_image(image)
-                    || (allow_svg && super::svg::valid_svg_data_url(image)))
-                    && image.len() <= remaining
-                {
-                    remaining -= image.len();
-                    urls.push(image.clone());
+                if let Some(url) = preview_url(image, allow_svg, &mut remaining) {
+                    urls.push(url);
                 } else {
                     missing += 1;
                 }

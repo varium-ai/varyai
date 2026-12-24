@@ -290,3 +290,13 @@ fn incomplete_profile_keeps_other_profiles_and_empty_catalog_uncertainty_explici
     assert!(rows[0].path.starts_with("Profile 2"));
     assert_eq!(account_owner(&home, &rows[0]).unwrap(), "second-owner");
 }
+
+#[test]
+fn history_media_doubao_local_journal_includes_visible_image_parts() {
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let line=serde_json::json!({"role":"user","content":[{"type":"text","text":"visible"},{"type":"image_url","image_url":{"url":png}}]}).to_string();
+    let parsed = super::dialogue(line.as_bytes(), true, false).unwrap();
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "visible");
+    assert_eq!(parsed.turns[0].images, [png]);
+}

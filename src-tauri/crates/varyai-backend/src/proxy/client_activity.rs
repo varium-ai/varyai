@@ -78,13 +78,15 @@ fn execution(method: &http::Method, path: &str) -> bool {
     if method != http::Method::POST {
         return false;
     }
-    if matches!(
-        path,
-        "/intent/v1/responses"
-            | "/backend-api/codex/responses"
-            | "/backend-api/codex/responses/compact"
-            | "/connections/codex/v1/responses"
-    ) {
+    if super::forwarder::CodexStandaloneEndpoint::takeover_image(path).is_some()
+        || matches!(
+            path,
+            "/intent/v1/responses"
+                | "/backend-api/codex/responses"
+                | "/backend-api/codex/responses/compact"
+                | "/connections/codex/v1/responses"
+        )
+    {
         return true;
     }
     let path = path.strip_prefix("/codex").unwrap_or(path);
@@ -254,12 +256,17 @@ mod tests {
             "/connections/codex/v1/responses",
             "/v1/responses",
             "/codex/v1/responses/compact",
+            "/intent/v1/images/edits",
+            "/intent/v1/images/generations",
+            "/backend-api/codex/images/edits",
+            "/backend-api/codex/images/generations",
             "/v1/images/edits",
             "/v1/alpha/search",
         ] {
             assert!(execution(&http::Method::POST, path), "{path}");
         }
         for path in [
+            "/intent/v1/images/variations",
             "/intent/v1/models",
             "/backend-api/codex/models",
             "/health",

@@ -248,6 +248,54 @@ and complete model limits; they do not establish complete Magpie feature parity
 or a successful inference request. See the
 [verification record](qa/2026-11-09-opencode-jsonc.md).
 
+## An image is missing from a saved conversation
+
+First check whether the original Agent still displays the image. A successful
+image generation request does not guarantee that the client saved its bytes.
+History can display supported embedded raster files and sanitized assistant
+SVGs. A standalone SVG or a fenced SVG/XML reply has a preview and code view.
+An SVG saved as a file needs a valid path under an existing allowed root.
+Remote Markdown image references appear as links instead of loading automatically.
+A relative path with no usable working directory remains visible as text.
+
+For Doubao Work, check that desktop history access is enabled and that the
+original account is selected. If the synced message shows literal Markdown and
+Base64 instead of a PNG, older readers can miss Doubao's entity-encoded image
+delimiters. Reload the same conversation with the updated backend; no new
+image generation request is needed. A native generation quota notice is a
+separate issue, not evidence of a missing history preview.
+
+The desktop reader can use an embedded preview,
+an alternate image source or a surviving local copy in the allowed directories.
+An expired link without a copy, a missing file, a disallowed path, unsupported
+content or an exhausted image budget may still produce an unavailable count.
+The reader does not scan the rest of the computer for a replacement. Report the
+Agent edition, OS, message role and whether the image was sent or generated;
+omit private file paths, signed image URLs and raw conversation data.
+
+## Codex ImageGen returns HTTP 404
+
+For JSON `POST /images/generations` and `/images/edits`, check the diagnostic
+stage and attempt count. On older builds `intent_ingress` with
+`routing_endpoint_unsupported` and zero attempts means the local gateway rejected
+the operation; it says nothing about the supplier. Load the updated backend
+before retesting. No Codex reconfiguration is required.
+
+Both `/intent/v1` and `/backend-api/codex` accept the standalone Codex requests,
+including edits with inline image data. They consume an optional `client_version`
+locally, retain the supplier's own URL parameters and keep the image model in
+the JSON body. A managed conversation uses its selected route and bound member
+when available, otherwise the group's prepared order. Temporary sessions stay
+on their own group. Native official sessions use Codex's own credentials. These
+requests are not retried against another supplier.
+
+If an upstream attempt returns 404, verify that the selected supplier supports
+the corresponding Images API path and that the account can use the requested
+image model. Chat support alone is not sufficient. Opaque full URLs cannot be
+used to infer image endpoints. Gateway keys bound to the Agent still disallow
+standalone image operations. Do not share credentials, prompts or image data
+when reporting an issue.
+
 ## Codex reports a missing reasoning item after switching models
 
 `Item with id 'rs_…' not found` with `store=false` means the destination cannot

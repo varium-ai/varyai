@@ -512,7 +512,7 @@ fn assistant_markdown_raster_images_resolve_only_from_allowed_roots_and_preserve
     std::fs::write(&abs_img, png_bytes).unwrap();
     std::fs::write(&outside_img, png_bytes).unwrap();
     std::fs::write(&fake_img, b"not a raster").unwrap();
-    std::fs::write(&svg_img, b"<svg></svg>").unwrap();
+    std::fs::write(&svg_img, b"<svg><g></svg>").unwrap();
 
     let text = format!(
         "Before\n\n![rel](outputs/preview.png)\n\n![abs]({})\n\n![outside]({})\n\n![fake](outputs/fake.png)\n\n![svg](outputs/anim.svg)\n\n![remote](https://example.invalid/a.png)\n\n```\n![code](outputs/preview.png)\n```\n\n`![inline](outputs/preview.png)`\n\nAfter",
@@ -617,4 +617,40 @@ fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
         Err("sessionHistory.denied")
     ));
     assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
+}
+
+#[test]
+fn history_media_assistant_svg_and_large_data_do_not_disappear_at_the_text_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let svg = r#"<svg viewBox="0 0 10 10"><script>bad()</script><circle r="2"/></svg>"#;
+    std::fs::write(
+        root.join("drawing one.svg"),
+        format!(r#"<?xml version="1.0"?>{svg}"#),
+    )
+    .unwrap();
+    let expected = super::super::svg::sanitize_visualize_svg(svg).unwrap();
+    let svg_url = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
+    let png = embedded(&"a".repeat(70000));
+    let text = format!("![svg](drawing%20one.svg)\n![svg]({svg_url})\n![image]({png})\nAfter");
+    let loaded = messages_with_assistant_roots(
+        std::iter::once(Turn::text("assistant", &text, "")),
+        &[],
+        Some(&root),
+        std::slice::from_ref(&root),
+    );
+    assert_eq!(loaded[0].image_urls.len(), 3);
+    assert!(loaded[0].image_urls == [expected.clone(), expected, png]);
+    assert_eq!(loaded[0].text.trim(), "After");
+    let blocked = messages_with_assistant_roots(
+        std::iter::once(Turn::text(
+            "assistant",
+            "![bad](%2e%2e/out.svg)\n`![code](drawing%20one.svg)`",
+            "",
+        )),
+        &[],
+        Some(&root),
+        std::slice::from_ref(&root),
+    );
+    assert!(blocked[0].image_urls.is_empty());
 }

@@ -83,7 +83,10 @@ pub(super) fn load(
           AND json_extract(p.data,'$.type')='text' AND json_type(p.data,'$.text')='text'
         THEN json_extract(p.data,'$.text') END,
         CASE WHEN {visible} AND json_extract(m.data,'$.role')='user' THEN COALESCE(json_extract(p.data,'$.type'),'unknown') END,
-        ({parent} IS NULL AND {revert} IS NULL AND {compacting} IS NULL)
+        ({parent} IS NULL AND {revert} IS NULL AND {compacting} IS NULL),
+        CASE WHEN {visible} AND json_extract(m.data,'$.role') IN ('user','assistant')
+            AND json_extract(p.data,'$.type')='file' AND json_extract(p.data,'$.mime') LIKE 'image/%'
+            THEN CASE WHEN json_type(p.data,'$.url')='text' THEN json_extract(p.data,'$.url') ELSE '' END END
         FROM session s LEFT JOIN message m ON m.session_id=s.id
         LEFT JOIN part p ON p.session_id=s.id AND p.message_id=m.id
         WHERE s.id=?1 {active} ORDER BY {message_order}m.time_created,m.id,{part_order}p.time_created,p.id LIMIT ?2");
@@ -137,29 +140,32 @@ pub(super) fn load(
         } else if at_revert {
             break;
         }
-        let value = row.get_ref(6).map_err(|_| UNSUPPORTED)?;
-        if value == rusqlite::types::ValueRef::Null {
+        let text: Option<String> = row.get(6).map_err(|_| UNSUPPORTED)?;
+        let image: Option<String> = row.get(9).map_err(|_| UNSUPPORTED)?;
+        let text = text.as_deref().unwrap_or_default();
+        if text.trim().is_empty() && image.is_none() {
             continue;
         }
-        let text = value.as_str().map_err(|_| UNSUPPORTED)?;
-        if text.trim().is_empty() {
-            continue;
-        }
-        let continuation = parsed
-            .turns
-            .last_mut()
-            .filter(|_| previous.as_ref() == Some(&mid));
-        remaining = remaining
-            .checked_sub(text.len() + usize::from(continuation.is_some()))
-            .ok_or("sessionHistory.limit")?;
-        if let Some(turn) = continuation {
-            turn.text.push('\n');
-            turn.text.push_str(text);
-        } else {
+        if previous.as_ref() != Some(&mid) {
             let role: String = row.get(4).map_err(|_| UNSUPPORTED)?;
             let at: String = row.get(5).map_err(|_| UNSUPPORTED)?;
-            parsed.turns.push(Turn::text(&role, text, &at));
+            parsed.turns.push(Turn::text(&role, "", &at));
             previous = Some(mid);
+        }
+        let turn = parsed.turns.last_mut().ok_or(UNSUPPORTED)?;
+        if let Some(url) = image {
+            remaining = remaining
+                .checked_sub(url.len())
+                .ok_or("sessionHistory.limit")?;
+            turn.images.push(url);
+        } else {
+            remaining = remaining
+                .checked_sub(text.len() + usize::from(!turn.text.is_empty()))
+                .ok_or("sessionHistory.limit")?;
+            if !turn.text.is_empty() {
+                turn.text.push('\n');
+            }
+            turn.text.push_str(text);
         }
     }
     if count > 0 && countable {
@@ -169,7 +175,10 @@ pub(super) fn load(
         parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
     }
     for turn in &parsed.turns {
-        for field in [&turn.role, &turn.at, &turn.text] {
+        for field in [&turn.role, &turn.at, &turn.text]
+            .into_iter()
+            .chain(&turn.images)
+        {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field.as_bytes());
         }

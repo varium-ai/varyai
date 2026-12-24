@@ -586,58 +586,57 @@ pub(super) fn message(
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
+    let Some(parts) = content.as_array() else {
+        push_text(parsed, role, content.as_str().unwrap_or_default(), at);
+        return;
+    };
+    // Only top-level visible content belongs to the transcript. Never recurse
+    // into tool results, hidden reasoning, or arbitrary tool arguments.
+    let mut start = 0;
     if role == "assistant" {
-        if let Some(parts) = content.as_array() {
-            let has_widget = parts.iter().any(|p| {
-                field(p, "type") == Some("tool_use")
-                    && field(p, "name") == Some("mcp__visualize__show_widget")
-            });
-            if has_widget {
-                let mut texts = Vec::new();
-                for p in parts {
-                    if field(p, "type") == Some("tool_use")
-                        && field(p, "name") == Some("mcp__visualize__show_widget")
-                    {
-                        if let Some(url) = p
-                            .pointer("/input/widget_code")
-                            .and_then(Value::as_str)
-                            .and_then(crate::history::svg::sanitize_visualize_svg)
-                        {
-                            if !texts.is_empty() {
-                                push_text(parsed, role, &texts.join("\n"), at);
-                                texts.clear();
-                            }
-                            parsed.complete = false;
-                            parsed.turns.push(Turn {
-                                role: role.into(),
-                                text: String::new(),
-                                at: at.unwrap_or_default().into(),
-                                images: vec![url],
-                                image_links: vec![],
-                                direct_codex_content: false,
-                                inline_body_end: None,
-                                tool: None,
-                            });
-                        }
-                    } else if p.get("thought").is_none_or(|v| v != true)
-                        && matches!(
-                            field(p, "type"),
-                            None | Some("text" | "input_text" | "output_text")
-                        )
-                    {
-                        if let Some(text) = field(p, "text") {
-                            texts.push(text);
-                        }
-                    }
-                }
-                if !texts.is_empty() {
-                    push_text(parsed, role, &texts.join("\n"), at);
-                }
-                return;
+        for (index, part) in parts.iter().enumerate() {
+            if part["thought"] == true
+                || field(part, "type") != Some("tool_use")
+                || field(part, "name") != Some("mcp__visualize__show_widget")
+            {
+                continue;
+            }
+            if let Some(url) = part
+                .pointer("/input/widget_code")
+                .and_then(Value::as_str)
+                .and_then(crate::history::svg::sanitize_visualize_svg)
+            {
+                visible_message(parsed, role, &parts[start..index], at);
+                push_media(parsed, role, "", vec![url], at);
+                start = index + 1;
             }
         }
     }
-    push_text(parsed, role, &visible_text(content), at);
+    visible_message(parsed, role, &parts[start..], at);
+}
+
+fn visible_message(parsed: &mut native::Parsed, role: &str, parts: &[Value], at: Option<&str>) {
+    let text = parts
+        .iter()
+        .filter_map(visible_part)
+        .collect::<Vec<_>>()
+        .join("\n");
+    push_media(parsed, role, &text, part_images(parts), at);
+}
+
+fn part_images(parts: &[Value]) -> Vec<String> {
+    parts
+        .iter()
+        .filter(|part| native::is_image_block(part))
+        .map(native::image_data_url)
+        .collect()
+}
+
+pub(super) fn content_images(content: &Value) -> Vec<String> {
+    content
+        .as_array()
+        .map(|parts| part_images(parts))
+        .unwrap_or_default()
 }
 
 fn workbuddy_prompt(text: &str) -> Option<&str> {
@@ -668,8 +667,20 @@ fn has_attachment(content: &Value) -> bool {
     })
 }
 
-fn visible_text(content: &Value) -> String {
+pub(super) fn visible_text(content: &Value) -> String {
     visible_parts(content).collect::<Vec<_>>().join("\n")
+}
+
+fn visible_part(part: &Value) -> Option<&str> {
+    if part["thought"] == true
+        || !matches!(
+            field(part, "type"),
+            None | Some("text" | "input_text" | "output_text")
+        )
+    {
+        return None;
+    }
+    field(part, "text")
 }
 
 fn visible_parts(content: &Value) -> impl Iterator<Item = &str> {
@@ -678,26 +689,33 @@ fn visible_parts(content: &Value) -> impl Iterator<Item = &str> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|p| {
-                p.get("thought").is_none_or(|v| v != true)
-                    && matches!(
-                        field(p, "type"),
-                        None | Some("text" | "input_text" | "output_text")
-                    )
-            })
-            .filter_map(|p| field(p, "text")),
+            .filter_map(visible_part),
     )
 }
 
 fn push_text(parsed: &mut native::Parsed, role: &str, text: &str, at: Option<&str>) {
-    if !text.trim().is_empty() {
-        if role == "user" && parsed.title.is_none() {
-            parsed.title = label(Some(text));
-        }
-        parsed
-            .turns
-            .push(Turn::text(role, text, at.unwrap_or_default()));
+    push_media(parsed, role, text, vec![], at);
+}
+
+fn push_media(
+    parsed: &mut native::Parsed,
+    role: &str,
+    text: &str,
+    images: Vec<String>,
+    at: Option<&str>,
+) {
+    if text.trim().is_empty() && images.is_empty() {
+        return;
     }
+    if role == "user" && parsed.title.is_none() {
+        parsed.title = label(Some(text));
+    }
+    let mut turn = Turn::text(role, text, at.unwrap_or_default());
+    if !images.is_empty() {
+        parsed.complete = false;
+        turn.images = images;
+    }
+    parsed.turns.push(turn);
 }
 
 fn whole_journal(buf: &[u8], whole: bool) -> bool {
@@ -732,10 +750,13 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
                 prompts += 1;
                 message(parsed, Some("user"), &v["input"], at)
             }
-            Some("context.append_loop_event")
-                if v["event"]["type"] == "content.part" && v["event"]["part"]["type"] == "text" =>
-            {
-                message(parsed, Some("assistant"), &v["event"]["part"]["text"], at)
+            Some("context.append_loop_event") if v["event"]["type"] == "content.part" => {
+                visible_message(
+                    parsed,
+                    "assistant",
+                    std::slice::from_ref(&v["event"]["part"]),
+                    at,
+                );
             }
             Some("context.append_message")
                 if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
@@ -875,14 +896,21 @@ fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
             } else if !parts.is_array() && !parts.is_string() {
                 parsed.countable_history = false;
             }
-            if !text.trim().is_empty() {
-                if visible_id == key {
+            let images = content_images(parts);
+            if !text.trim().is_empty() || !images.is_empty() {
+                if visible_id == key && key.is_some() {
                     if let Some(turn) = parsed.turns.last_mut() {
-                        turn.text.push('\n');
+                        if !turn.text.is_empty() && !text.is_empty() {
+                            turn.text.push('\n');
+                        }
                         turn.text.push_str(&text);
+                        if !images.is_empty() {
+                            parsed.complete = false;
+                            turn.images.extend(images);
+                        }
                     }
                 } else {
-                    push_text(parsed, "user", &text, field(v, "timestamp"));
+                    push_media(parsed, "user", &text, images, field(v, "timestamp"));
                 }
                 visible_id = key;
             }
@@ -985,7 +1013,13 @@ pub(super) fn claude_branch(
         if agent == Agent::Qoder && role == Some("user") && v["origin"]["kind"] == "human" {
             if let Some(text) = field(&v["humanInput"], "text") {
                 prompts += 1;
-                push_text(parsed, "user", text, field(v, "timestamp"));
+                push_media(
+                    parsed,
+                    "user",
+                    text,
+                    content_images(&v["message"]["content"]),
+                    field(v, "timestamp"),
+                );
                 continue;
             }
         }
@@ -1205,7 +1239,13 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     } else if visible_parts(&v["content"]).next().is_none() {
                         parsed.countable_history = false;
                     }
-                    push_text(&mut parsed, "user", &words, at);
+                    push_media(
+                        &mut parsed,
+                        "user",
+                        &words,
+                        content_images(&v["content"]),
+                        at,
+                    );
                 } else {
                     message(&mut parsed, field(&v, "role"), &v["content"], at);
                 }

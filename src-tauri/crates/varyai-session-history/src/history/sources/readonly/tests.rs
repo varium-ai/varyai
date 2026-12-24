@@ -424,6 +424,14 @@ fn gemini_short_count_includes_file_only_prompts_and_skips_unreadable_history() 
     let question = json!({"type":"user","content":[{"text":"One"},{"text":"prompt"}]});
     let reply = json!({"type":"gemini","content":[{"text":"One reply"}]});
     assert_eq!(read(json!([question, reply, reply])).turn_count(), Some(1));
+    let media = read(
+        json!([{"type":"gemini","displayContent":[{"text":"caption"}],"content":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}]),
+    );
+    assert_eq!(media.turns[0].text, "caption");
+    assert_eq!(
+        media.turns[0].images,
+        ["data:image/png;base64,iVBORw0KGgo="]
+    );
     let attachment = json!({"type":"user","content":[{"inlineData":{"mimeType":"image/png"}}]});
     assert_eq!(
         read(json!([question, reply, attachment])).turn_count(),
@@ -1046,7 +1054,7 @@ fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
     db.execute_batch(r#"CREATE TABLE orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json);
         INSERT INTO orchestration_v2_projection_threads VALUES('one','Modern',1,NULL,'{"modelSelection":{"model":"Model · Modern"}}');
         CREATE TABLE orchestration_v2_projection_messages(thread_id,message_id,created_at,role,payload_json);
-        INSERT INTO orchestration_v2_projection_messages VALUES('one','m',1,'assistant','{"text":"Reply"}');
+        INSERT INTO orchestration_v2_projection_messages VALUES('one','m',1,'assistant','{"text":"Reply","attachments":[{"type":"image","dataUrl":"data:image/png;base64,iVBORw0KGgo="}]}');
         CREATE TABLE projection_threads(thread_id,title,updated_at,model_selection_json);
         INSERT INTO projection_threads VALUES('two','Old',1,'{"model":"Model · Old"}'),('one','Obsolete',1,'{"model":"wrong"}');"#).unwrap();
     drop(db);
@@ -1056,6 +1064,11 @@ fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
     assert_eq!(rows.len(), 2);
     let modern = rows.iter().find(|r| r.id == "one").unwrap();
     assert_eq!(modern.model.as_deref(), Some("Model · Modern"));
+    let (projected, _) = load(Agent::T3code, root, &home, modern, None).unwrap();
+    assert_eq!(
+        projected.turns[0].images,
+        ["data:image/png;base64,iVBORw0KGgo="]
+    );
     assert_eq!(
         load(Agent::T3code, root, &home, modern, None)
             .unwrap()
@@ -3518,6 +3531,14 @@ fn zcode_list_filters_orphan_and_empty_indexes_but_keeps_text_attachments_and_un
         .collect();
     ids.sort();
     assert_eq!(ids, ["image", "text"]);
+    db.execute_batch(r#"INSERT INTO message VALUES('answer','sess_image',2,'{"role":"assistant"}');
+    INSERT INTO part VALUES('preview','answer','sess_image',2,'{"type":"file","mime":"image/png","url":"data:image/png;base64,iVBORw0KGgo="}');"#).unwrap();
+    let entry = candidates.iter().find(|e| e.id == "image").unwrap();
+    let (parsed, _) = load(Agent::Zcode, &root, &home, entry, None).unwrap();
+    assert_eq!(
+        parsed.turns.last().unwrap().images,
+        ["data:image/png;base64,iVBORw0KGgo="]
+    );
     let search = HistorySearch {
         text: "visible fixture".into(),
         project: None,
@@ -3607,7 +3628,54 @@ fn claude_desktop_branch_extracts_sanitized_show_widget_svg_and_preserves_order(
         .expect("svg prefix");
     let decoded = String::from_utf8(STANDARD.decode(b64).expect("base64")).expect("utf8");
     assert!(!decoded.contains("<script"));
+    assert!(decoded.contains(r##"xmlns="http://www.w3.org/2000/svg""##));
     assert!(decoded.contains(r##"width="100""##));
     assert!(decoded.contains(r##"height="80""##));
     assert_eq!(parsed.turns[3].text, "Done.");
+}
+
+#[test]
+fn history_media_readonly_keeps_images_and_visible_text_without_private_blocks() {
+    let mut parsed = native::Parsed::empty(true, None);
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    for role in ["user", "assistant"] {
+        files::message(
+            &mut parsed,
+            Some(role),
+            &serde_json::json!([
+                {"type":"text","text":"visible"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},
+                {"type":"image_url","image_url":{"url":png}},
+                {"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}},
+                {"type":"file","mime":"image/png","url":png},
+                {"thought":true,"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}},
+                {"type":"tool_result","content":[{"type":"image","image_url":png}]}
+            ]),
+            None,
+        );
+    }
+    assert_eq!(parsed.turns.len(), 2);
+    for t in parsed.turns {
+        assert_eq!(t.text, "visible");
+        assert_eq!(t.images, [png; 4]);
+    }
+}
+
+#[test]
+fn history_media_hermes_keeps_ordinary_json_literals_and_projects_image_arrays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch(r#"CREATE TABLE sessions(id,title,cwd); INSERT INTO sessions VALUES ('s','Fixture','/workspace');
+        CREATE TABLE messages(session_id,role,content,created_at);
+        INSERT INTO messages VALUES ('s','user','[1,2]',1),('s','assistant','[{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},{"type":"text","text":"caption"}]',2);"#).unwrap();
+    let home = store(&root).unwrap();
+    let entry = entries(Agent::Hermes, &root, &home).unwrap().0.remove(0);
+    let (parsed, _) = load(Agent::Hermes, &root, &home, &entry, None).unwrap();
+    assert_eq!(parsed.turns[0].text, "[1,2]");
+    assert_eq!(parsed.turns[1].text, "caption");
+    assert_eq!(
+        parsed.turns[1].images,
+        ["data:image/png;base64,iVBORw0KGgo="]
+    );
 }

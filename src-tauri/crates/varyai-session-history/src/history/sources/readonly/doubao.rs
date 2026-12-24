@@ -97,7 +97,11 @@ fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
 fn merge_requests(parsed: &mut native::Parsed, saved: Vec<Turn>) {
     if saved.len() == 1 && parsed.turns.iter().all(|t| t.role == "assistant") {
         parsed.turns.splice(0..0, saved);
-    } else if parsed.turns.iter().all(|t| t.role == "user") {
+    } else if parsed
+        .turns
+        .iter()
+        .all(|t| t.role == "user" && t.images.is_empty())
+    {
         let mut remaining = saved.iter();
         if parsed
             .turns
@@ -179,11 +183,10 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
         let Some(role @ ("user" | "assistant")) = value["role"].as_str() else {
             continue;
         };
-        let Some(text) = value["content"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let content = &value["content"];
+        let visible = files::visible_text(content);
+        let text = visible.trim();
+        if text.is_empty() && !content.is_array() {
             if !preview && skipped_shapes.len() < 5 {
                 let shape = format!("role={role} content={}", content_shape(&value["content"]));
                 if !skipped_shapes.contains(&shape) {
@@ -192,7 +195,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             }
             continue;
         };
-        if role == "user" && parsed.title.is_none() {
+        if role == "user" && parsed.title.is_none() && !text.is_empty() {
             parsed.title = label(Some(text));
             if preview {
                 break;
@@ -217,7 +220,11 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
                         .map(|n| n.to_string())
                 })
                 .unwrap_or_default();
-            parsed.turns.push(Turn::text(role, text, &at));
+            if content.is_array() {
+                files::message(&mut parsed, Some(role), content, Some(&at));
+            } else {
+                parsed.turns.push(Turn::text(role, text, &at));
+            }
         }
     }
     if !skipped_shapes.is_empty() {

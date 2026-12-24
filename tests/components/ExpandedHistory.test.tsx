@@ -2841,3 +2841,30 @@ it("renders the corrected Codex history detail through the browser entry", async
     ),
   ).not.toBeInTheDocument();
 });
+
+it.each(inventory)(
+  "shows assistant attachments, SVGs and manual image links for %s",
+  async (agent) => {
+    const source = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          role: "assistant",
+          text: '<svg viewBox="0 0 10 10"><circle r="2"/></svg>\n\n![figure](https://example.invalid/image.svg)',
+          images: 1,
+          imageUrls: [source],
+        },
+      ],
+    });
+    transcript(agent);
+    const link = await screen.findByRole("link", { name: "figure" });
+    expect(link).toHaveAttribute("href", "https://example.invalid/image.svg");
+    const images = screen.getAllByRole("img");
+    expect(images.map((image) => image.getAttribute("src"))).toEqual([
+      expect.stringMatching(/^data:image\/svg\+xml;base64,/),
+      source,
+    ]);
+    expect(screen.queryByText("sessionHistory.imagesUnavailable")).toBeNull();
+  },
+);

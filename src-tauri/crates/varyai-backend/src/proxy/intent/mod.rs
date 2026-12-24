@@ -12,6 +12,9 @@ mod codex_replay_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod concurrency_tests;
 pub(super) mod identity;
+mod images;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod images_tests;
 mod legacy_codex;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod legacy_codex_tests;
@@ -644,18 +647,27 @@ impl Runtime {
         map.insert((consumer.to_owned(), String::new()), alias);
     }
     pub fn side_session_route(&self, consumer: &str, named: Option<&str>) -> SideSessionRoute {
+        self.session_route(consumer, named, true)
+    }
+    fn session_route(
+        &self,
+        consumer: &str,
+        named: Option<&str>,
+        allow_last: bool,
+    ) -> SideSessionRoute {
         let Ok(map) = self.session_models.read() else {
             return SideSessionRoute::Unknown;
         };
-        if let Some(id) = named.filter(|id| !id.is_empty()) {
-            if let Some(entry) = map.get(&(consumer.to_owned(), id.to_owned())) {
-                return match entry {
-                    Some(alias) => SideSessionRoute::Managed(alias.clone()),
-                    None => SideSessionRoute::Native,
-                };
-            }
-        }
-        match map.get(&(consumer.to_owned(), String::new())) {
+        let entry = map
+            .get(&(consumer.to_owned(), named.unwrap_or_default().to_owned()))
+            .or_else(|| {
+                if allow_last && named.is_some() {
+                    map.get(&(consumer.to_owned(), String::new()))
+                } else {
+                    None
+                }
+            });
+        match entry {
             Some(Some(alias)) => SideSessionRoute::Managed(alias.clone()),
             Some(None) => SideSessionRoute::Native,
             None => SideSessionRoute::Unknown,
@@ -2033,6 +2045,13 @@ pub async fn handle(State(state): State<super::server::ProxyState>, request: Req
     }
     let generation = menu.as_ref().and_then(|menu| menu.generation);
     crate::codex_client::observe(request.headers());
+    if request.method() == http::Method::POST {
+        if let Some(endpoint) =
+            super::forwarder::CodexStandaloneEndpoint::takeover_image(request.uri().path())
+        {
+            return images::handle(state, request, endpoint, menu, session, None).await;
+        }
+    }
     if request.uri().query().is_some() {
         return fail(StatusCode::BAD_REQUEST, "routing_query_unsupported");
     }
@@ -2640,13 +2659,15 @@ async fn execute(
             diag.exclude_from_star_invitation();
         }
     }
-    let legacy_session = (consumer == legacy_codex::CONSUMER && refresh_credentials)
-        .then(|| legacy_codex::session_id(&parts.headers, &original))
-        .flatten();
-    let named_conversation = legacy_session.or_else(|| identity::named(&parts.headers));
+    // ImageGen may identify the same thread with session_id instead of thread-id.
+    let codex_session = ((consumer == legacy_codex::CONSUMER && refresh_credentials)
+        || consumer.starts_with("native-codex:"))
+    .then(|| legacy_codex::session_id(&parts.headers, &original))
+    .flatten();
+    let named_conversation = codex_session.or_else(|| identity::named(&parts.headers));
     let desktop_probe = desktop_purpose == Some(super::connections::desktop::Purpose::Probe);
     let conversation = (!desktop_probe).then(|| {
-        legacy_session.map_or_else(|| identity::affinity(&parts.headers, &bytes), str::to_owned)
+        codex_session.map_or_else(|| identity::affinity(&parts.headers, &bytes), str::to_owned)
     });
     if !count_tokens && !desktop_probe && !trace::is_side_request(&parts.headers) {
         let recorded_alias = original["model"]

@@ -411,7 +411,7 @@ pub async fn forward_with_diag(
             );
         }
     };
-    let url = target_url(endpoint, &source_headers, query);
+    let url = target_url(endpoint.path(), &source_headers, query);
     let mut body = super::super::responses_replay::normalize_official_wire(&body)
         .map(Bytes::from)
         .unwrap_or(body);
@@ -532,15 +532,27 @@ fn record_native_relay_diag(
     );
 }
 
-fn target_url(endpoint: Endpoint, source_headers: &HeaderMap, query: Option<&str>) -> String {
-    let mut url = official_url(endpoint.path());
+pub(super) fn image_request(
+    endpoint: super::super::forwarder::CodexStandaloneEndpoint,
+    source: &HeaderMap,
+) -> Result<reqwest::RequestBuilder, &'static str> {
+    let headers = outbound_headers(source);
+    let url = target_url(endpoint.path(), &headers, None);
+    Ok(client()
+        .map_err(|_| "routing_upstream_connection_failed")?
+        .post(url)
+        .headers(headers))
+}
+
+fn target_url(path: &str, source_headers: &HeaderMap, query: Option<&str>) -> String {
+    let mut url = official_url(path);
     if source_headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|h| h.starts_with("Bearer sk-"))
         && url.starts_with(OFFICIAL_ORIGIN)
     {
-        url = format!("https://api.openai.com/v1{}", endpoint.path());
+        url = format!("https://api.openai.com/v1{path}");
     }
     if let Some(query) = query {
         url.push('?');
@@ -568,7 +580,7 @@ pub async fn forward_restored(
     const PROVIDER: &str = "native-codex-official";
     let client = client().map_err(|_| ProxyError::DlpForward(DlpForwardError::Unavailable))?;
     let headers = outbound_headers(&source_headers);
-    let url = target_url(endpoint, &headers, query);
+    let url = target_url(endpoint.path(), &headers, query);
     let principal = super::super::forwarder::dlp_auth_principal(&headers);
     let (mut body, _source_owner) = request
         .clone_source_body()

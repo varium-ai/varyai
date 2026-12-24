@@ -379,6 +379,9 @@ impl Database {
 
 // Resolve the agent from its route, never from a caller-controlled header.
 fn route_agent(path: &str) -> Option<&str> {
+    if crate::proxy::forwarder::CodexStandaloneEndpoint::takeover_image(path).is_some() {
+        return Some("codex");
+    }
     if matches!(
         path,
         "/intent/v1/responses"
