@@ -80,6 +80,42 @@ vi.mock("@/components/ui/table", () => ({
 }));
 
 describe("RequestLogTable", () => {
+  it("shows the stream cause and initial HTTP status for failed usage rows", () => {
+    const data = [
+      [400, "stream:context_length_exceeded:http=200"],
+      [500, "stream:dlp_restore_failed:http=200"],
+      [502, "routing_upstream_stream_failed (502)"],
+      [502, "stream:synthetic-private:http=200"],
+    ].map(([statusCode, errorMessage], index) => ({
+      requestId: String(index),
+      appType: "codex",
+      model: "synthetic",
+      statusCode,
+      errorMessage,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalCostUsd: "0",
+      latencyMs: 10,
+      createdAt: 1000,
+    }));
+    useRequestLogsMock.mockReturnValue({ data: { data, total: data.length } });
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        refreshIntervalMs={0}
+      />,
+    );
+    expect(screen.getByText("Context limit exceeded")).toBeInTheDocument();
+    expect(screen.getByText("DLP restoration failed")).toBeInTheDocument();
+    expect(screen.getAllByText("HTTP 200")).toHaveLength(2);
+    expect(screen.queryByTitle(/synthetic-private/)).toBeNull();
+    expect(
+      screen.getByTitle("routing_upstream_stream_failed (502)"),
+    ).toBeInTheDocument();
+  });
   beforeEach(() => {
     scrollIntoViewMock.mockClear();
     i18n.addResourceBundle(

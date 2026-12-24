@@ -50,6 +50,7 @@ mod trace_tests;
 mod workbuddy_history_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_official_tests;
+use super::usage::stream_failure::{LocalFailure, StreamFailure};
 use super::{handler_context::RequestIngress, protocol_bridge::Protocol};
 use crate::services::intent_routing::{classifier, RoutingGroup};
 use axum::{
@@ -1426,10 +1427,19 @@ struct Observer {
     completed: bool,
     trace_terminal: bool,
     failed: bool,
+    failure: Option<StreamFailure>,
+    local_failure: Option<LocalFailure>,
     pending_tools: bool,
     response_id: Option<String>,
 }
 impl Observer {
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        self.local_failure
+            .as_ref()
+            .and_then(|signal| signal.get().copied())
+            .or(self.failure)
+    }
+
     fn push(&mut self, bytes: &[u8], bindings: &mut Bindings, target: usize) {
         if self.oversized {
             return;
@@ -1543,13 +1553,18 @@ impl Observer {
             self.completed |= matches!(reason, "STOP" | "MAX_TOKENS");
             self.failed |= matches!(reason, "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL");
         }
-        self.failed |= value.get("error").is_some_and(|error| !error.is_null())
+        let failed_event = value.get("error").is_some_and(|error| !error.is_null())
             || matches!(value["status"].as_str(), Some("failed" | "incomplete"))
             || matches!(kind, "error" | "response.failed" | "response.incomplete")
             || matches!(
                 value["response"]["status"].as_str(),
                 Some("failed" | "incomplete")
             );
+        if failed_event {
+            self.failed = true;
+            self.failure
+                .get_or_insert_with(|| StreamFailure::upstream(value));
+        }
         if self.started.is_some() {
             let nonempty = |value: &Value| value.as_str().is_some_and(|s| !s.is_empty());
             let mut text_bytes = 0u64;
@@ -1730,22 +1745,34 @@ struct StreamObservation {
 
 impl StreamObservation {
     fn finish(&mut self, status: u16, state: trace::State) {
+        let failure = if state == trace::State::Failed
+            && self.observer.started.is_some()
+            && (200..300).contains(&self.upstream_status)
+        {
+            self.observer.stream_failure()
+        } else {
+            None
+        };
+        let status = failure.map_or(status, |cause| cause.status);
         self.collector.finish();
         if self.collector.observed {
             self.trace
                 .usage(&self.collector.usage, self.observer.first_content);
+        }
+        if self.collector.observed || state == trace::State::Failed {
             if let Some(mut job) = self.job.take() {
-                job.usage = std::mem::take(&mut self.collector.usage);
-                normalize_usage_for_storage(job.app_type, &mut job.usage);
-                job.latency_ms = self.started.elapsed().as_millis() as u64;
-                job.status = status;
-                super::pi::usage::emit(job);
-            }
-        } else if state == trace::State::Failed {
-            if let Some(mut job) = self.job.take() {
+                if self.collector.observed {
+                    job.usage = std::mem::take(&mut self.collector.usage);
+                    normalize_usage_for_storage(job.app_type, &mut job.usage);
+                }
                 job.latency_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 job.status = status;
-                job.error_message = Some(format!("routing_upstream_stream_failed ({status})"));
+                if state == trace::State::Failed {
+                    job.error_message = Some(failure.map_or_else(
+                        || format!("routing_upstream_stream_failed ({status})"),
+                        |cause| cause.summary(self.upstream_status),
+                    ));
+                }
                 super::pi::usage::emit(job);
             }
         }
@@ -1913,6 +1940,71 @@ fn conversion_failure_reason(error: &super::ProxyError) -> &'static str {
         "Invalid protocol array" => "invalid_protocol_array",
         "Invalid protocol string" => "invalid_protocol_string",
         "Missing protocol string" => "missing_protocol_string",
+        "Missing protocol string: tool_choice.custom.name" => {
+            "missing_protocol_string:tool_choice.custom.name"
+        }
+        "Missing protocol string: tool_choice.function.name" => {
+            "missing_protocol_string:tool_choice.function.name"
+        }
+        "Missing protocol string: tool_choice.allowed_tools.name" => {
+            "missing_protocol_string:tool_choice.allowed_tools.name"
+        }
+        "Missing protocol string: tool_choice.type" => "missing_protocol_string:tool_choice.type",
+        "Missing protocol string: tool_choice.name" => "missing_protocol_string:tool_choice.name",
+        "Missing protocol string: format.type" => "missing_protocol_string:format.type",
+        "Missing protocol string: thinking.type" => "missing_protocol_string:thinking.type",
+        "Missing protocol string: tools.type" => "missing_protocol_string:tools.type",
+        "Missing protocol string: tools.function.name" => {
+            "missing_protocol_string:tools.function.name"
+        }
+        "Missing protocol string: input.tool_search_output.call_id" => {
+            "missing_protocol_string:input.tool_search_output.call_id"
+        }
+        "Missing protocol string: messages.tool_call_id" => {
+            "missing_protocol_string:messages.tool_call_id"
+        }
+        "Missing protocol string: messages.tool_calls.id" => {
+            "missing_protocol_string:messages.tool_calls.id"
+        }
+        "Missing protocol string: messages.tool_calls.function.name" => {
+            "missing_protocol_string:messages.tool_calls.function.name"
+        }
+        "Missing protocol string: messages.content.text" => {
+            "missing_protocol_string:messages.content.text"
+        }
+        "Missing protocol string: messages.content.thinking" => {
+            "missing_protocol_string:messages.content.thinking"
+        }
+        "Missing protocol string: messages.content.source.type" => {
+            "missing_protocol_string:messages.content.source.type"
+        }
+        "Missing protocol string: messages.content.source.data" => {
+            "missing_protocol_string:messages.content.source.data"
+        }
+        "Missing protocol string: messages.content.source.url" => {
+            "missing_protocol_string:messages.content.source.url"
+        }
+        "Missing protocol string: messages.content.tool_use.id" => {
+            "missing_protocol_string:messages.content.tool_use.id"
+        }
+        "Missing protocol string: messages.content.tool_use.name" => {
+            "missing_protocol_string:messages.content.tool_use.name"
+        }
+        "Missing protocol string: messages.content.tool_result.tool_use_id" => {
+            "missing_protocol_string:messages.content.tool_result.tool_use_id"
+        }
+        "Missing protocol string: messages.content.tool_reference.tool_name" => {
+            "missing_protocol_string:messages.content.tool_reference.tool_name"
+        }
+        "Missing protocol string: contents.parts.inline_data.data" => {
+            "missing_protocol_string:contents.parts.inline_data.data"
+        }
+        "Missing protocol string: contents.parts.function_call.name" => {
+            "missing_protocol_string:contents.parts.function_call.name"
+        }
+        "Missing protocol string: contents.parts.function_response.name" => {
+            "missing_protocol_string:contents.parts.function_response.name"
+        }
         "Invalid protocol boolean" => "invalid_protocol_boolean",
         "Invalid protocol token limit" => "invalid_protocol_token_limit",
         "Invalid protocol thinking budget" => "invalid_protocol_thinking_budget",
@@ -2923,6 +3015,7 @@ async fn execute(
         last_input_tokens,
         closed_tool_turn,
         prior_session_binding,
+        native_recovery_eligible,
     ) = {
         let bindings = match scoped.bindings.lock() {
             Ok(bindings) => bindings,
@@ -3155,6 +3248,10 @@ async fn execute(
         let prior_session_binding = conversation
             .as_deref()
             .and_then(|key| bindings.session_snapshot(key));
+        let native_recovery_eligible = !has_server_cursor
+            && !opaque_state
+            && !is_compact
+            && (inline_new_turn || ends_with_user_message(planning_projection));
         (
             pinned,
             affinity,
@@ -3165,6 +3262,7 @@ async fn execute(
             bindings.last_input_tokens,
             closed_tool_turn,
             prior_session_binding,
+            native_recovery_eligible,
         )
     };
     if let Some(forced) = parts.extensions.get::<native::ForcedTarget>() {
@@ -3669,13 +3767,83 @@ async fn execute(
     if pinned.is_none() && session.group.sink {
         scheduling::sink_last(&mut candidates, &states, chrono::Utc::now().timestamp());
     }
+    let demoted = if !count_tokens {
+        state
+            .intent_runtime
+            .protocol_variant_demoted
+            .read()
+            .ok()
+            .map(|set| set.clone())
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    // When a temporary 502/failover pinned a conversation to a non-native
+    // protocol fallback on the same provider/model/account, probe the native
+    // protocol again on a new stateless user turn after its cooldown expires,
+    // keeping the pinned fallback right behind it.
+    let recover_native_variant = if native_recovery_eligible
+        && !count_tokens
+        && parts.extensions.get::<native::ForcedTarget>().is_none()
+    {
+        pinned.and_then(|index| {
+            let current = session.targets.get(index)?;
+            let current_proto = target_output_protocol(current);
+            if current_proto == protocol {
+                return None;
+            }
+            let current_quota = current
+                .credentials
+                .as_ref()
+                .and_then(|c| c.quota_identity());
+            candidates.iter().copied().find(|&candidate_index| {
+                if candidate_index == index || states[candidate_index].cooling(now) {
+                    return false;
+                }
+                let candidate = &session.targets[candidate_index];
+                let candidate_proto = target_output_protocol(candidate);
+                candidate_proto == protocol
+                    && candidate.provider_id == current.provider_id
+                    && candidate.model == current.model
+                    && candidate.fixed_effort == current.fixed_effort
+                    && candidate.official == current.official
+                    && candidate.headers == current.headers
+                    && candidate
+                        .credentials
+                        .as_ref()
+                        .and_then(|c| c.quota_identity())
+                        == current_quota
+                    && !demoted.contains(&(
+                        candidate.provider_id.clone(),
+                        candidate.model.clone(),
+                        candidate_proto.format(),
+                    ))
+            })
+        })
+    } else {
+        None
+    };
+    let allow_protocol_recovery = recover_native_variant.is_some();
+    let pinned_locked = pinned.is_some() && !allow_protocol_recovery;
     let pinned_trace_candidates = if let Some(index) = pinned {
         let mut planned = candidates;
         if let Some(position) = planned.iter().position(|candidate| *candidate == index) {
             planned.remove(position);
         }
         planned.insert(0, index);
-        candidates = vec![index];
+        if let Some(native_index) = recover_native_variant {
+            if let Some(position) = planned
+                .iter()
+                .position(|candidate| *candidate == native_index)
+            {
+                planned.remove(position);
+            }
+            planned.insert(0, native_index);
+            candidates = vec![native_index, index];
+        } else {
+            candidates = vec![index];
+        }
         Some(planned)
     } else {
         if let Some(index) = affinity {
@@ -3744,13 +3912,6 @@ async fn execute(
         }
     }
     if pinned.is_none() && !count_tokens {
-        let demoted = state
-            .intent_runtime
-            .protocol_variant_demoted
-            .read()
-            .ok()
-            .map(|set| set.clone())
-            .unwrap_or_default();
         // Prefer a matching transport within each member's candidate run,
         // unless that (provider, model, protocol) was previously demoted.
         for variants in candidates.chunk_by_mut(|left, right| {
@@ -4003,7 +4164,7 @@ async fn execute(
         };
         let has_alternate_protocol = !count_tokens
             && compact.is_none()
-            && pinned.is_none()
+            && !pinned_locked
             && attempts.iter().any(|&(_, next_index)| {
                 session.targets.get(next_index).is_some_and(|next| {
                     next.provider_id == target.provider_id
@@ -4545,6 +4706,7 @@ async fn execute(
             }
         };
         let mut internal_chat_usage = None;
+        let local_failure = restore.map(|_| LocalFailure::default());
         let response = if restore.is_some()
             || specialized
             || (protocol != output && !official_conversion)
@@ -4607,8 +4769,9 @@ async fn execute(
                 &mut caller_headers,
             );
             let mut observation_extensions = parts.extensions.clone();
-            if let Some(request) = restore {
+            if let (Some(request), Some(signal)) = (restore, &local_failure) {
                 observation_extensions.insert(super::group_forward::RoutedRestoration {
+                    failure: signal.clone(),
                     request: request.clone(),
                     actor: agent,
                     gateway: state.restoration_gateway.clone(),
@@ -4715,7 +4878,11 @@ async fn execute(
                         upstream,
                         status,
                         body,
-                        pinned,
+                        if allow_protocol_recovery {
+                            None
+                        } else {
+                            pinned
+                        },
                         !attempts.is_empty(),
                     )
             };
@@ -4893,7 +5060,7 @@ async fn execute(
                 Err(super::ProxyError::SafeUpstream(error))
                     if (error.status() == StatusCode::BAD_REQUEST && retry_bad_request)
                         || retry_protocol_variant(error.status().as_u16())
-                        || (pinned.is_none() && failover_status(error.status().as_u16())) =>
+                        || (!pinned_locked && failover_status(error.status().as_u16())) =>
                 {
                     let status = error.status().as_u16();
                     if retry_protocol_variant(status) {
@@ -5090,7 +5257,7 @@ async fn execute(
                     trace.finish(status, trace::State::Failed);
                     return error.to_response();
                 }
-                Err(ref err) if is_connect_failed(err) && pinned.is_none() => {
+                Err(ref err) if is_connect_failed(err) && !pinned_locked => {
                     connect_failed = true;
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
@@ -5347,7 +5514,7 @@ async fn execute(
                     // Connection-establishment failures happen before any bytes are sent upstream,
                     // so trying another candidate carries no duplicate-execution risk.
                     Err(super::ProxyError::ForwardFailed(msg))
-                        if msg == "connect_failed" && pinned.is_none() =>
+                        if msg == "connect_failed" && !pinned_locked =>
                     {
                         connect_failed = true;
                         last_failed = Some(FailedAttempt {
@@ -5505,7 +5672,7 @@ async fn execute(
                     _ if (status == StatusCode::BAD_REQUEST && retry_bad_request)
                         || retry_protocol_variant(status.as_u16())
                         || (inspect_usage_rejection && !inspect_replay_rejection)
-                        || (pinned.is_none() && failover_status(status.as_u16())) =>
+                        || (!pinned_locked && failover_status(status.as_u16())) =>
                     {
                         break super::hyper_client::ProxyResponse::buffered(
                             status,
@@ -5613,7 +5780,7 @@ async fn execute(
                 upstream_status: Some(status.as_u16()),
             });
         }
-        if pinned.is_none() && failover_status(status.as_u16()) {
+        if !pinned_locked && failover_status(status.as_u16()) {
             if let Some(diag) = &diag {
                 diag.record_retry("upstream_failover", Some(status.as_u16()), &[]);
             }
@@ -5871,12 +6038,13 @@ async fn execute(
         }
         let mut buffered = Vec::new();
         let mut observed_first_content = None;
-        if streaming && !attempts.is_empty() && pinned.is_none() {
+        if streaming && !attempts.is_empty() && !pinned_locked {
             let deadline = first_content_deadline
                 .into_iter()
                 .chain(retry_deadline)
                 .min();
             let mut probe = Observer::default();
+            probe.local_failure = local_failure.clone();
             probe.started = Some(attempt_started);
             let mut probe_bindings = Bindings::default();
             let mut buffered_bytes = 0usize;
@@ -5935,6 +6103,7 @@ async fn execute(
                 continue;
             }
             if probe.failed && probe.first_content.is_none() && !probe.pending_tools {
+                let failure_status = probe.stream_failure().map_or(502, |cause| cause.status);
                 last_failed = Some(FailedAttempt {
                     provider_id: target.provider_id.clone(),
                     model: target.model.clone(),
@@ -5946,7 +6115,7 @@ async fn execute(
                         .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
                 }
                 trace.observe_account(candidate, &target.scheduling);
-                trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
+                trace.step(trace::Kind::Rejected, Some(candidate), Some(failure_status));
                 continue;
             }
             observed_first_content = probe.first_content;
@@ -5979,6 +6148,7 @@ async fn execute(
             }
         }
         let mut observer = Observer::default();
+        observer.local_failure = local_failure;
         observer.trae = matches!(agent, "trae" | "trae-intl") && protocol == Protocol::Chat;
         observer.scheduling = Some(target.scheduling.clone());
         observer.started = streaming.then_some(attempt_started);
@@ -6096,6 +6266,7 @@ async fn execute(
                         if let Some(tail) = client_stream.as_mut().and_then(chat_usage::ClientStream::finish) {
                             yield Ok::<_, std::io::Error>(tail);
                         }
+                        observation.observer.failure.get_or_insert_with(StreamFailure::interrupted);
                         observation.finish(502, trace::State::Failed);
                         yield Err(std::io::Error::other("Routing upstream stream failed")); return;
                     }
@@ -6136,6 +6307,9 @@ async fn execute(
             observation.trace.speed(decode_ms, output_tokens);
             observation.trace.observe_account(candidate, &account_scheduling);
             let trace_failed = observer.failed || (streaming && !observer.completed && !observer.trace_terminal && !observer.oversized);
+            if trace_failed && !observer.failed {
+                observer.failure = Some(StreamFailure::interrupted());
+            }
             if trace_failed {
                 if let Some(diag) = &invitation_diag {
                     diag.exclude_from_star_invitation();

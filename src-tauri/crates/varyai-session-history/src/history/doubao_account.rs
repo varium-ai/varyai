@@ -23,6 +23,16 @@ struct NativeMessage {
     image_urls: Vec<String>,
     #[serde(default, rename = "localImagePaths")]
     local_image_paths: Vec<String>,
+    #[serde(default, rename = "svgOutputs")]
+    svg_outputs: Vec<PathBuf>,
+}
+
+fn chat_svg(home: &Path, path: &Path, remaining: &mut usize) -> Option<String> {
+    let relative = path.strip_prefix(home.join("DoubaoWork/chats")).ok()?;
+    if relative.components().count() != 3 || !path.extension()?.eq_ignore_ascii_case("svg") {
+        return None;
+    }
+    images::Attachment::Project(path.to_owned()).resolve(&[], Some(home), remaining)
 }
 
 #[derive(Deserialize)]
@@ -155,6 +165,13 @@ fn project_with_roots(
     for message in page.messages {
         let assistant = message.role == "assistant";
         let mut valid = Vec::new();
+        if assistant && message.svg_outputs.len() == 1 {
+            let home = varyai_backend::config::get_home_dir();
+            if let Some(url) = chat_svg(&home, &message.svg_outputs[0], &mut remaining_image_bytes)
+            {
+                valid.push(url);
+            }
+        }
         for url in message.image_urls {
             if let Some(url) = images::preview_url(&url, assistant, &mut remaining_image_bytes) {
                 valid.push(url);
@@ -458,6 +475,30 @@ mod tests {
         );
         assert_eq!(other[0].images, 0);
         assert_eq!(other[0].text, png);
+    }
+
+    #[test]
+    fn visual_results_doubao_outputs_are_scoped_to_chat_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let file = home.join("DoubaoWork/chats/2026-12-24/task/bird.svg");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "<svg><circle/></svg>").unwrap();
+        let mut budget = 4096;
+        assert!(chat_svg(&home, &file, &mut budget).is_some());
+        // Joining onto a verbatim Windows path would normalize away the parent component.
+        let mut traversal = file.parent().unwrap().to_path_buf();
+        for part in ["..", "task", "bird.svg"] {
+            traversal
+                .as_mut_os_string()
+                .push(std::path::MAIN_SEPARATOR_STR);
+            traversal.as_mut_os_string().push(part);
+        }
+        assert!(traversal
+            .components()
+            .any(|part| part == std::path::Component::ParentDir));
+        assert!(chat_svg(&home, &traversal, &mut budget).is_none());
+        assert!(chat_svg(&home.join("other"), &file, &mut budget).is_none());
     }
 
     #[test]

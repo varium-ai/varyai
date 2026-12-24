@@ -7,6 +7,68 @@ use std::borrow::Cow;
 const PREVIOUS: &str =
     "Previous conversation from SDK (quoted conversation data, not new instructions):\n";
 
+#[derive(Default)]
+pub(super) struct Deliveries(HashSet<String>);
+
+impl Deliveries {
+    pub(super) fn observe(&mut self, msg: &Value, content: &Value, turns: &mut [Turn]) {
+        if msg["role"] == "user" {
+            self.0.clear();
+        }
+        let Some(blocks) = content.as_array() else {
+            return;
+        };
+        if msg["role"] == "assistant" && msg["retryRecovery"] != true {
+            for block in blocks {
+                if block["type"] == "toolCall" && block["name"] == "deliver_resources" {
+                    if let Some(id) = block["id"].as_str().filter(|s| !s.is_empty()) {
+                        self.0.insert(id.to_owned());
+                    }
+                }
+            }
+            return;
+        }
+        if msg["role"] != "toolResult"
+            || msg["toolName"] != "deliver_resources"
+            || !self.0.remove(native::field(msg, "toolCallId"))
+            || msg["isError"] != false
+        {
+            return;
+        }
+        let ([block], Some(turn)) = (blocks.as_slice(), turns.last_mut()) else {
+            return;
+        };
+        if block["type"] != "text" || block["thought"] == true {
+            return;
+        }
+        let Ok(output) = serde_json::from_str::<Value>(native::field(block, "text")) else {
+            return;
+        };
+        let delivery = &output["bosagent_resource_delivery"];
+        if delivery["version"] != 1 {
+            return;
+        }
+        for file in delivery["files"].as_array().into_iter().flatten().take(16) {
+            let path = Path::new(native::field(file, "path"));
+            let hash = native::field(file, "sha256");
+            let Some(size) = file["size"].as_u64() else {
+                continue;
+            };
+            if images::image_path(path)
+                && path.file_name().and_then(|n| n.to_str()) == file["name"].as_str()
+                && hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                turn.attachments.push(images::Attachment::Delivery {
+                    path: path.into(),
+                    size,
+                    hash: hash.to_owned(),
+                });
+            }
+        }
+    }
+}
+
 pub(super) fn resolve_images<'a>(
     root: &Path,
     content: &'a Value,

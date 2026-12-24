@@ -47,6 +47,17 @@ async fn official_native_requests_restore_without_a_routing_alias(
                     return Response::builder().status(StatusCode::TEMPORARY_REDIRECT)
                         .header(header::LOCATION,"/redirect-target").body(Body::empty()).unwrap();
                 }
+                if mode == "stream-error" {
+                    let failed = json!({
+                        "type":"response.failed",
+                        "response":{
+                            "status":"failed", "output":[item],
+                            "error":{"code":"context_length_exceeded", "message":"Shorten input. Bearer synthetic-native-auth"}
+                        }
+                    });
+                    return ([(header::CONTENT_TYPE, "text/event-stream")],
+                        format!("event: response.failed\ndata: {failed}\n\n")).into_response();
+                }
                 if stream {
                     let done = json!({"type":"response.output_item.done","output_index":0,"item":reasoning});
                     let event = json!({"type":"response.completed","response":response});
@@ -139,6 +150,24 @@ async fn official_native_requests_restore_without_a_routing_alias(
             .as_str()
             .is_some_and(|s| s.contains("rredact-cn_id_card-") && !s.contains(identity)));
     }
+    let response = client
+        .post(format!("http://127.0.0.1:{}/backend-api/codex/responses", info.port))
+        .bearer_auth("synthetic-native-auth")
+        .header("x-fixture-mode", "stream-error")
+        .json(&json!({"model":"gpt-synthetic","input":format!("Synthetic identity: {identity}"),"stream":true}))
+        .send().await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let failure = response.text().await?;
+    assert!(failure.contains("context_length_exceeded") && failure.contains("Shorten input."));
+    assert!(
+        !failure.contains(identity)
+            && !failure.contains("synthetic-native-auth")
+            && !failure.contains("rredact-")
+    );
+    let (_, sent) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .ok_or("missing stream failure fixture request")?;
+    assert!(!sent.to_string().contains(identity) && sent["stream"] == true);
     for mode in ["error", "redirect"] {
         let response = client.post(format!("http://127.0.0.1:{}/backend-api/codex/responses", info.port))
             .bearer_auth("synthetic-native-auth").header("x-fixture-mode",mode)

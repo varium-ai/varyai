@@ -3997,9 +3997,10 @@ async fn reversible_empty_tool_calls_restore_reasoning_and_authorize_tool_follow
 #[tokio::test]
 async fn reversible_restore_diagnostic_stages_are_fixed_and_keep_tool_barrier() {
     use super::{
-        http_restoration::wrap_sse_stream_with_restoration,
+        http_restoration::restore_sse_stream,
         payload_budget::PayloadBudget,
         response_restoration::{ArgumentNormalizationMode, SseRestorationState},
+        restoration_core::{LifecycleOperation, ResponseLifecycle},
     };
     use bytes::Bytes;
     use futures::StreamExt;
@@ -4041,12 +4042,19 @@ async fn reversible_restore_diagnostic_stages_are_fixed_and_keep_tool_barrier() 
             )))],
         ),
         (
-            "token_restore",
+            "missing_terminal_after_delta",
             vec![Ok(Bytes::from(event(
                 "response.output_text.delta",
                 json!({
                     "delta": capacity_reference.repeat(4097)
                 }),
+            )))],
+        ),
+        (
+            "token_restore",
+            vec![Ok(Bytes::from(event(
+                "response.output_text.delta",
+                json!({"delta": private_marker}),
             )))],
         ),
         ("completion_evidence", vec![Ok(Bytes::from(tool))]),
@@ -4068,7 +4076,16 @@ async fn reversible_restore_diagnostic_stages_are_fixed_and_keep_tool_barrier() 
             ArgumentNormalizationMode::Exact,
         )
         .unwrap();
-        let mut stream = wrap_sse_stream_with_restoration(futures::stream::iter(chunks), restorer);
+        let signal = crate::proxy::usage::stream_failure::LocalFailure::default();
+        let _reject = (stage == "token_restore")
+            .then(|| ResponseLifecycle::reject_operation_for_test(LifecycleOperation::Delta));
+        let mut stream = restore_sse_stream(
+            futures::stream::iter(chunks),
+            restorer,
+            None,
+            None,
+            Some(signal.clone()),
+        );
         let mut output = String::new();
         while let Some(chunk) = stream.next().await {
             output.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
@@ -4076,6 +4093,17 @@ async fn reversible_restore_diagnostic_stages_are_fixed_and_keep_tool_barrier() 
         assert!(
             output.contains("event: response.failed"),
             "missing failure: {stage}"
+        );
+        let expected = match stage {
+            "sse_read" | "sse_eof" => "stream_interrupted",
+            "sse_frame" | "sse_event" => "invalid_stream_event",
+            "token_restore" => "dlp_restore_failed",
+            _ => "response_unverified",
+        };
+        assert_eq!(
+            signal.get().map(|failure| failure.summary(200)),
+            Some(format!("stream:{expected}:http=200")),
+            "{stage}"
         );
         assert!(output.contains("proxy_processing_failed"));
         assert!(output.contains("The local proxy could not process the request. Please retry."));

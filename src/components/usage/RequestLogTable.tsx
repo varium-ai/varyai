@@ -41,6 +41,31 @@ import {
   parseFiniteNumber,
 } from "./format";
 
+const streamFailureCategories = new Set([
+  "context_length_exceeded",
+  "rate_limit_exceeded",
+  "insufficient_quota",
+  "overloaded",
+  "authentication_failed",
+  "permission_denied",
+  "model_not_found",
+  "invalid_request",
+  "upstream_error",
+  "max_output_tokens",
+  "content_filter",
+  "response_incomplete",
+  "invalid_stream_event",
+  "response_unverified",
+  "dlp_restore_failed",
+  "stream_interrupted",
+]);
+
+function streamFailure(message?: string) {
+  const match = /^stream:([a-z_]+):http=(2[0-9]{2})$/.exec(message ?? "");
+  if (!match || !streamFailureCategories.has(match[1])) return undefined;
+  return { category: match[1], http: match[2] };
+}
+
 interface RequestLogTableProps {
   modelNames?: Readonly<Record<string, string>>;
   range: UsageRangeSelection;
@@ -276,6 +301,10 @@ export function RequestLogTable({
                   logs.map((log) => {
                     const classification = resolveRoutingClassification(log);
                     const unpriced = isUnpricedUsage(log);
+                    const failure =
+                      log.statusCode >= 400
+                        ? streamFailure(log.errorMessage)
+                        : undefined;
                     return (
                       <TableRow key={log.requestId} className="h-14">
                         <TableCell className="text-left whitespace-nowrap text-xs px-1.5">
@@ -393,15 +422,26 @@ export function RequestLogTable({
                         <TableCell className="text-left">
                           <Badge
                             className="stats-log-status tabular-nums"
-                            title={log.errorMessage || undefined}
+                            title={
+                              log.errorMessage?.startsWith("stream:")
+                                ? undefined
+                                : log.errorMessage || undefined
+                            }
                             variant={
                               log.statusCode >= 200 && log.statusCode < 300
                                 ? "success"
                                 : "destructive"
                             }
                           >
-                            {log.statusCode}
+                            {failure
+                              ? t(`usage.streamFailure.${failure.category}`)
+                              : log.statusCode}
                           </Badge>
+                          {failure && (
+                            <div className="stats-log-secondary whitespace-nowrap text-muted-foreground">
+                              HTTP {failure.http}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="text-left text-xs text-muted-foreground">
                           {classification ? (

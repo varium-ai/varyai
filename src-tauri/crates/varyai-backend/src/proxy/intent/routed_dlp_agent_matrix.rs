@@ -102,6 +102,14 @@ async fn matrix(protocol: Protocol, official: bool) -> Result<(), Box<dyn std::e
                                 sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                             );
                             let _ = tx.send((uri, body)).await;
+                            if protocol == Protocol::Responses && stream && text.starts_with("Synthetic failed stream") {
+                                let frame = if text.contains("invalid") {
+                                    "event: response.created\ndata: {\"type\":\"response.created\",\"error\":\"synthetic-private\"}\n\n"
+                                } else {
+                                    "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Shorten input.\"}}}\n\n"
+                                };
+                                return ([(header::CONTENT_TYPE, "text/event-stream")], frame).into_response();
+                            }
                             reply(protocol, &text, stream, &id)
                         }
                     },
@@ -187,12 +195,13 @@ async fn matrix(protocol: Protocol, official: bool) -> Result<(), Box<dyn std::e
     if protocol == Protocol::Responses {
         apps.push("codex");
     }
+    let db = Arc::new(Database::memory()?);
     let server = ProxyServer::new(
         ProxyConfig {
             listen_port: 0,
             ..Default::default()
         },
-        Arc::new(Database::memory()?),
+        db.clone(),
         None,
     )
     .with_intent_runtime(runtime);
@@ -201,6 +210,64 @@ async fn matrix(protocol: Protocol, official: bool) -> Result<(), Box<dyn std::e
     let contact = "Synthetic contacts: 13800001234 110101199001010015";
     let mut failures = std::collections::BTreeMap::<String, usize>::new();
     for app in apps {
+        if protocol == Protocol::Responses && !official {
+            let path = if app == "codex" {
+                "/backend-api/codex/responses".to_owned()
+            } else {
+                format!("/connections/{app}/v1/responses")
+            };
+            for (mode, code, status, category) in [
+                (
+                    "limit",
+                    "context_length_exceeded",
+                    400,
+                    "context_length_exceeded",
+                ),
+                (
+                    "invalid",
+                    "proxy_processing_failed",
+                    502,
+                    "invalid_stream_event",
+                ),
+            ] {
+                let response = client.post(format!("http://127.0.0.1:{}{path}",info.port))
+                    .bearer_auth(format!("synthetic-{app}"))
+                    .header("version", "0.167.0")
+                    .json(&json!({"model":"synthetic-model","stream":true,
+                        "input":[{"role":"user","content":format!("Synthetic failed stream {mode} {contact}")}] }))
+                    .send().await?;
+                assert_eq!(response.status(), StatusCode::OK, "{app} {mode}");
+                let wire = response.text().await?;
+                assert!(
+                    wire.contains(code)
+                        && !wire.contains("synthetic-private")
+                        && !wire.contains("rredact-")
+                        && !wire.contains("13800001234"),
+                    "{app} {mode}"
+                );
+                let (_, sent) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await?
+                    .ok_or("missing request")?;
+                assert!(
+                    sent.to_string().contains("rredact-")
+                        && !sent.to_string().contains("13800001234")
+                );
+                let detail = format!("stream:{category}:http=200");
+                tokio::time::timeout(Duration::from_secs(3),async {
+                    loop {
+                        let found: bool = db.conn.lock().map_err(|_| "database busy")?.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE app_type=?1 AND status_code=?2 AND error_message=?3)",
+                            rusqlite::params![app, status, detail],
+                            |row| row.get(0),
+                        )?;
+                        if found {
+                            return Ok::<_, Box<dyn std::error::Error>>(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }).await.map_err(|_|format!("missing stream result for {app} {mode}"))??;
+            }
+        }
         for stream in [false, true]
             .into_iter()
             .filter(|stream| !official || *stream)

@@ -188,13 +188,27 @@ const T3_V2: &str = "orchestration_v2_projection_threads";
 
 fn t3_threads(conn: &Connection) -> Result<String> {
     let mut queries = Vec::new();
-    let modern = schema(conn, T3_V2)?.contains("payload_json");
+    let v2 = schema(conn, T3_V2)?;
+    let modern = v2.contains("payload_json");
+    let projects = schema(conn, "projection_projects")?;
+    let workspace = |columns: &HashSet<String>| {
+        if columns.contains("project_id")
+            && projects.contains("project_id")
+            && projects.contains("workspace_root")
+        {
+            "(SELECT p.workspace_root FROM projection_projects p WHERE p.project_id=t.project_id)"
+        } else {
+            "NULL"
+        }
+    };
     if modern {
+        let root = workspace(&v2);
+        let cwd = format!("CASE WHEN json_valid(t.payload_json) THEN COALESCE(NULLIF(json_extract(t.payload_json,'$.worktreePath'),''),{root}) END");
         let mut model = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.modelSelection.model') END".to_owned();
         if schema(conn, "orchestration_v2_projection_provider_sessions")?.contains("model") {
             model = format!("COALESCE((SELECT p.model FROM orchestration_v2_projection_provider_sessions p WHERE p.thread_id=t.thread_id AND p.model IS NOT NULL AND p.model<>'' ORDER BY p.updated_at DESC LIMIT 1),{model})");
         }
-        queries.push(format!("SELECT thread_id AS id,title,NULL AS cwd,updated_at AS updated,{model} AS model FROM {T3_V2} t WHERE deleted_at IS NULL"));
+        queries.push(format!("SELECT thread_id AS id,title,{cwd} AS cwd,updated_at AS updated,{model} AS model FROM {T3_V2} t WHERE deleted_at IS NULL"));
     }
     let columns = schema(conn, "projection_threads")?;
     if columns.contains("thread_id") {
@@ -205,7 +219,13 @@ fn t3_threads(conn: &Connection) -> Result<String> {
         } else {
             "NULL"
         };
-        let mut query = format!("SELECT thread_id AS id,title,NULL AS cwd,updated_at AS updated,{model} AS model FROM projection_threads t WHERE 1=1");
+        let root = workspace(&columns);
+        let cwd = if columns.contains("worktree_path") {
+            format!("COALESCE(NULLIF(t.worktree_path,''),{root})")
+        } else {
+            root.to_owned()
+        };
+        let mut query = format!("SELECT thread_id AS id,title,{cwd} AS cwd,updated_at AS updated,{model} AS model FROM projection_threads t WHERE 1=1");
         if columns.contains("deleted_at") {
             query.push_str(" AND deleted_at IS NULL");
         }

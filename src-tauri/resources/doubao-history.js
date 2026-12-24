@@ -741,6 +741,7 @@ async function varyaiDoubaoHistory(input) {
       const texts = [];
       const imageUrls = [];
       const localImagePaths = [];
+      const completedSvgs = new Set();
       let images = 0;
       let richMediaCardImages = 0;
       let genBlockImages = 0;
@@ -773,6 +774,16 @@ async function varyaiDoubaoHistory(input) {
             }
           }
           if (row.user_type === 2) {
+            const operation = block?.content?.file_operation_block;
+            if (
+              (block.is_finish === true || block.is_finish === "1") &&
+              operation?.file_type !== "shell" &&
+              typeof operation?.path === "string" &&
+              operation.path.length <= 4096 &&
+              /\.svg$/i.test(operation.path) && completedSvgs.size < 8
+            ) {
+              completedSvgs.add(operation.path);
+            }
             const code = block?.content?.code_block;
             const svg = block?.content?.svg_block?.svg ??
               (typeof code?.language === "string" && code.language.toLowerCase() === "svg" ? code.code ?? code.text : null);
@@ -906,6 +917,10 @@ async function varyaiDoubaoHistory(input) {
         }
       }
       const text = texts.join(hasSvg ? "\n\n" : "\n");
+      const showOutputs = !images && !hasSvg && completedSvgs.size === 1 &&
+        layoutFallbackBlocks.some((layout) => Array.isArray(layout?.media) &&
+          layout.media.some((item) => item?.image_item && typeof item.image_item === "object"));
+      if (showOutputs) images += 1;
       if (text || images) {
         totalTextBytes += encoder.encode(text).length;
         messages.push({
@@ -914,6 +929,7 @@ async function varyaiDoubaoHistory(input) {
           images,
           ...(imageUrls.length ? { imageUrls } : {}),
           ...(localImagePaths.length ? { localImagePaths } : {}),
+          ...(showOutputs ? { svgOutputs: [...completedSvgs] } : {}),
         });
       } else {
         skippedEmpty += 1;

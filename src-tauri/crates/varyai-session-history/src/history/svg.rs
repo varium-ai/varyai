@@ -196,7 +196,13 @@ fn sanitize_svg_str(raw: &str) -> Option<String> {
             }
 
             let is_root = stack.is_empty() && lname == "svg";
-            let attrs = sanitize_attributes(attr_str, is_root)?;
+            let mut attrs = sanitize_attributes(attr_str, is_root)?;
+            if is_root
+                && (trimmed.contains("xlink:") || attrs.iter().any(|(k, _)| k == "xmlns:xlink"))
+            {
+                attrs.retain(|(k, _)| k != "xmlns:xlink");
+                attrs.push(("xmlns:xlink".into(), "http://www.w3.org/1999/xlink".into()));
+            }
             if ANIMATION_ELEMENTS.contains(&local) && has_unsafe_animation_target(&attrs) {
                 if !self_closing {
                     skip_stack.push(local.to_owned());
@@ -538,6 +544,14 @@ mod tests {
         assert!(clean.contains(r##"width="680""##));
         assert!(clean.contains(r##"height="520""##));
         assert!(clean.contains(r##"fill="url(#sky)""##));
+    }
+
+    #[test]
+    fn visual_results_local_xlink_has_a_stable_namespace() {
+        let raw = r##"<svg><g id="wheel"/><use xlink:href="#wheel"/></svg>"##;
+        let url = sanitize_visualize_svg(raw).unwrap();
+        assert!(valid_svg_data_url(&url));
+        assert!(decode(&url).contains(r#"xmlns:xlink="http://www.w3.org/1999/xlink""#));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod gemini;
+mod visual_results;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -736,8 +737,9 @@ fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ 
         .map(|l| serde_json::from_slice(l).map_err(|_| UNSUPPORTED))
 }
 
-fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()> {
+fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) -> Result<()> {
     let mut prompts = 0;
+    let mut media = visual_results::Kimi::new(wire)?;
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "agentId").is_some_and(|id| id != "main") {
@@ -748,15 +750,10 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
         match field(&v, "type") {
             Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
                 prompts += 1;
-                message(parsed, Some("user"), &v["input"], at)
+                media.message(parsed, "user", &v["input"], at);
             }
-            Some("context.append_loop_event") if v["event"]["type"] == "content.part" => {
-                visible_message(
-                    parsed,
-                    "assistant",
-                    std::slice::from_ref(&v["event"]["part"]),
-                    at,
-                );
+            Some("context.append_loop_event") => {
+                media.event(parsed, &v["event"], at);
             }
             Some("context.append_message")
                 if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
@@ -764,12 +761,9 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
                 if v["message"]["role"] == "user" {
                     prompts += 1;
                 }
-                message(
-                    parsed,
-                    field(&v["message"], "role"),
-                    &v["message"]["content"],
-                    None,
-                )
+                if let Some(role @ ("user" | "assistant")) = field(&v["message"], "role") {
+                    media.message(parsed, role, &v["message"]["content"], None);
+                }
             }
             Some(k) if k.contains("fork") || k.contains("compact") || k.contains("restore") => {
                 parsed.countable_history = false
@@ -778,6 +772,7 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
             _ => (),
         }
     }
+    media.finish(parsed);
     parsed.native_prompt_count =
         (whole_journal(buf, whole) && (prompts > 0 || !parsed.turns.is_empty())).then_some(prompts);
     Ok(())
@@ -942,6 +937,17 @@ pub(super) fn claude_branch(
     whole: bool,
     id: &str,
 ) -> Result<()> {
+    project_branch(agent, parsed, buf, whole, id, None)
+}
+
+pub(super) fn project_branch(
+    agent: Agent,
+    parsed: &mut native::Parsed,
+    buf: &[u8],
+    whole: bool,
+    id: &str,
+    journal: Option<&Path>,
+) -> Result<()> {
     let mut nodes = HashMap::new();
     let mut leaf = None;
     parsed.countable_history &= whole_journal(buf, whole);
@@ -1002,6 +1008,7 @@ pub(super) fn claude_branch(
         parsed.countable_history = false;
     }
     let mut prompts = 0;
+    let mut presented = HashMap::new();
     for v in branch.iter().rev() {
         if v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
@@ -1024,6 +1031,9 @@ pub(super) fn claude_branch(
             }
         }
         if field(&v["message"], "role") == role {
+            if let Some(path) = journal.filter(|_| agent == Agent::ClaudeDesktop) {
+                visual_results::cowork(parsed, v, path, &mut presented);
+            }
             if role == Some("user") {
                 let content = &v["message"]["content"];
                 if !visible_text(content).trim().is_empty() || has_attachment(content) {
@@ -1096,7 +1106,7 @@ fn journal_prompt_title(
 ) -> Option<String> {
     let mut parsed = native::Parsed::empty(false, None);
     if agent == Agent::Kimi {
-        kimi_wire(&mut parsed, buf, whole).ok()?;
+        kimi_wire(&mut parsed, path, buf, whole).ok()?;
     } else if agent == Agent::Qoder {
         if !whole {
             return None;
@@ -1177,7 +1187,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             return Ok((parsed, revision));
         };
         let (wire_bytes, wire_whole) = bytes(home, &wire, MAX_BYTES)?;
-        kimi_wire(&mut parsed, &wire_bytes, wire_whole)?;
+        kimi_wire(&mut parsed, &wire, &wire_bytes, wire_whole)?;
         let mut hash = Sha256::new();
         hash.update(revision.as_bytes());
         hash.update(&wire_bytes);
@@ -1196,7 +1206,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     if agent == Agent::ClaudeDesktop
         || (agent == Agent::Qoder && file.path.components().count() == 3)
     {
-        claude_branch(agent, &mut parsed, &buf, whole, &file.id)?;
+        project_branch(agent, &mut parsed, &buf, whole, &file.id, Some(&file.path))?;
         return Ok((parsed, revision));
     }
     if matches!(
@@ -1210,6 +1220,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     ) {
         parsed.native_prompt_count = whole_journal(&buf, whole).then_some(0);
     }
+    let mut workbuddy = visual_results::WorkBuddy::default();
     for record in records(&buf, whole) {
         let v = record?;
         let ty = field(&v, "type");
@@ -1230,27 +1241,37 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         match agent {
             Agent::Workbuddy | Agent::WorkbuddyAi if ty == Some("message") => {
                 if field(&v, "role") == Some("user") {
+                    workbuddy.new_prompt(&mut parsed);
+                    let blobs = visual_results::clipboard(&v["content"]);
                     let words = visible_parts(&v["content"])
                         .filter_map(workbuddy_prompt)
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if !words.trim().is_empty() || has_attachment(&v["content"]) {
+                    if !words.trim().is_empty()
+                        || has_attachment(&v["content"])
+                        || !blobs.is_empty()
+                    {
                         record_prompt(&mut parsed);
                     } else if visible_parts(&v["content"]).next().is_none() {
                         parsed.countable_history = false;
                     }
-                    push_media(
-                        &mut parsed,
-                        "user",
-                        &words,
-                        content_images(&v["content"]),
-                        at,
-                    );
+                    let mut turn = Turn::text("user", &words, at.unwrap_or_default());
+                    turn.images = content_images(&v["content"]);
+                    turn.attachments = blobs;
+                    if !words.trim().is_empty()
+                        || !turn.images.is_empty()
+                        || !turn.attachments.is_empty()
+                    {
+                        if parsed.title.is_none() {
+                            parsed.title = label(Some(&words));
+                        }
+                        parsed.turns.push(turn);
+                    }
                 } else {
                     message(&mut parsed, field(&v, "role"), &v["content"], at);
                 }
             }
-            Agent::Workbuddy | Agent::WorkbuddyAi => (),
+            Agent::Workbuddy | Agent::WorkbuddyAi => workbuddy.record(&mut parsed, &v),
             Agent::DeepseekHarness => {
                 if ty == Some("session/title") {
                     update_deepseek_title(&mut parsed.title, &file.id, &v);
@@ -1338,5 +1359,6 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             _ => return Err(UNSUPPORTED),
         }
     }
+    workbuddy.finish(&mut parsed);
     Ok((parsed, revision))
 }

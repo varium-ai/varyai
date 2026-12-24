@@ -618,6 +618,7 @@ pub(super) fn load(
         }
     }
     let mut image_budget = 24 * 1024 * 1024;
+    let mut deliveries = super::bosagent::Deliveries::default();
     for i in path {
         let row = &entries[i];
         let at = field(row, "timestamp");
@@ -656,6 +657,9 @@ pub(super) fn load(
                     content
                 };
                 message(&mut out, msg, content, at, export, key);
+                if agent == Agent::Bosagent && export.is_none() {
+                    deliveries.observe(msg, content, &mut out.turns[start..]);
+                }
                 if agent == Agent::Bosagent && msg["role"] == "user" {
                     for turn in &mut out.turns[start..] {
                         if turn.role == "user" {
@@ -894,6 +898,63 @@ pub(super) mod tests {
                 load(agent, root.path(), &home, &files.pop().unwrap(), None),
                 Err(STALE)
             ));
+        }
+    }
+
+    #[test]
+    fn visual_results_bosagent_projects_only_verified_deliveries() {
+        for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let profile = tmp.path().canonicalize().unwrap().join(edition);
+            let root = profile.join("runtime/sessions");
+            let dir = root.join("-project");
+            let cwd = profile.join("workspace/session");
+            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&cwd).unwrap();
+            let path = cwd.join("result.png");
+            let bytes = b"\x89PNG\r\n\x1a\nfixture";
+            fs::write(&path, bytes).unwrap();
+            let delivery = json!({"bosagent_resource_delivery":{"version":1,"files":[{"name":"result.png","path":path,"size":bytes.len(),"sha256":digest(bytes)}]}}).to_string();
+            let journal = dir.join("fixture.jsonl");
+            let mut rows = [
+                json!({"type":"session","version":3,"id":"session-id","cwd":cwd}),
+                json!({"type":"message","id":"u","message":{"role":"user","content":"Draw"}}),
+                json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","name":"deliver_resources","id":"c","arguments":{}}]}}),
+                json!({"type":"message","id":"r","parentId":"a","message":{"role":"toolResult","toolName":"deliver_resources","toolCallId":"c","isError":false,"content":[{"type":"text","text":delivery}]}}),
+                json!({"type":"message","id":"z","parentId":"r","message":{"role":"assistant","content":"Done"}}),
+            ];
+            save(&journal, &rows);
+            let home = store(&root).unwrap();
+            let (entries, _) = entries(Agent::Bosagent, &root, &home).unwrap();
+            let read = |export| {
+                let parsed = load(Agent::Bosagent, &root, &home, &entries[0], export)
+                    .unwrap()
+                    .0;
+                images::messages_with_assistant_roots(
+                    parsed.turns.into_iter(),
+                    std::slice::from_ref(&root),
+                    Some(&cwd),
+                    std::slice::from_ref(&cwd),
+                )
+            };
+            let messages = read(None);
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages[2].image_urls.len(), 1);
+            assert!(native::valid_image(&messages[2].image_urls[0]));
+            assert_eq!(messages[3].text, "Done");
+            assert!(read(Some(true)).iter().all(|m| m.images == 0));
+            fs::write(&path, b"\x89PNG\r\n\x1a\nchanged").unwrap();
+            let changed = read(None);
+            assert!(changed[2].image_urls.is_empty());
+            assert_eq!(changed[2].images, 1);
+            fs::write(&path, bytes).unwrap();
+            rows[3]["message"]["isError"] = json!(true);
+            save(&journal, &rows);
+            assert_eq!(read(None)[2].images, 0);
+            rows[3]["message"]["isError"] = json!(false);
+            rows[3]["message"]["toolCallId"] = json!("unpaired");
+            save(&journal, &rows);
+            assert_eq!(read(None)[2].images, 0);
         }
     }
 

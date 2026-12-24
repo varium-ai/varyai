@@ -1,5 +1,162 @@
 use super::*;
 
+#[tokio::test]
+async fn routed_stream_failure_keeps_category_and_usage_on_eof_and_drop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::Database;
+    use crate::proxy::pi::usage::{Collector, Job};
+    use crate::services::pi_routing::catalog::Protocol;
+    use rusqlite::OptionalExtension;
+
+    let db = Arc::new(Database::memory()?);
+    let store = Arc::new(trace::Store::default());
+    let cases = [
+        (
+            Protocol::Responses,
+            json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"synthetic-private"}}}),
+            400,
+            "context_length_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":"rate_limit_exceeded"}),
+            429,
+            "rate_limit_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
+            422,
+            "max_output_tokens",
+        ),
+        (
+            Protocol::Chat,
+            json!({"error":{"code":"synthetic-private","type":"insufficient_quota"}}),
+            429,
+            "insufficient_quota",
+        ),
+        (
+            Protocol::Anthropic,
+            json!({"type":"error","error":{"type":"overloaded_error"}}),
+            503,
+            "overloaded",
+        ),
+        (
+            Protocol::Gemini,
+            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}),
+            429,
+            "rate_limit_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":"proxy_processing_failed","message":"synthetic-private"}),
+            502,
+            "upstream_error",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":{"bad":"synthetic-private"}}),
+            502,
+            "upstream_error",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"response.failed","response":{"error":{"code":"proxy_processing_failed","type":"server_error"}}}),
+            500,
+            "dlp_restore_failed",
+        ),
+    ];
+    for app in crate::app_config::AppType::all() {
+        let actor = app.agent_id().as_str();
+        for (index, (protocol, event, status, category)) in cases.iter().enumerate() {
+            let started = Instant::now();
+            let trace = store.begin(actor, "group", "Synthetic", "ordered", started);
+            let id = trace.id.clone();
+            let mut observation = StreamObservation {
+                observer: Observer::default(),
+                trace,
+                collector: Collector::new(*protocol),
+                job: Some(Job {
+                    scope: None,
+                    classification: None,
+                    app_type: actor,
+                    db: db.clone(),
+                    request_id: id.clone(),
+                    provider_id: "synthetic".into(),
+                    request_model: "synthetic".into(),
+                    session_id: None,
+                    usage: Default::default(),
+                    latency_ms: 0,
+                    status: 200,
+                    streaming: true,
+                    error_message: None,
+                }),
+                started,
+                upstream_status: 200,
+                finished: false,
+            };
+            observation.observer.started = Some(started);
+            if *category == "dlp_restore_failed" {
+                use crate::proxy::security::restore_diagnostics::RestoreStage;
+                let signal = LocalFailure::default();
+                assert!(signal
+                    .set(StreamFailure::local(RestoreStage::TokenRestore))
+                    .is_ok());
+                observation.observer.local_failure = Some(signal);
+            }
+            let has_usage = index % 2 == 0;
+            if has_usage {
+                observation
+                    .collector
+                    .push(b"data: {\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}\n\n");
+            }
+            let mut bindings = Bindings::default();
+            observation.observer.push(
+                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}\n\n",
+                &mut bindings,
+                0,
+            );
+            assert!(!observation.observer.failed);
+            let frame = format!("data: {event}\n\n");
+            for chunk in frame.as_bytes().chunks(7) {
+                observation.observer.push(chunk, &mut bindings, 0);
+                observation.collector.push(chunk);
+            }
+            if has_usage {
+                observation.finish(502, trace::State::Failed);
+            }
+            drop(observation);
+            let route = store
+                .snapshot()
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or("missing route")?;
+            assert_eq!(route.status, Some(*status), "{actor} {category}");
+            let row = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let row = db.conn.lock().map_err(|_| "database busy")?.query_row(
+                        "SELECT status_code, error_message, output_tokens FROM proxy_request_logs
+                         WHERE request_id=?1 AND app_type=?2",
+                        [&id, actor],
+                        |r| Ok((r.get::<_, u16>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, u32>(2)?)),
+                    ).optional()?;
+                    if let Some(row) = row {
+                        return Ok::<_, Box<dyn std::error::Error>>(row);
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }).await??;
+            assert_eq!(row.0, *status);
+            assert!(
+                row.1 == Some(format!("stream:{category}:http=200")),
+                "unexpected failure category for {actor} {category}"
+            );
+            assert_eq!(row.2, if has_usage { 3 } else { 0 });
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn page_context_does_not_claim_a_tool_continuation() {
     let bindings = Bindings::default();
@@ -2445,4 +2602,271 @@ fn compaction_opaque_reasoning_stripper_covers_all_four_protocols_and_keeps_non_
         Protocol::Gemini,
         &idless_gemini
     ));
+}
+
+#[test]
+fn conversion_failure_reason_reports_static_missing_protocol_string_paths() {
+    use super::super::ProxyError;
+    assert_eq!(
+        conversion_failure_reason(&ProxyError::InvalidRequest(
+            "Missing protocol string".into()
+        )),
+        "missing_protocol_string"
+    );
+    for (message, expected) in [
+        (
+            "Missing protocol string: tools.type",
+            "missing_protocol_string:tools.type",
+        ),
+        (
+            "Missing protocol string: tools.function.name",
+            "missing_protocol_string:tools.function.name",
+        ),
+        (
+            "Missing protocol string: input.tool_search_output.call_id",
+            "missing_protocol_string:input.tool_search_output.call_id",
+        ),
+        (
+            "Missing protocol string: tool_choice.function.name",
+            "missing_protocol_string:tool_choice.function.name",
+        ),
+        (
+            "Missing protocol string: format.type",
+            "missing_protocol_string:format.type",
+        ),
+        ("Missing protocol string: synthetic-private-value", "other"),
+    ] {
+        assert_eq!(
+            conversion_failure_reason(&ProxyError::InvalidRequest(message.into())),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn pinned_fallback_chat_recovers_native_responses_after_cooldown_and_keeps_fallback_on_502(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct SecurityRuntimeRestore(crate::proxy::security::SecurityRuntimeConfig);
+    impl Drop for SecurityRuntimeRestore {
+        fn drop(&mut self) {
+            crate::proxy::security::runtime::set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _security =
+        SecurityRuntimeRestore((*crate::proxy::security::get_security_runtime()).clone());
+    crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    use crate::{
+        database::Database,
+        proxy::{server::ProxyServer, ProxyConfig},
+    };
+    use axum::{response::IntoResponse, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let responses_calls = Arc::new(AtomicUsize::new(0));
+    let chat_calls = Arc::new(AtomicUsize::new(0));
+    let responses_fail = Arc::new(AtomicBool::new(true));
+    let (rc, cc, rf) = (
+        responses_calls.clone(),
+        chat_calls.clone(),
+        responses_fail.clone(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/v1/responses",
+                post(move |Json(_body): Json<Value>| {
+                    rc.fetch_add(1, Ordering::SeqCst);
+                    let fail = rf.load(Ordering::SeqCst);
+                    async move {
+                        if fail {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(json!({"error":{"message":"synthetic upstream 502"}})),
+                            )
+                                .into_response();
+                        }
+                        Json(json!({
+                            "id": "resp-native",
+                            "model": "exact-model",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "native-ok"}]
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(_body): Json<Value>| {
+                    cc.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        Json(json!({
+                            "id": "chat-fallback",
+                            "object": "chat.completion",
+                            "model": "exact-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "chat-ok"},
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let group: RoutingGroup = serde_json::from_value(json!({
+        "id": "recover-proto", "name": "Synthetic recover", "revision": 0, "enabled": false,
+        "affinity": "strict",
+        "members": [{"id": "one", "providerId": "fixture", "modelId": "exact-model"}],
+        "defaultMemberId": "one", "fallbackMemberIds": [],
+        "intentRecognitionEnabled": false, "classifierTarget": null,
+        "classificationBudgetMs": 2000, "rules": []
+    }))?;
+    let make_upstream = |format: &str| {
+        let mut provider = crate::provider::Provider::with_id(
+            "fixture".into(),
+            "Synthetic upstream".into(),
+            json!({
+                "base_url": format!("http://{address}/v1"),
+                "api_key": "synthetic-key"
+            }),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            api_format: Some(format.into()),
+            ..Default::default()
+        });
+        provider
+    };
+    let native_scheduling = Arc::new(scheduling::Scheduling::new(false));
+    let chat_scheduling = Arc::new(scheduling::Scheduling::new(false));
+    let targets = vec![
+        Target {
+            fixed_effort: None,
+            provider_id: "fixture".into(),
+            model: "exact-model".into(),
+            upstream: Some(make_upstream("openai_responses")),
+            effort: Default::default(),
+            url: format!("http://{address}/v1/responses")
+                .parse()
+                .expect("fixture URL"),
+            headers: Default::default(),
+            official: false,
+            credentials: None,
+            scheduling: native_scheduling.clone(),
+        },
+        Target {
+            fixed_effort: None,
+            provider_id: "fixture".into(),
+            model: "exact-model".into(),
+            upstream: Some(make_upstream("openai_chat")),
+            effort: Default::default(),
+            url: format!("http://{address}/v1/chat/completions")
+                .parse()
+                .expect("fixture URL"),
+            headers: Default::default(),
+            official: false,
+            credentials: None,
+            scheduling: chat_scheduling,
+        },
+    ];
+    let runtime = Arc::new(Runtime::default());
+    let token = runtime.install(
+        Session {
+            group: group.clone(),
+            targets,
+            classifier: None,
+            client: reqwest::Client::builder().no_proxy().build()?,
+            created: Instant::now(),
+            bindings: Arc::default(),
+        },
+        None,
+    )?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        Arc::new(Database::memory()?),
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let url = format!("http://127.0.0.1:{}/intent/v1/responses", info.port);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let send = |body: Value| {
+        let client = client.clone();
+        let url = url.clone();
+        let token = token.clone();
+        async move {
+            client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("session_id", "synthetic-session-recover")
+                .json(&body)
+                .send()
+                .await
+        }
+    };
+
+    // 1. Native Responses 502 -> falls back to Chat (200) and pins session to Chat.
+    let r1 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 1"}]})).await?;
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 1);
+
+    // 2. While Responses is still cooling, stays on Chat without retrying Responses.
+    let r2 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 2"}]})).await?;
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 2);
+
+    // 3. Cooldown expires, Responses still returns 502 -> retries Responses once, falls back to Chat (200).
+    native_scheduling.succeeded();
+    let r3 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 3"}]})).await?;
+    assert_eq!(r3.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 3);
+
+    // 4. Mid-tool-loop (ends with function_call_output): stays on Chat even when Responses is not cooling.
+    native_scheduling.succeeded();
+    let r4 = send(json!({
+        "model": group.alias(),
+        "input": [
+            {"type":"message","role":"user","content":"turn 3"},
+            {"type":"function_call","call_id":"call-1","name":"echo","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call-1","output":"ok"}
+        ]
+    }))
+    .await?;
+    assert_eq!(r4.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    // 5. Cooldown expires and Responses is healthy again -> recovers to native Responses on a new user turn.
+    responses_fail.store(false, Ordering::SeqCst);
+    let r5 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 5"}]})).await?;
+    assert_eq!(r5.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    // 6. Next turn remains on native Responses (no more Chat fallback).
+    let r6 = send(json!({"model": group.alias(), "input": [{"type":"message","role":"user","content":"turn 6"}]})).await?;
+    assert_eq!(r6.status(), StatusCode::OK);
+    assert_eq!(responses_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(chat_calls.load(Ordering::SeqCst), 4);
+
+    server.stop().await?;
+    task.abort();
+    Ok(())
 }

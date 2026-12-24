@@ -1,5 +1,86 @@
 # Agent feature coverage
 
+## Images in native conversation results (2026-12-24)
+
+Pre-implementation review covers APP_IDS, both connection and client APPS lists,
+and the [per-Agent entry and adapter matrix](2026-12-18-history-image-preview.md#agent-coverage).
+Each native row uses the same granted transcript view on macOS and Windows.
+Exercise images in grouped tool records, standalone animated SVGs, unavailable
+previews and revoked access for every row. GLM has gateway history only.
+
+| Agent and entry | Native data and runtime | Preview and verification plan |
+| --- | --- | --- |
+| Claude CLI and Desktop Code / Cowork | Active branch assistant visualization calls and Cowork output cards | Isolated animated SVG between replies, scoped output files, repeated calls |
+| WorkBuddy China Desktop / CLI | Journal function calls, presented files and clipboard blobs | Show delivered images below the final reply per prompt. Check repeated filenames, file-only replies, clipboard images, inline widgets and failed records. |
+| WorkBuddy AI international Desktop / CLI | Same journal in its own store | Run the same ordering and visibility checks against the international store. |
+| BosAgent legacy, China and global | Active Pi branch, registered result files | Workspace, digest, size and type checks per edition, missing file fallback |
+| Pi, OMP, Grok Build | Existing native tool result attachments | Render images beside collapsed records |
+| Doubao Work Desktop | Account history, completed file operation with a visible image layout | Restrict SVG outputs to local chat folders, check user, tool-only and traversal cases |
+| T3 Code Desktop | Current and legacy SQLite threads, project and worktree bindings | Resolve local file links against the selected worktree or project and cover older schemas |
+| Kimi Code Desktop and CLI | Main wire prompts, visible content and paired ReadMediaFile results on macOS and Windows | Resolve session media identifiers against the owning media index. Check uploads, tool previews in order, missing files, mismatched metadata, failed calls, sibling agents and malformed paths. |
+| Remaining native rows in the linked matrix | Existing visible message and image adapters | Shared preview and consent regressions per identity |
+
+Assistant links and inline filenames resolve inside the current project. The renderer suite covers all native identities. The macOS visual check opened a pelican SVG in the Vary AI transcript for 15 entries across the development builds used during this investigation. It covered the rendered image and enlarged preview. Animation timing remains unverified.
+
+| macOS entry | Native observation |
+| --- | --- |
+| Claude Code, Claude Desktop Cowork | XML code preview and presented SVG opened. The Cowork record showed one attachment after the store selection fix. |
+| Codex CLI, Grok Build, OpenCode CLI, Pi, DeepSeek Harness | Opened the rendered images. Pi and DeepSeek were checked again after namespace and relative path fixes. |
+| WorkBuddy China and WorkBuddy AI international desktops | Reopened both pelican conversations on macOS and scrolled to the bottom. Each delivered SVG appeared once below the final paragraph. The China clipboard conversation also exposed both attachments. |
+| BosAgent China | Verified the exact pelican prompt and its delivered SVG in the existing thread. Three successive frames of the enlarged Vary AI preview showed moving pedals, wheel spokes and clouds. A separate request failed at the provider. A fresh session reached the mandatory 0.3.16 update prompt before submission. The earlier calculator PNG also opened in the enlarged preview. |
+| Qoder CN, Kimi Code Desktop, ZCode | Opened the generated SVG. Kimi recorded a later request failure. |
+| Kimi Code Desktop raster images | In a separate macOS session, uploaded a yellow bird and displayed prepared yellow and red PNGs. The two reads completed in reverse order. Vary AI opened all three previews in the client's order. The original reported session, CLI and Windows require native verification. |
+| Doubao Work, T3 Code Desktop | Opened the same conversations again after fixing the file card and project directory lookup. Doubao required full conversation sync with the signed-in client running in audit mode. |
+| TRAE China and international, Qwen Code, OpenClaw | Both TRAE providers reported unavailable service. Qwen timed out twice. OpenClaw produced no matching preview on retry. |
+| OpenCode Desktop, Gemini CLI, Hermes, OMP | Desktop stayed on the launch screen twice. Gemini lacked authentication in the CLI environment. Hermes and OMP lacked working standalone installations. |
+
+All other variants, including separate CLI editions, and Windows still require native verification. GLM has no native transcript. The working tree at the final check was based on b222b6003 on macOS 15.3.1 arm64 with Rust 1.98.1, Node 24.11.0 and pnpm 10.12.3. The frontend checks passed (typecheck, renderer build, Prettier and 5,365 unit tests). After the Kimi fix the history library passed 427 tests with 6 ignored. All 17 Doubao helper checks passed. Cargo check and history crate formatting passed. Full workspace tests, Clippy, dependency audit and CI remain pending.
+
+## Routed stream accounting and protected Responses errors (2026-12-24)
+
+The pre-implementation inventory covers `APP_IDS`, `AppType::all()`, both backend `APPS` registries and native routes. On macOS and Windows, routed Chat, Responses, Messages and Gemini streams share the observer, usage queue and localized request log. The status cell shows the category and initial HTTP status. The protected Responses adapter returns checked upstream error fields to the Agent and withholds pending tools. Native Chat, Messages and Gemini have separate error adapters. Dedicated transports outside the group observer, including standalone Pi and Qoder accounting, retain their own reporting paths. OMP has history only.
+
+Each shared fixture result covers synthetic Responses admission and the routed observer with that actor identity. Native desktop and CLI verification is pending for every row on both platforms.
+
+| Agent / edition | Entry and native adapter | Runtime and UI | Synthetic check |
+| --- | --- | --- | --- |
+| Codex CLI / Desktop | Direct, intent, official Responses | Responses error in Agent | Shared fixture and official loopback passed |
+| T3 Code | Connection Responses | Responses error in Agent | Shared fixture passed |
+| Grok Build | Dedicated Responses and Chat | Protected Responses when admitted | Shared fixture passed |
+| Pi | Pi gateway, Responses / Chat / Messages | Protected Responses when admitted | Shared fixture passed |
+| Trae CN | Provider relay, Responses / Chat | Protected Responses when admitted | Shared fixture passed |
+| Trae international | Provider relay, Responses / Chat | Protected Responses when admitted | Shared fixture passed |
+| Claude Code CLI | Messages | Shared Responses only | Shared fixture passed |
+| Claude Desktop | Desktop gateway, Messages | Shared Responses only | Shared fixture passed |
+| Gemini CLI | Gemini native | Shared Responses only | Shared fixture passed |
+| OpenCode CLI / Desktop | Connection Chat | Shared Responses only | Shared fixture passed |
+| OpenClaw | Connection Chat | Shared Responses only | Shared fixture passed |
+| Hermes CLI / Desktop | Chat / Messages | Shared Responses only | Shared fixture passed |
+| WorkBuddy CN | Connection Chat | Shared Responses only | Shared fixture passed |
+| WorkBuddy AI | Connection Chat | Shared Responses only | Shared fixture passed |
+| Qoder | Custom gateway | Shared Responses only | Shared fixture passed |
+| Doubao Work | Native integration | Shared Responses only | Shared fixture passed |
+| Kimi Code | Agent client | Shared Responses only | Shared fixture passed |
+| Qwen Code | Agent client | Shared Responses only | Shared fixture passed |
+| ZCode | Agent client | Shared Responses only | Shared fixture passed |
+| DeepSeek Harness | Agent client | Shared Responses only | Shared fixture passed |
+| GLM | Agent client | Shared Responses only | Shared fixture passed |
+| BosAgent legacy / CN / global | Connection Chat | Shared Responses only | Shared fixture passed |
+| OMP | Native history | History only | No managed route |
+
+Local working tree over `ebaf460a1`, macOS 15.3.1 arm64, Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. The two `protected_responses_stream_errors` tests cover disabled admission, enabled error projection, conflicting terminal status, protected tool buffering, safe fields, and fallback with unavailable safety metadata. The official Codex loopback fixture uses a synthetic server and a dynamic port. The group loopback verifies masked outbound requests, checked context-limit errors and malformed stream events through SQLite. The observer matrix covers nine events per actor, early close, EOF, token retention and attempted spoofing. Fault injection in the restoration lifecycle verifies local token failure classification and withheld tool calls. RequestLogTable tests cover localized categories, initial HTTP status and legacy rows. Windows, Linux, WSL2 and native desktop/CLI acceptance are pending.
+
+## Responses-to-IR compatibility and safe missing-field diagnostics (2026-12-24)
+
+Pre-implementation scope: shared protocol bridge parser (`varyai-protocol-bridge/src/protocol_bridge/ir/parse.rs`) and intent conversion diagnostics (`varyai-backend/src/proxy/intent/mod.rs`) used across all Agents routed through IR conversion on macOS and Windows. Authoritative inventory checked against `src/config/appConfig.tsx` (`APP_IDS`) and backend connection registries.
+
+| Agents / routes | Entry point | Behavior change | Verification |
+| --- | --- | --- | --- |
+| Codex (CLI / Desktop) | `/backend-api/codex/responses`, `/intent/v1/responses`, `/v1/responses` | Standalone `function_call_output` / `custom_tool_call_output` without `call_id` (absent, `null`, or `""`) map to user-scoped `Tool context` messages without fabricating IDs or elevating role; empty/missing image URLs are skipped; missing/null `text` or `refusal` defaults to `""`; nameless `function_call` / `custom_tool_call` and their paired results are dropped; remaining `missing_protocol_string` errors emit static schema paths only | Synthetic parser + diagnostic tests |
+| T3 Code, Claude Code, Claude Desktop, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, OMP, WorkBuddy CN/AI, Qoder, Doubao Work, Trae CN/intl, Kimi Code, Qwen Code, ZCode, DeepSeek Harness, BosAgent, GLM | Any shared IR conversion route (`Responses`, `Chat`, `Anthropic`, `Gemini`) | Shared `ir::parse` change applies to Responses inputs across Agents; remaining `required_string` errors in `Chat`, `Responses`, `Anthropic`, and `Gemini` now emit static schema-path reasons (`missing_protocol_string:<path>`) with zero request plaintext | Shared parser/diagnostic tests; per-Agent native live acceptance pending |
+
+Unchanged security boundaries: `codex_chat_common::is_unsolicited_page_context()` remains narrow for replay/classification/reversible DLP; malformed field types (e.g., non-string `call_id`, `url`, `text`, or `name`) still fail with static type errors; diagnostic reasons are compile-time static literals and never echo payload values.
+
 ## Live macOS history check and Doubao image delimiters (2026-12-23)
 
 These results supersede the earlier synthetic-only status for the specific

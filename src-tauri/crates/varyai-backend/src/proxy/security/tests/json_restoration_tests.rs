@@ -56,6 +56,7 @@ fn fixture(budget: &PayloadBudget, raw: &str) -> (DlpTokenStore, DlpPreparedAtte
         native_protocol: None,
         native_original: None,
         native_error_safety: None,
+        stream_failure: None,
         sse_evidence: std::sync::Mutex::new(None),
     };
     (store, attempt, token)

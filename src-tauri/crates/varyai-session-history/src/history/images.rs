@@ -10,6 +10,179 @@ use std::{
 const MAX_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_PAGE: usize = 24 * 1024 * 1024;
 
+// Keep references out of the serialized transcript. Resolve only the requested
+// page, after access checks, using the owning session's directory capability.
+#[derive(Clone, Debug)]
+pub(super) enum Attachment {
+    Kimi {
+        media: PathBuf,
+        id: String,
+    },
+    Project(PathBuf),
+    Cowork(PathBuf),
+    Delivery {
+        path: PathBuf,
+        hash: String,
+        size: u64,
+    },
+    Clipboard {
+        hash: String,
+        mime: String,
+        size: u64,
+    },
+}
+
+pub(super) fn image_path(path: &Path) -> bool {
+    is_raster_extension(path) || is_svg_extension(path)
+}
+
+fn scoped_file(root: &Path, relative: &Path) -> Option<cap_std::fs::File> {
+    use super::sources::pi;
+    use std::path::Component;
+    let mut dir = store(root).ok()?;
+    let mut parts = relative.components();
+    let Component::Normal(name) = parts.next_back()? else {
+        return None;
+    };
+    for part in parts {
+        let Component::Normal(folder) = part else {
+            return None;
+        };
+        dir = pi::child(&dir, Path::new(folder)).ok()?;
+    }
+    pi::regular(&dir, Path::new(name)).ok()
+}
+
+fn project_relative<'a>(path: &'a Path, cwd: &Path) -> Option<&'a Path> {
+    if !crate::access::is_local_absolute(cwd) || cwd.parent().is_none() {
+        return None;
+    }
+    if path.is_absolute() {
+        path.strip_prefix(cwd).ok()
+    } else {
+        Some(path.strip_prefix(".").unwrap_or(path))
+    }
+}
+
+// Kimi's display name and original path are not storage keys. Only the
+// session's own index can bind a wire identifier to a raster file.
+fn kimi_raster(root: &Path, media: &Path, id: &str) -> Option<(PathBuf, &'static str)> {
+    let token = id.strip_prefix("f_")?;
+    let valid = match token.len() {
+        36 => uuid::Uuid::parse_str(token).is_ok(),
+        64 => token.bytes().all(|b| b.is_ascii_hexdigit()),
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    let index = media.join("meta").join(format!("{id}.json"));
+    let file = scoped_file(root, &index)?;
+    if file.metadata().ok()?.len() > 16384 {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_reader(file.take(16385)).ok()?;
+    if meta["version"] != 1 {
+        return None;
+    }
+    let key = meta["key"].as_str()?;
+    let mime = match (key.strip_prefix(id)?, meta["mediaType"].as_str()?) {
+        (".png", "image/png") => "image/png",
+        (".jpg" | ".jpeg", "image/jpeg") => "image/jpeg",
+        (".gif", "image/gif") => "image/gif",
+        (".webp", "image/webp") => "image/webp",
+        _ => return None,
+    };
+    Some((media.join(key), mime))
+}
+
+impl Attachment {
+    pub(super) fn resolve(
+        &self,
+        roots: &[PathBuf],
+        cwd: Option<&Path>,
+        remaining: &mut usize,
+    ) -> Option<String> {
+        if *remaining == 0 {
+            return None;
+        }
+        let mut expected_mime = None;
+        let (base, relative, integrity) = match self {
+            Self::Kimi { media, id } => {
+                let root = roots.first()?.as_path();
+                let (relative, mime) = kimi_raster(root, media, id)?;
+                expected_mime = Some(mime);
+                (root, relative, None)
+            }
+            Self::Clipboard { hash, mime, size } => {
+                expected_mime = Some(mime.as_str());
+                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let ext = match mime.as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => return None,
+                };
+                let path = PathBuf::from("blobs")
+                    .join(&hash[..2])
+                    .join(format!("{hash}.{ext}"));
+                (roots.first()?.as_path(), path, Some((hash, *size)))
+            }
+            Self::Cowork(relative) => (roots.first()?.as_path(), relative.clone(), None),
+            Self::Project(path) => (cwd?, project_relative(path, cwd?)?.to_owned(), None),
+            Self::Delivery { path, hash, size } => {
+                let base = cwd?;
+                let profile = roots.first()?.parent()?.parent()?;
+                let workspace = profile.join("workspace");
+                if !crate::access::is_local_absolute(base)
+                    || base.parent()?.canonicalize().ok()? != workspace
+                {
+                    return None;
+                }
+                let rel = project_relative(path, base)?;
+                (
+                    profile,
+                    PathBuf::from("workspace").join(base.file_name()?).join(rel),
+                    Some((hash, *size)),
+                )
+            }
+        };
+        if !image_path(&relative) {
+            return None;
+        }
+        let mut file = scoped_file(base, &relative)?;
+        let size = file.metadata().ok()?.len();
+        if size == 0
+            || size > MAX_IMAGE.min(*remaining) as u64
+            || integrity.is_some_and(|(_, n)| n != size)
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.by_ref().take(size + 1).read_to_end(&mut bytes).ok()?;
+        *remaining = remaining.saturating_sub(bytes.len());
+        if bytes.len() as u64 != size
+            || integrity.is_some_and(|(hash, _)| super::digest(&bytes) != *hash)
+        {
+            return None;
+        }
+        let url = if is_svg_extension(&relative) {
+            super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?)?
+        } else {
+            let mime = native::sniff_raster_mime(&bytes)?;
+            if expected_mime.is_some_and(|expected| expected != mime) {
+                return None;
+            }
+            format!("data:{mime};base64,{}", STANDARD.encode(&bytes))
+        };
+        *remaining = remaining.checked_sub(url.len().saturating_sub(bytes.len()))?;
+        Some(url)
+    }
+}
+
 fn marker_path(marker: &str) -> Option<&str> {
     let rest = marker.strip_prefix("<image name=[Image #")?;
     let (number, rest) = rest.split_once("] path=\"")?;
@@ -380,7 +553,8 @@ pub(super) fn resolve_markdown_images(
 ) -> (String, Vec<String>) {
     let assistant = !matches!(source, MarkdownSource::DoubaoAccount { assistant: false });
     let encoded = matches!(source, MarkdownSource::DoubaoAccount { .. }) && text.contains("!&#91;");
-    if !(encoded || assistant && text.contains("![")) {
+    if !(encoded || assistant && (text.contains("![") || text.contains("](") || text.contains('`')))
+    {
         return (text.to_owned(), Vec::new());
     }
     let bytes = text.as_bytes();
@@ -390,6 +564,7 @@ pub(super) fn resolve_markdown_images(
     let mut at_line_start = true;
     let mut fence: Option<(u8, usize)> = None;
     let mut inline_ticks = 0usize;
+    let mut references = std::collections::HashSet::new();
 
     while i < bytes.len() {
         if at_line_start {
@@ -422,6 +597,11 @@ pub(super) fn resolve_markdown_images(
 
         if bytes[i] == b'`' {
             let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            if assistant && inline_ticks == 0 && run == 1 {
+                if let Some((name, _)) = text[i + 1..].split_once('`') {
+                    project_reference(name, cwd, remaining, &mut references, &mut urls);
+                }
+            }
             out.push_str(&text[i..i + run]);
             i += run;
             at_line_start = false;
@@ -431,6 +611,12 @@ pub(super) fn resolve_markdown_images(
                 inline_ticks = 0;
             }
             continue;
+        }
+
+        if assistant && inline_ticks == 0 && bytes[i..].starts_with(b"](") {
+            if let Some((dest, _)) = text[i + 2..].split_once(')') {
+                project_reference(dest, cwd, remaining, &mut references, &mut urls);
+            }
         }
 
         if encoded && inline_ticks == 0 && bytes[i] == b'!' {
@@ -510,6 +696,30 @@ pub(super) fn resolve_markdown_images(
     (out, urls)
 }
 
+fn project_reference(
+    raw: &str,
+    cwd: Option<&Path>,
+    remaining: &mut usize,
+    seen: &mut std::collections::HashSet<PathBuf>,
+    urls: &mut Vec<String>,
+) {
+    let Some(cwd) = cwd else { return };
+    if seen.len() >= 16 || raw.len() > 4096 || raw.contains(['\n', '\r']) {
+        return;
+    }
+    let Some(path) = markdown_local_path(raw) else {
+        return;
+    };
+    let Some(relative) = project_relative(&path, cwd) else {
+        return;
+    };
+    if seen.insert(relative.to_owned()) {
+        if let Some(url) = Attachment::Project(path).resolve(&[], Some(cwd), remaining) {
+            urls.push(url);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> Vec<Message> {
     messages_with_assistant_roots(turns, roots, None, &[])
@@ -522,12 +732,14 @@ pub(super) fn messages_with_assistant_roots(
     assistant_image_roots: &[PathBuf],
 ) -> Vec<Message> {
     let mut remaining = MAX_PAGE;
+    let mut presented = std::collections::HashSet::new();
     turns
         .map(|turn| {
             let mut text = turn.text;
             let mut paths = Vec::new();
             let mut markdown_urls = Vec::new();
             if turn.role == "user" {
+                presented.clear();
                 let direct_images = turn.direct_codex_content.then_some(turn.images.len());
                 if let Some((body, attachments)) = envelope(&text, direct_images) {
                     paths = attachments.iter().map(|path| (*path).to_owned()).collect();
@@ -535,7 +747,10 @@ pub(super) fn messages_with_assistant_roots(
                 } else if let Some(end) = turn.inline_body_end {
                     text.truncate(end);
                 }
-            } else if turn.role == "assistant" {
+            } else if turn.role == "assistant"
+                && turn.tool.is_none()
+                && !text.starts_with("[Historical tool ")
+            {
                 let (rewritten, resolved) = resolve_markdown_images(
                     &text,
                     MarkdownSource::Assistant,
@@ -584,7 +799,19 @@ pub(super) fn messages_with_assistant_roots(
                     missing += 1;
                 }
             }
-            urls.extend(markdown_urls);
+            for attachment in &turn.attachments {
+                if let Some(url) = attachment.resolve(roots, cwd, &mut remaining) {
+                    if allow_svg {
+                        presented.insert(super::digest(url.as_bytes()));
+                    }
+                    urls.push(url);
+                } else {
+                    missing += 1;
+                }
+            }
+            urls.extend(markdown_urls.into_iter().filter(|url| {
+                presented.is_empty() || !presented.contains(&super::digest(url.as_bytes()))
+            }));
             Message {
                 role: turn.role,
                 text: text.chars().take(65536).collect(),
@@ -593,6 +820,16 @@ pub(super) fn messages_with_assistant_roots(
             }
         })
         .collect()
+}
+
+// Session-relative attachments belong to the store that supplied the journal.
+pub(super) fn session_roots(selected: &Path, primary: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut native = vec![selected.to_owned()];
+    if primary != selected {
+        native.push(primary.to_owned());
+    }
+    native.extend(extra.iter().filter(|root| *root != selected).cloned());
+    roots(&native)
 }
 
 pub(super) fn roots(native: &[PathBuf]) -> Vec<PathBuf> {

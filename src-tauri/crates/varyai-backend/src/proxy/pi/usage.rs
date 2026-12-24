@@ -137,7 +137,11 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
                     .clone()
                     .unwrap_or_else(|| job.request_model.clone());
                 let id = job.request_id;
-                if let Some(error_message) = job.error_message {
+                if let Some(error_message) = job
+                    .error_message
+                    .as_ref()
+                    .filter(|_| !job.usage.has_billable_tokens())
+                {
                     if logger
                         .log_error_with_request_model(
                             id,
@@ -146,7 +150,7 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
                             model,
                             job.request_model,
                             job.status,
-                            error_message,
+                            error_message.clone(),
                             job.latency_ms,
                             job.streaming,
                             job.session_id,
@@ -167,6 +171,7 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
                     model.clone()
                 };
                 if logger
+                    .with_stream_error(job.error_message)
                     .log_with_calculation(
                         id,
                         job.provider_id,

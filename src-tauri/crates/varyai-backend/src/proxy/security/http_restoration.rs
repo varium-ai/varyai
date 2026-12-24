@@ -153,7 +153,7 @@ pub struct DlpHttpRequest {
     authority: RequestAuthority,
     runtime: SecurityRuntimeConfig,
     restore_rules: StoreVec<StoreText>,
-    source_body: PayloadJson,
+    source_body: std::sync::Arc<PayloadJson>,
     pretokenized: bool,
     native_protocol: Option<crate::proxy::protocol_bridge::Protocol>,
     endpoint_is_compact: bool,
@@ -231,6 +231,7 @@ pub struct DlpPreparedAttempt {
     native_protocol: Option<crate::proxy::protocol_bridge::Protocol>,
     native_original: Option<native_chat::OriginalCapture>,
     native_error_safety: Option<super::upstream_error::NativeErrorSafety>,
+    pub(crate) stream_failure: Option<crate::proxy::usage::stream_failure::LocalFailure>,
     sse_evidence: std::sync::Mutex<Option<PreparedSseEvidence>>,
 }
 impl DlpPreparedAttempt {
@@ -1907,7 +1908,7 @@ fn admit_http_request_for_actor(
                         authority,
                         runtime: (*snapshot.runtime).clone(),
                         restore_rules: rules_copy,
-                        source_body: pretokenized_body,
+                        source_body: pretokenized_body.into(),
                         pretokenized: true,
                         native_protocol: None,
                         endpoint_is_compact,
@@ -1929,7 +1930,7 @@ fn admit_http_request_for_actor(
             authority,
             runtime: (*snapshot.runtime).clone(),
             restore_rules: rules_copy,
-            source_body,
+            source_body: source_body.into(),
             pretokenized: false,
             native_protocol: None,
             endpoint_is_compact,
@@ -2174,6 +2175,24 @@ impl DlpHttpRequest {
         sent_credentials: Option<&super::upstream_error::ErrorCredentials>,
     ) -> Result<(), DlpForwardError> {
         if attempt.native_protocol.is_none() {
+            // An optional error projection must never reject a successful request.
+            // Defer indexing long conversations until an actual failure arrives.
+            if !attempt.endpoint_is_compact && self.source_body.as_value()["stream"] == true {
+                attempt.native_error_safety = sent_credentials.and_then(|sent| {
+                    super::upstream_error::NativeErrorSafety::prepare_responses(
+                        super::upstream_error::ErrorSafetyContext {
+                            runtime: &self.runtime,
+                            request: &Value::Null,
+                            provider,
+                            credentials,
+                            sent_credentials: Some(sent),
+                            budget: self.authority.budget(),
+                        },
+                        self.source_body.clone(),
+                    )
+                    .ok()
+                });
+            }
             return Ok(());
         }
         if sent_credentials.is_none() {
@@ -2825,6 +2844,7 @@ impl DlpHttpRequest {
                     native_protocol: None,
                     native_original: None,
                     native_error_safety: None,
+                    stream_failure: None,
                     sse_evidence: std::sync::Mutex::new(None),
                 },
                 input_owner,
@@ -3703,7 +3723,7 @@ impl DlpPreparedAttempt {
     }
 
     pub async fn restore_client_http_response(
-        self,
+        mut self,
         response: Response,
         mode: ArgumentNormalizationMode,
         evidence: Option<std::sync::Arc<std::sync::Mutex<UpstreamSseEvidenceTracker>>>,
@@ -3759,6 +3779,8 @@ impl DlpPreparedAttempt {
                     return build_codex_restore_error_response_at(error, RestoreStage::SseInit)
                 }
             };
+            let error_safety = self.native_error_safety.take();
+            let failure_signal = self.stream_failure.take();
             let restorer = match self.into_sse_restorer_with_inspection(
                 parts.status.as_u16(),
                 mode,
@@ -3775,7 +3797,7 @@ impl DlpPreparedAttempt {
             return Response::from_parts(
                 parts,
                 Body::from_stream(retain_stream_owner(
-                    wrap_sse_stream_with_restoration_and_evidence(stream, restorer, evidence),
+                    restore_sse_stream(stream, restorer, evidence, error_safety, failure_signal),
                     (upstream_owner, early_inspection),
                 )),
             );
@@ -4215,18 +4237,37 @@ where
 
 pub fn wrap_sse_stream_with_restoration_and_evidence<S>(
     upstream_stream: S,
-    mut restorer: SseRestorationState,
+    restorer: SseRestorationState,
     evidence: Option<std::sync::Arc<std::sync::Mutex<UpstreamSseEvidenceTracker>>>,
 ) -> std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
 where
     S: Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
 {
+    restore_sse_stream(upstream_stream, restorer, evidence, None, None)
+}
+
+pub(super) fn restore_sse_stream<S>(
+    upstream_stream: S,
+    mut restorer: SseRestorationState,
+    evidence: Option<std::sync::Arc<std::sync::Mutex<UpstreamSseEvidenceTracker>>>,
+    mut error_safety: Option<super::upstream_error::NativeErrorSafety>,
+    failure_signal: Option<crate::proxy::usage::stream_failure::LocalFailure>,
+) -> std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+{
     Box::pin(async_stream::stream! {
+        let failure_frame = |error, stage| {
+            if let Some(signal) = &failure_signal {
+                let _ = signal.set(crate::proxy::usage::stream_failure::StreamFailure::local(stage));
+            }
+            responses_adapter::failed_sse_frame_at(error, stage)
+        };
         tokio::pin!(upstream_stream);
         let mut frame = match PayloadBuffer::new(restorer.payload_budget(), isize::MAX as usize) {
             Ok(buffer) => buffer,
             Err(_) => {
-                yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseInit));
+                yield Ok(failure_frame(RestoreError::RestoreFailed, RestoreStage::SseInit));
                 return;
             }
         };
@@ -4238,7 +4279,7 @@ where
                     .and_then(|tracker| LentSseInspection::lend(&mut restorer, tracker)) {
                     Ok(lent) => Some(lent),
                     Err(error) => {
-                        yield Ok(responses_adapter::failed_sse_frame_at(error, RestoreStage::CompletionEvidence));
+                        yield Ok(failure_frame(error, RestoreStage::CompletionEvidence));
                         return;
                     }
                 }
@@ -4246,7 +4287,7 @@ where
             let next = upstream_stream.next().await;
             if let Some(lent) = lent {
                 if let Err(error) = lent.reclaim(&mut restorer) {
-                    yield Ok(responses_adapter::failed_sse_frame_at(error, RestoreStage::CompletionEvidence));
+                    yield Ok(failure_frame(error, RestoreStage::CompletionEvidence));
                     return;
                 }
             }
@@ -4254,7 +4295,7 @@ where
             let chunk = match chunk_res {
                 Ok(chunk) => chunk,
                 Err(_) => {
-                    yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseRead));
+                    yield Ok(failure_frame(RestoreError::RestoreFailed, RestoreStage::SseRead));
                     return;
                 }
             };
@@ -4263,7 +4304,7 @@ where
                 let end = chunk[offset..].iter().position(|&byte| byte == b'\n')
                     .map_or(chunk.len(), |pos| offset + pos + 1);
                 if frame.append(&chunk[offset..end]).is_err() {
-                    yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseFrame));
+                    yield Ok(failure_frame(RestoreError::RestoreFailed, RestoreStage::SseFrame));
                     return;
                 }
                 offset = end;
@@ -4279,16 +4320,16 @@ where
                 let block = match std::str::from_utf8(frame.as_slice()) {
                     Ok(block) => block,
                     Err(_) => {
-                        yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseFrame));
+                        yield Ok(failure_frame(RestoreError::RestoreFailed, RestoreStage::SseFrame));
                         return;
                     }
                 };
                 if let Err(error) = restorer.observe_native_input(block) {
-                    yield Ok(responses_adapter::failed_sse_frame_at(error, RestoreStage::CompletionEvidence));
+                    yield Ok(failure_frame(error, RestoreStage::CompletionEvidence));
                     return;
                 }
                 if let Err(error) = verifier.observe_block(block) {
-                    yield Ok(responses_adapter::failed_sse_frame_at(error, RestoreStage::CompletionEvidence));
+                    yield Ok(failure_frame(error, RestoreStage::CompletionEvidence));
                     return;
                 }
                 match restorer.process_sse_block(block) {
@@ -4303,7 +4344,17 @@ where
                         let error = evidence.as_ref().and_then(|tracker| tracker.lock().ok()
                             .and_then(|guard| guard.has_unsupported_carrier().then_some(RestoreError::RestoreUnsupported)))
                             .unwrap_or(err);
-                        yield Ok(responses_adapter::failed_sse_frame_at(error, restorer.failure_stage()));
+                        if error == RestoreError::RestoreFailed {
+                            if let Some(event) = restorer.take_upstream_failure() {
+                                if let Some(safe) = super::upstream_error::responses_failure_frame(
+                                    event.as_value(), error_safety.take(),
+                                ) {
+                                    yield Ok(safe);
+                                    return;
+                                }
+                            }
+                        }
+                        yield Ok(failure_frame(error, restorer.failure_stage()));
                         return;
                     }
                 }
@@ -4311,7 +4362,7 @@ where
         }
         // EOF is not an SSE delimiter and cannot authorize an unfinished event.
         if !frame.is_empty() {
-            yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseEof));
+            yield Ok(failure_frame(RestoreError::RestoreFailed, RestoreStage::SseEof));
             return;
         }
         let checked_original = match evidence {
@@ -4322,14 +4373,14 @@ where
         let original = match checked_original {
             Ok(original) => original,
             Err(error) => {
-                yield Ok(responses_adapter::failed_sse_frame_at(error, RestoreStage::CompletionEvidence));
+                yield Ok(failure_frame(error, RestoreStage::CompletionEvidence));
                 return;
             }
         };
         let proof = match verifier.finish(&restorer, original) {
             Ok(proof) => proof,
             Err((error, stage)) => {
-                yield Ok(responses_adapter::failed_sse_frame_at(error, stage));
+                yield Ok(failure_frame(error, stage));
                 return;
             }
         };
@@ -4340,7 +4391,7 @@ where
                     yield item;
                 }
             }
-            Err((error, stage)) => yield Ok(responses_adapter::failed_sse_frame_at(error, stage)),
+            Err((error, stage)) => yield Ok(failure_frame(error, stage)),
         }
     })
 }
@@ -4732,7 +4783,8 @@ mod private_correctness_tests {
             runtime: SecurityRuntimeConfig::default(),
             restore_rules: StoreVec::new(store.allocation_ledger().expect("ledger"), 4096),
             source_body: PayloadJson::try_from_value(&request_body, budget.clone(), budget.limit())
-                .expect("synthetic source"),
+                .expect("synthetic source")
+                .into(),
             pretokenized: false,
             native_protocol: None,
             endpoint_is_compact: false,
@@ -5677,7 +5729,8 @@ mod private_correctness_tests {
                 budget.clone(),
                 4 * 1024 * 1024,
             )
-            .expect("source fixture"),
+            .expect("source fixture")
+            .into(),
             pretokenized: false,
             native_protocol: None,
             endpoint_is_compact: false,
@@ -6226,6 +6279,7 @@ mod private_http_exit_tests {
             native_protocol: None,
             native_original: None,
             native_error_safety: None,
+            stream_failure: None,
             sse_evidence: std::sync::Mutex::new(None),
             pending_audit: PendingRequestAudit::empty(budget.clone())
                 .expect("audit summary fixture"),

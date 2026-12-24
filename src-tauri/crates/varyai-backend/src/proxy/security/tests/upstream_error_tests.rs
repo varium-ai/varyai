@@ -22,6 +22,161 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn protected_responses_stream_errors_keep_only_known_codes_without_safety() -> TestResult {
+    use super::upstream_error::responses_failure_frame;
+    for (code, expected) in [
+        ("context_length_exceeded", "context_length_exceeded"),
+        ("synthetic-private-code", "upstream_error_body_unavailable"),
+    ] {
+        let event = json!({"type":"response.failed","response":{"status":"failed",
+            "error":{"code":code, "message":"synthetic-private-message"}}});
+        let frame = responses_failure_frame(&event, None).ok_or("missing failure")?;
+        let wire = std::str::from_utf8(&frame)?;
+        assert!(!wire.contains("synthetic-private"));
+        let data: Value =
+            serde_json::from_str(wire.split_once("data: ").ok_or("missing SSE data")?.1)?;
+        assert!(data["response"]["error"]["code"] == expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn protected_responses_stream_errors_reach_each_routed_actor() -> TestResult {
+    use super::{
+        http_restoration::admit_routed_http_request,
+        response_restoration::ArgumentNormalizationMode, AuditAction,
+    };
+    use crate::proxy::protocol_bridge::Protocol;
+    use axum::body::Body;
+    let _reset = Reset((*runtime::get_security_runtime()).clone());
+    let gateway = RestorationGateway::with_rules(&["chinese_phone_number"], 16 * 1024 * 1024);
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer synthetic-header-private".parse()?,
+    );
+    let original = json!({"model":"synthetic", "input":"Synthetic contact 13900001234 context_length_exceeded", "stream":true, "temperature":0.2});
+    let cases = [
+        json!({"type":"response.failed","response":{"status":"failed","id":"private-id","output":[{"arguments":"private-tool"}],"error":{"code":"context_length_exceeded","type":"invalid_request_error","param":"input","message":"Reduce input size. synthetic-header-private 13900001234 synthetic-provider-private", "debug":"private-tool"}}}),
+        json!({"type":"error","code":"rate_limit_exceeded","message":"Slow down."}),
+        json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":["private-tool"]}}),
+        json!({"type":"response.failed","response":{"status":"completed","error":{"message":"private-tool"}}}),
+        json!({"type":"error", "error":{"code":"synthetic_error", "message":"Slow down."}}),
+    ];
+    for enabled in [false, true] {
+        let mut config = runtime::SecurityRuntimeConfig::default();
+        if enabled {
+            config
+                .builtin_action_overrides
+                .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        }
+        runtime::set_security_runtime_for_test(config);
+        for actor in AppType::all() {
+            for (index, event) in cases.iter().enumerate() {
+                let mut body = original.clone();
+                let admission = admit_routed_http_request(
+                    &gateway,
+                    &actor,
+                    Protocol::Responses,
+                    "/v1/responses",
+                    &mut body,
+                    &headers,
+                )?;
+                if !enabled {
+                    assert!(
+                        matches!(admission, RestorationAdmission::Passthrough) && body == original
+                    );
+                    break;
+                }
+                let RestorationAdmission::Admitted(request) = admission else {
+                    return Err("expected protected Responses admission".into());
+                };
+                let (mut outbound, _owner) = request.clone_source_body().map_err(|e| e.code())?;
+                let mut attempt = request
+                    .prepare_attempt(
+                        "synthetic-provider",
+                        "openai_responses",
+                        "https://synthetic.invalid/v1/responses",
+                        None,
+                        &mut outbound,
+                        |value| Ok(value.clone()),
+                    )
+                    .map_err(|e| e.code())?;
+                assert!(
+                    outbound["temperature"] == 0.2
+                        && outbound["stream"] == true
+                        && !outbound.to_string().contains("13900001234")
+                );
+                let credentials = request.capture_error_credentials(&headers);
+                request
+                    .prepare_native_error_safety(
+                        &mut attempt,
+                        &json!({"api_key":"synthetic-provider-private"}),
+                        &[],
+                        credentials.as_ref(),
+                    )
+                    .map_err(|e| e.code())?;
+                let tool = json!({"type":"response.function_call_arguments.delta","output_index":0,"delta":"private-tool"});
+                let wire = format!("data: {tool}\n\nevent: {}\r\ndata: {event}\r\n\r\ndata: {{\"type\":\"response.completed\"}}\n\n", event["type"].as_str().ok_or("missing event")?);
+                let response = http::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .header("x-synthetic", "kept")
+                    .body(Body::from(wire))?;
+                let response = attempt
+                    .restore_client_http_response(response, ArgumentNormalizationMode::Exact, None)
+                    .await;
+                assert!(response.status() == 200 && response.headers()["x-synthetic"] == "kept");
+                let bytes = response.into_body().collect().await?.to_bytes();
+                let text = std::str::from_utf8(&bytes)?;
+                for forbidden in [
+                    "13900001234",
+                    "synthetic-header-private",
+                    "synthetic-provider-private",
+                    "private-tool",
+                    "private-id",
+                    "response.completed",
+                    "function_call_arguments",
+                    "rredact-",
+                ] {
+                    assert!(
+                        !text.contains(forbidden),
+                        "private field or pending output escaped"
+                    );
+                }
+                assert_eq!(text.matches("data: ").count(), 1);
+                let value: Value =
+                    serde_json::from_str(text.split_once("data: ").ok_or("missing frame")?.1)?;
+                let error = &value["response"]["error"];
+                match index {
+                    0 => {
+                        assert!(
+                            error["code"] == "context_length_exceeded",
+                            "upstream code lost for {}",
+                            actor.as_str()
+                        );
+                        assert!(
+                            error["type"] == "invalid_request_error" && error["param"] == "input"
+                        );
+                        assert!(error["message"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with("Reduce input size.")));
+                    }
+                    1 | 4 => assert!(value == *event),
+                    2 => assert!(
+                        value["type"] == "response.incomplete"
+                            && value["response"]["incomplete_details"]["reason"]
+                                == "max_output_tokens"
+                    ),
+                    _ => assert!(error["code"] == "proxy_processing_failed"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
 struct Reset(runtime::SecurityRuntimeConfig);
 impl Drop for Reset {
     fn drop(&mut self) {

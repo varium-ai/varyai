@@ -2812,6 +2812,62 @@ it.each(inventory)(
   },
 );
 
+it.each(inventory)(
+  "keeps %s visual results visible between replies with tool details collapsed",
+  async (agent) => {
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    const svg =
+      "data:image/svg+xml;base64," +
+      btoa('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>');
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        { role: "assistant", text: "Before", images: 0 },
+        { role: "assistant", text: "", images: 1, imageUrls: [svg] },
+        {
+          role: "assistant",
+          text: "[Historical tool call: fixture a]\nCall",
+          images: 0,
+        },
+        {
+          role: "assistant",
+          text: "[Historical tool result: fixture a]\nResult",
+          images: 2,
+          imageUrls: [png, "https://invalid.example/hidden.png"],
+        },
+        {
+          role: "assistant",
+          text: "[Historical tool result: fixture b]\nSecond",
+          images: 1,
+          imageUrls: [png],
+        },
+        { role: "assistant", text: "After", images: 0 },
+      ],
+    });
+    transcript(agent);
+    await screen.findByText("After");
+    const images = screen.getAllByRole("img");
+    expect(images.map((image) => image.getAttribute("src"))).toEqual([
+      svg,
+      png,
+      png,
+    ]);
+    expect(images[0]).toHaveAttribute("loading", "eager");
+    expect(images[0].closest(".history-svg-preview")).toBeVisible();
+    expect(screen.getByText("sessionHistory.imagesUnavailable")).toBeVisible();
+    const steps = document.querySelectorAll("details.history-steps");
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).not.toHaveAttribute("open");
+    expect(steps[0].querySelectorAll("pre")).toHaveLength(3);
+    expect(steps[0].querySelector("img")).toBeNull();
+    fireEvent.click(images[1].closest("button")!);
+    expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute(
+      "src",
+      png,
+    );
+  },
+);
+
 it("renders the corrected Codex history detail through the browser entry", async () => {
   vi.mocked(nativeHistoryApi.list).mockResolvedValue({
     rows: [row("codex", "Attachment fixture")],

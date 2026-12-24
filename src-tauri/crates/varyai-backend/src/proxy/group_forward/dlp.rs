@@ -11,6 +11,7 @@ use futures::StreamExt;
 
 #[derive(Clone)]
 pub struct RoutedRestoration {
+    pub(crate) failure: crate::proxy::usage::stream_failure::LocalFailure,
     pub request: Arc<DlpHttpRequest>,
     pub actor: &'static str,
     /// Re-admission for a converted body needs the same published policy.
@@ -66,7 +67,7 @@ pub(super) async fn forward(
         endpoint
     };
     let forwarder = forwarder.with_shared_dlp_request(routed.request.clone());
-    let (response, format, outbound, schemas, attempt) = forwarder
+    let (response, format, outbound, schemas, mut attempt) = forwarder
         .forward(
             &app,
             method,
@@ -78,6 +79,9 @@ pub(super) async fn forward(
             adapter.as_ref(),
         )
         .await?;
+    if let Some(attempt) = &mut attempt {
+        attempt.stream_failure = Some(routed.failure.clone());
+    }
     let mut ctx =
         RequestContext::for_routed_target(provider.clone(), app, routed.actor, body, session);
     ctx.tool_session_id = extensions

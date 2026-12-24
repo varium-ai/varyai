@@ -2285,6 +2285,24 @@
     "modelIdPlaceholder": "例如: claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "應用程式類型",
+    "streamFailure": {
+      "context_length_exceeded": "超過上下文上限",
+      "rate_limit_exceeded": "請求頻率超限",
+      "insufficient_quota": "額度不足",
+      "overloaded": "上游服務過載",
+      "authentication_failed": "驗證失敗",
+      "permission_denied": "權限不足",
+      "model_not_found": "找不到模型",
+      "invalid_request": "請求無效",
+      "upstream_error": "上游錯誤",
+      "max_output_tokens": "已達輸出上限",
+      "content_filter": "上游內容過濾",
+      "response_incomplete": "回應未完成",
+      "invalid_stream_event": "串流事件格式異常",
+      "response_unverified": "回應驗證失敗",
+      "dlp_restore_failed": "DLP 還原失敗",
+      "stream_interrupted": "串流傳輸中斷"
+    },
     "statusFilter": {
       "success": "成功",
       "failed": "失敗"

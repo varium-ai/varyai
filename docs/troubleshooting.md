@@ -837,7 +837,13 @@ Restarting the application or evicting memory-only history can remove completion
 
 ## Codex stream fails during reversible DLP restoration
 
-A protected response that cannot complete uses the generic client projection rather than exposing restoration internals. Buffered JSON errors use HTTP 500 with `server_error` / `proxy_processing_failed` and `The local proxy could not process the request. Please retry.` SSE uses `response.failed` with the same error and neutral `resp_proxy_failed` ID, even if reasoning was already visible. The failure does not identify a particular upstream model or protocol defect. A request audit entry with `redact_restore` records the request action, not proof that the final outbound payload was redacted or the complete response was restored.
+An HTTP 200 can start a stream that subsequently fails. For protected native Responses streams, look for `response.failed`, `error` or `response.incomplete`. Vary AI checks the upstream error fields for private data before returning them. For `context_length_exceeded`, shorten the conversation or start a new one. For `rate_limit_exceeded`, wait before retrying. The incomplete reason `max_output_tokens` indicates an output limit. A long conversation alone cannot establish which event occurred.
+
+When safety checks cannot return the upstream details, the proxy uses a recognized protocol code or reason with fixed content where possible. Otherwise it reports `upstream_error_body_unavailable`. Diagnostics record the event kind, a fixed category and whether the safety check succeeded. Older logs with only `stage=sse_event` cannot identify the upstream cause.
+
+For a routed stream, the request log shows the failure category above the initial HTTP status. A context limit can therefore appear above `HTTP 200`. The status used for failure statistics reflects the final outcome. Vary AI records context limits as 400, rate or quota limits as 429, and output limits or filtering as 422. A local restoration failure records 500. Interrupted streams, malformed events and missing verification evidence have separate labels even when they share 502. The log keeps usage counts received before failure. Historical rows retain their original status.
+
+Local validation failures use the generic client projection. Buffered JSON errors use HTTP 500 with `server_error` / `proxy_processing_failed` and `The local proxy could not process the request. Please retry.` SSE uses `response.failed` with the same error and neutral `resp_proxy_failed` ID, even if reasoning was already visible. The failure does not identify a particular upstream model or protocol defect. A request audit entry with `redact_restore` records the request action, not proof that the final outbound payload was redacted or the complete response was restored.
 
 One reproducible Chat Completions conversion defect was treating `tool_calls: []` as the start of a real tool call. This prematurely closed reasoning, so later reasoning deltas failed consistency validation. The converter now ignores empty tool arrays as boundaries while preserving real tool boundaries and strict response validation. Synthetic regressions cover ordinary and inline reasoning, a placeholder split across reasoning deltas, restored text/tool arguments, and protected tool-follow-up preparation. Missing terminal evidence still prevents tool release and continuation authorization.
 
@@ -853,7 +859,7 @@ Internal diagnostic builds use fixed stages, for example `stage=sse_snapshot`. T
 | `success_validation` / `response_processing` | Success-response validation or downstream decoding/conversion.              |
 | `response_encoding` / `sse_init`             | Final response encoding or SSE restorer initialization.                     |
 | `sse_read` / `sse_frame` / `sse_eof`         | Stream read, frame parsing/budget/UTF-8, or an unterminated frame at EOF.   |
-| `sse_event`                                  | Event structure or an upstream failure/incomplete event.                    |
+| `sse_event`                                  | Event structure, including malformed or unsupported errors.                 |
 | `token_restore`                              | Token recognition/authorized restoration operation.                         |
 | `sse_snapshot`                               | Snapshot, identity, delta/done or final-output consistency checks.          |
 | `completion_evidence`                        | Required original-protocol or final-response completion evidence.           |

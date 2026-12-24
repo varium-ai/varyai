@@ -281,7 +281,7 @@ fn admit_with_ingress(
             authority,
             runtime: (*snapshot.runtime).clone(),
             restore_rules: rules,
-            source_body,
+            source_body: source_body.into(),
             pretokenized: false,
             native_protocol: Some(protocol),
             endpoint_is_compact: false,
@@ -691,6 +691,7 @@ impl DlpHttpRequest {
                 native_protocol: Some(native),
                 native_original: None,
                 native_error_safety: None,
+                stream_failure: None,
                 sse_evidence: Mutex::new(None),
             },
             input_owner,
@@ -1223,7 +1224,13 @@ impl DlpPreparedAttempt {
         body: Body,
         sse: bool,
     ) -> Result<NativeDelivery, RestoreError> {
-        let client = collect_client(body, &self.budget).await?;
+        let client = collect_client(body, &self.budget)
+            .await
+            .inspect_err(|error| {
+                if sse && !error.is_resource_exhaustion() {
+                    self.record_failed_verification(RestoreStage::SseRead);
+                }
+            })?;
         let capture = self
             .native_original
             .take()
@@ -1290,7 +1297,7 @@ impl DlpPreparedAttempt {
                 )
                 .inspect_err(|error| log_sse_error("restore", error, client.as_slice()))
                 .map(|delivery| delivery.into_delivery_stream());
-                Self::degrade_restoration(restored, client, recoverable, self.native_protocol, sse)
+                self.degrade_restoration(restored, client, recoverable, self.native_protocol, sse)
             }
             (false, OriginalReady::Json(mut verifier, original)) => {
                 let text = std::str::from_utf8(client.as_slice())
@@ -1326,7 +1333,7 @@ impl DlpPreparedAttempt {
                     isize::MAX as usize,
                 )
                 .map(|delivery| delivery.into_delivery_stream());
-                Self::degrade_restoration(restored, client, recoverable, self.native_protocol, sse)
+                self.degrade_restoration(restored, client, recoverable, self.native_protocol, sse)
             }
             _ => Err(RestoreError::RestoreFailed),
         }
@@ -1342,6 +1349,7 @@ impl DlpPreparedAttempt {
     /// streaming Anthropic or Gemini client still receives one fixed error frame instead
     /// of a silently cut stream; every other carrier keeps the real failure.
     fn degrade_restoration(
+        &self,
         restored: Result<NativeDelivery, RestoreError>,
         client: PayloadBuffer,
         recoverable: bool,
@@ -1362,6 +1370,7 @@ impl DlpPreparedAttempt {
                 })))
             }
             Err(_) if sse && is_framed_error_protocol(protocol) => {
+                self.record_failed_verification(RestoreStage::TokenRestore);
                 let stage = RestoreStage::ResponseProcessing;
                 super::super::restore_diagnostics::log_failure(
                     DlpForwardError::RestoreFailedAt(stage).code(),
@@ -1371,7 +1380,12 @@ impl DlpPreparedAttempt {
                     Ok(Bytes::from_static(fixed_sse_error_frame(protocol)))
                 })))
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                if sse {
+                    self.record_failed_verification(RestoreStage::TokenRestore);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -1397,6 +1411,14 @@ impl DlpPreparedAttempt {
             *response.status_mut() = StatusCode::BAD_GATEWAY;
         }
         response
+    }
+
+    fn record_failed_verification(&self, stage: RestoreStage) {
+        if let Some(signal) = &self.stream_failure {
+            let _ = signal.set(crate::proxy::usage::stream_failure::StreamFailure::local(
+                stage,
+            ));
+        }
     }
 
     pub async fn restore_native_chat_http_response(mut self, response: Response) -> Response {
@@ -1425,7 +1447,11 @@ impl DlpPreparedAttempt {
             // restored already produced its own delivery.
             let protocol = self.native_protocol;
             let stream = async_stream::try_stream! {
-                match self.finalize_native_chat_body(body, true).await {
+                let result = self.finalize_native_chat_body(body, true).await;
+                if result.is_err() {
+                    self.record_failed_verification(RestoreStage::CompletionEvidence);
+                }
+                match result {
                     Ok(mut delivery) => {
                         while let Some(chunk) = delivery.next().await { yield chunk?; }
                     }

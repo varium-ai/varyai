@@ -96,6 +96,7 @@ pub struct Classification {
 /// 使用量记录器
 pub struct UsageLogger<'a> {
     db: &'a Database,
+    stream_error: Option<String>,
     classification: Option<Classification>,
     scope: Option<crate::services::usage_scope::UsageScope>,
 }
@@ -104,9 +105,15 @@ impl<'a> UsageLogger<'a> {
     pub fn new(db: &'a Database) -> Self {
         Self {
             db,
+            stream_error: None,
             classification: None,
             scope: None,
         }
+    }
+
+    pub(crate) fn with_stream_error(mut self, error: Option<String>) -> Self {
+        self.stream_error = error;
+        self
     }
 
     pub fn with_scope(mut self, scope: Option<crate::services::usage_scope::UsageScope>) -> Self {
@@ -548,7 +555,7 @@ impl<'a> UsageLogger<'a> {
             latency_ms,
             first_token_ms,
             status_code,
-            error_message: None,
+            error_message: self.stream_error.clone(),
             session_id,
             provider_type,
             is_streaming,
