@@ -1,5 +1,162 @@
 use super::*;
 
+#[tokio::test]
+async fn routed_stream_failure_keeps_category_and_usage_on_eof_and_drop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::Database;
+    use crate::proxy::pi::usage::{Collector, Job};
+    use crate::services::pi_routing::catalog::Protocol;
+    use rusqlite::OptionalExtension;
+
+    let db = Arc::new(Database::memory()?);
+    let store = Arc::new(trace::Store::default());
+    let cases = [
+        (
+            Protocol::Responses,
+            json!({"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"synthetic-private"}}}),
+            400,
+            "context_length_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":"rate_limit_exceeded"}),
+            429,
+            "rate_limit_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
+            422,
+            "max_output_tokens",
+        ),
+        (
+            Protocol::Chat,
+            json!({"error":{"code":"synthetic-private","type":"insufficient_quota"}}),
+            429,
+            "insufficient_quota",
+        ),
+        (
+            Protocol::Anthropic,
+            json!({"type":"error","error":{"type":"overloaded_error"}}),
+            503,
+            "overloaded",
+        ),
+        (
+            Protocol::Gemini,
+            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}),
+            429,
+            "rate_limit_exceeded",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":"proxy_processing_failed","message":"synthetic-private"}),
+            502,
+            "upstream_error",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"error","code":{"bad":"synthetic-private"}}),
+            502,
+            "upstream_error",
+        ),
+        (
+            Protocol::Responses,
+            json!({"type":"response.failed","response":{"error":{"code":"proxy_processing_failed","type":"server_error"}}}),
+            500,
+            "dlp_restore_failed",
+        ),
+    ];
+    for app in crate::app_config::AppType::all() {
+        let actor = app.agent_id().as_str();
+        for (index, (protocol, event, status, category)) in cases.iter().enumerate() {
+            let started = Instant::now();
+            let trace = store.begin(actor, "group", "Synthetic", "ordered", started);
+            let id = trace.id.clone();
+            let mut observation = StreamObservation {
+                observer: Observer::default(),
+                trace,
+                collector: Collector::new(*protocol),
+                job: Some(Job {
+                    scope: None,
+                    classification: None,
+                    app_type: actor,
+                    db: db.clone(),
+                    request_id: id.clone(),
+                    provider_id: "synthetic".into(),
+                    request_model: "synthetic".into(),
+                    session_id: None,
+                    usage: Default::default(),
+                    latency_ms: 0,
+                    status: 200,
+                    streaming: true,
+                    error_message: None,
+                }),
+                started,
+                upstream_status: 200,
+                finished: false,
+            };
+            observation.observer.started = Some(started);
+            if *category == "dlp_restore_failed" {
+                use crate::proxy::security::restore_diagnostics::RestoreStage;
+                let signal = LocalFailure::default();
+                assert!(signal
+                    .set(StreamFailure::local(RestoreStage::TokenRestore))
+                    .is_ok());
+                observation.observer.local_failure = Some(signal);
+            }
+            let has_usage = index % 2 == 0;
+            if has_usage {
+                observation
+                    .collector
+                    .push(b"data: {\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}\n\n");
+            }
+            let mut bindings = Bindings::default();
+            observation.observer.push(
+                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}\n\n",
+                &mut bindings,
+                0,
+            );
+            assert!(!observation.observer.failed);
+            let frame = format!("data: {event}\n\n");
+            for chunk in frame.as_bytes().chunks(7) {
+                observation.observer.push(chunk, &mut bindings, 0);
+                observation.collector.push(chunk);
+            }
+            if has_usage {
+                observation.finish(502, trace::State::Failed);
+            }
+            drop(observation);
+            let route = store
+                .snapshot()
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or("missing route")?;
+            assert_eq!(route.status, Some(*status), "{actor} {category}");
+            let row = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let row = db.conn.lock().map_err(|_| "database busy")?.query_row(
+                        "SELECT status_code, error_message, output_tokens FROM proxy_request_logs
+                         WHERE request_id=?1 AND app_type=?2",
+                        [&id, actor],
+                        |r| Ok((r.get::<_, u16>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, u32>(2)?)),
+                    ).optional()?;
+                    if let Some(row) = row {
+                        return Ok::<_, Box<dyn std::error::Error>>(row);
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }).await??;
+            assert_eq!(row.0, *status);
+            assert!(
+                row.1 == Some(format!("stream:{category}:http=200")),
+                "unexpected failure category for {actor} {category}"
+            );
+            assert_eq!(row.2, if has_usage { 3 } else { 0 });
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn page_context_does_not_claim_a_tool_continuation() {
     let bindings = Bindings::default();

@@ -18,7 +18,7 @@ import {
 import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
 import { HistoryExport } from "./HistoryExport";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -67,6 +67,31 @@ function isTool(m: Message) {
     /^\[Historical tool (call|result|error): [^\n]*\]\n/.test(m.text)
   );
 }
+function MessageImages({ message }: { message: Message }) {
+  const { t } = useTranslation();
+  const allowSvg = message.role === "assistant";
+  const urls = allowSvg
+    ? safeTranscriptImageUrls(message.imageUrls ?? [])
+    : safeRasterImageUrls(message.imageUrls ?? []);
+  const widget = urls.length === 1 && urls[0].startsWith("data:image/svg+xml;");
+  return (
+    <>
+      {!!urls.length && (
+        <div className={widget ? "history-svg-preview" : undefined}>
+          <TranscriptImages urls={urls} allowSvg={allowSvg} />
+        </div>
+      )}
+      {message.images > urls.length && (
+        <small className="history-image-unavailable">
+          {t("sessionHistory.imagesUnavailable", {
+            count: message.images - urls.length,
+          })}
+        </small>
+      )}
+    </>
+  );
+}
+
 function Turn({
   messages,
   index,
@@ -90,9 +115,6 @@ function Turn({
       {groups.map((g, i) => {
         const m = g[0];
         const allowSvg = m.role === "assistant";
-        const imageUrls = allowSvg
-          ? safeTranscriptImageUrls(m.imageUrls ?? [])
-          : safeRasterImageUrls(m.imageUrls ?? []);
         return m.role === "error" || m.role === "system" ? (
           <HistoryRuntimeEvent
             key={i}
@@ -101,22 +123,27 @@ function Turn({
             term={term}
           />
         ) : isTool(m) ? (
-          <details className="history-steps" key={i}>
-            <summary>
-              <Wrench size={14} aria-hidden />
-              {t("sessionHistory.toolRecords", { count: g.length })}
-              <ChevronDown
-                size={14}
-                className="history-steps-chevron"
-                aria-hidden
-              />
-            </summary>
-            {g.map((v, n) => (
-              <pre key={n}>
-                <HistoryHighlight text={v.text} term={term} />
-              </pre>
+          <Fragment key={i}>
+            <details className="history-steps">
+              <summary>
+                <Wrench size={14} aria-hidden />
+                {t("sessionHistory.toolRecords", { count: g.length })}
+                <ChevronDown
+                  size={14}
+                  className="history-steps-chevron"
+                  aria-hidden
+                />
+              </summary>
+              {g.map((v, n) => (
+                <pre key={n}>
+                  <HistoryHighlight text={v.text} term={term} />
+                </pre>
+              ))}
+            </details>
+            {g.map((record, index) => (
+              <MessageImages key={index} message={record} />
             ))}
-          </details>
+          </Fragment>
         ) : (
           <div
             key={i}
@@ -131,16 +158,7 @@ function Turn({
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
               <HistoryMarkdown text={m.text} term={term} assistant={allowSvg} />
-              {!!imageUrls.length && (
-                <TranscriptImages urls={imageUrls} allowSvg={allowSvg} />
-              )}
-              {m.images > imageUrls.length && (
-                <small>
-                  {t("sessionHistory.imagesUnavailable", {
-                    count: m.images - imageUrls.length,
-                  })}
-                </small>
-              )}
+              <MessageImages message={m} />
             </div>
           </div>
         );

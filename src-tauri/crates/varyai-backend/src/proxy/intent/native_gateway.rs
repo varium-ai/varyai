@@ -713,6 +713,11 @@ pub async fn forward_restored(
     } else {
         upstream
     };
+    if upstream.is_sse() {
+        request
+            .prepare_native_error_safety(&mut attempt, &Value::Null, &[], Some(&credentials))
+            .map_err(ProxyError::DlpForward)?;
+    }
     let guarded = tokio::time::timeout(timeout, attempt.guard_upstream_response(upstream))
         .await
         .map_err(|_| ProxyError::DlpForward(DlpForwardError::RestoreFailed))?

@@ -735,6 +735,21 @@ test("image history tries an alternate safe source or local copy when the primar
   assert.equal(JSON.stringify(result).includes("cdn.invalid"), false);
 });
 
+test("only completed assistant SVG deliveries with an image card supply a path", async () => {
+  const path = "/fixture/DoubaoWork/chats/2026-12-24/task/bird.svg";
+  const messages = [row(1, 1, "User"), row(2, 2, "Done"), row(2, 3, "No card")];
+  for (const msg of messages) {
+    msg.content_block.push({ is_finish: true, content: { file_operation_block: { path, file_type: "svg" } } });
+    if (msg !== messages[2]) msg.content_block.push({ content: { rich_media_layout_block: { media: [{ image_item: {} }] } } });
+  }
+  const f = fixture({response: {code: 0, data: {messages, has_more: false}}});
+  const result = await f.read(input);
+  const delivered = result.messages.filter((msg) => msg.svgOutputs);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].text, "Done");
+  assert.equal(delivered[0].svgOutputs[0], path);
+});
+
 test("visible SVG code blocks retain their code without extracting hidden tool fields", async () => {
   const msg = row(2, 1, "Caption");
   const code = '<svg viewBox="0 0 20 20"><circle r="5"/></svg>';

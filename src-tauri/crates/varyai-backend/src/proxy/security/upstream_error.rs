@@ -144,6 +144,7 @@ pub(super) struct ErrorSafetyContext<'a> {
 /// Only policy metadata is cloned; all private patterns retain their original charges.
 pub(super) struct NativeErrorSafety {
     runtime: SecurityRuntimeConfig,
+    responses_source: Option<std::sync::Arc<PayloadJson>>,
     patterns: PayloadVec<PayloadText>,
     pattern_bytes: usize,
     nodes: usize,
@@ -155,6 +156,7 @@ impl NativeErrorSafety {
         let safety = Safety::build(&context)?;
         Ok(Self {
             runtime: context.runtime.clone(),
+            responses_source: None,
             patterns: safety.patterns,
             pattern_bytes: safety.pattern_bytes,
             nodes: safety.nodes,
@@ -162,7 +164,32 @@ impl NativeErrorSafety {
             budget: context.budget.clone(),
         })
     }
+    pub(super) fn prepare_responses(
+        context: ErrorSafetyContext<'_>,
+        request: std::sync::Arc<PayloadJson>,
+    ) -> Result<Self, TokenError> {
+        let mut safety = Self::prepare(context)?;
+        safety.responses_source = Some(request);
+        Ok(safety)
+    }
+
     pub(super) fn sanitize(self, value: &Value) -> Result<PayloadBuffer, TokenError> {
+        self.with_safety(|safety| {
+            encode_checked(
+                &CheckedValue {
+                    value,
+                    safety,
+                    depth: 0,
+                },
+                &safety.context.budget,
+            )
+        })
+    }
+
+    fn with_safety<T>(
+        self,
+        project: impl FnOnce(&Safety<'_>) -> Result<T, TokenError>,
+    ) -> Result<T, TokenError> {
         let context = ErrorSafetyContext {
             runtime: &self.runtime,
             request: &Value::Null,
@@ -171,22 +198,155 @@ impl NativeErrorSafety {
             sent_credentials: None,
             budget: self.budget.clone(),
         };
-        let safety = Safety {
+        let mut safety = Safety {
             context: &context,
             patterns: self.patterns,
             pattern_bytes: self.pattern_bytes,
             nodes: self.nodes,
             work: self.work,
         };
-        encode_checked(
-            &CheckedValue {
-                value,
-                safety: &safety,
-                depth: 0,
-            },
-            &self.budget,
-        )
+        if let Some(source) = self.responses_source {
+            safety.source(source.as_value(), false, 0, SourcePosition::RequestRoot)?;
+        }
+        project(&safety)
     }
+}
+
+// Fixed protocol literals remain meaningful even when they also occur in the conversation.
+fn protocol_literal(key: &str, value: &Value) -> Option<&'static str> {
+    let allowed: &[&str] = match key {
+        "code" => &[
+            "context_length_exceeded",
+            "rate_limit_exceeded",
+            "insufficient_quota",
+            "invalid_request_error",
+            "server_error",
+            "model_not_found",
+            "invalid_api_key",
+        ],
+        "reason" => &["max_output_tokens", "content_filter"],
+        "type" => &[
+            "error",
+            "invalid_request_error",
+            "server_error",
+            "rate_limit_error",
+        ],
+        _ => return None,
+    };
+    let raw = value.as_str()?;
+    allowed.iter().copied().find(|item| *item == raw)
+}
+
+// A failed Responses envelope can contain the complete input, output and tools.
+// Project only scalar error fields and withhold every continuation identifier.
+pub(super) fn responses_failure_frame(
+    event: &Value,
+    safety: Option<NativeErrorSafety>,
+) -> Option<Bytes> {
+    let response = &event["response"];
+    let error_keys: &[&str] = &["code", "message", "type", "param"];
+    let (kind, fields, keys) = match event.get("type")?.as_str()? {
+        "response.failed" if response.get("status").is_none_or(|v| v == "failed") => {
+            ("response.failed", &response["error"], error_keys)
+        }
+        "response.incomplete"
+            if response.get("status").is_none_or(|v| v == "incomplete")
+                && response["error"].is_null() =>
+        {
+            (
+                "response.incomplete",
+                &response["incomplete_details"],
+                &["reason"][..],
+            )
+        }
+        "error" => ("error", event.get("error").unwrap_or(event), error_keys),
+        _ => return None,
+    };
+    if !keys.iter().any(|key| {
+        matches!(*key, "message" | "code" | "reason")
+            && fields[*key].as_str().is_some_and(|s| !s.trim().is_empty())
+    }) || keys
+        .iter()
+        .any(|key| !fields[*key].is_null() && !fields[*key].is_string())
+    {
+        return None;
+    }
+    let checked = safety.and_then(|safety| safety.with_safety(|checker| {
+        let mut wire = PayloadBuffer::new(checker.context.budget.clone(), 1024 * 1024)?;
+        let (prefix, suffix): (&[u8], &[u8]) = match kind {
+            "response.failed" => (
+                b"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_proxy_failed\",\"object\":\"response\",\"status\":\"failed\",\"error\":",
+                b"}}\n\n",
+            ),
+            "response.incomplete" => (
+                b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_proxy_failed\",\"object\":\"response\",\"status\":\"incomplete\",\"incomplete_details\":",
+                b"}}\n\n",
+            ),
+            _ if event.get("error").is_some() => (
+                b"event: error\ndata: {\"type\":\"error\",\"error\":", b"}\n\n",
+            ),
+            _ => (b"event: error\ndata: ", b"\n\n"),
+        };
+        wire.append(prefix)?;
+        let mut serializer = serde_json::Serializer::new(BufferWriter(&mut wire));
+        let mut map = serde::Serializer::serialize_map(&mut serializer, None)
+            .map_err(|_| TokenError::RedactionFailed)?;
+        for &key in keys {
+            if let Some(value) = fields.get(key) {
+                if let Some(literal) = protocol_literal(key, value) {
+                    map.serialize_entry(key, literal)
+                } else {
+                    map.serialize_entry(key, &CheckedValue { value, safety: checker, depth: 0 })
+                }.map_err(|_| TokenError::RedactionFailed)?;
+            }
+        }
+        SerializeMap::end(map).map_err(|_| TokenError::RedactionFailed)?;
+        wire.append(suffix)?;
+        Ok(Bytes::from_owner(OwnedWire(wire)))
+    }).ok());
+    let code = protocol_literal("code", &fields["code"]);
+    let reason = protocol_literal("reason", &fields["reason"]);
+    log::warn!(
+        "[DLP] upstream Responses stream failure kind={kind} category={} details_checked={}",
+        code.or(reason).unwrap_or("other"),
+        checked.is_some()
+    );
+    Some(checked.unwrap_or_else(|| fixed_stream_failure(kind, code, reason)))
+}
+
+fn fixed_stream_failure(
+    kind: &'static str,
+    code: Option<&'static str>,
+    reason: Option<&'static str>,
+) -> Bytes {
+    use serde_json::json;
+    let (kind, data) = if let Some(reason) = reason.filter(|_| kind == "response.incomplete") {
+        (
+            kind,
+            json!({"type":kind,"response":{"id":"resp_proxy_failed","object":"response",
+            "status":"incomplete","incomplete_details":{"reason":reason}}}),
+        )
+    } else {
+        let message = match code {
+            Some("context_length_exceeded") => "The upstream context limit was exceeded. Shorten the conversation or start a new one.",
+            Some("rate_limit_exceeded") => "The upstream rate limit was exceeded. Please try again later.",
+            _ => "The upstream stream failed. Error details could not be safely returned.",
+        };
+        let error = json!({"type":"upstream_error", "code":code.unwrap_or("upstream_error_body_unavailable"),"message":message});
+        if kind == "error" {
+            (
+                kind,
+                json!({"type":kind,"code":error["code"],"message":message}),
+            )
+        } else {
+            (
+                "response.failed",
+                json!({"type":"response.failed","response":{"id":"resp_proxy_failed",
+                "object":"response","status":"failed","error":error}}),
+            )
+        }
+    };
+    Bytes::from(format!("event: {kind}\ndata: {data}\n\n"))
 }
 
 // Shared across fields and both serialization passes, not reset per string.

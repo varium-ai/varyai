@@ -62,6 +62,8 @@ struct Turn {
     text: String,
     images: Vec<String>,
     #[serde(skip)]
+    attachments: Vec<images::Attachment>,
+    #[serde(skip)]
     image_links: Vec<(String, usize)>,
     #[serde(skip)]
     direct_codex_content: bool,
@@ -76,6 +78,7 @@ impl Turn {
             text: text.into(),
             at: at.into(),
             images: vec![],
+            attachments: vec![],
             image_links: vec![],
             direct_codex_content: false,
             inline_body_end: None,
@@ -841,6 +844,7 @@ fn build_card_with_verifier(
 }
 
 struct Snapshot {
+    root: PathBuf,
     parsed: native::Parsed,
     revision: String,
     file: FileEntry,
@@ -900,6 +904,7 @@ fn snapshot_at(home: &Dir, root: &Path, grant: &Grant, r: &Reference) -> Result<
     trash::ensure_visible(grant, &file.id)?;
     let (parsed, revision) = load_snapshot(grant.agent, root, home, &file, None)?;
     Ok(Snapshot {
+        root: root.to_owned(),
         parsed,
         file,
         revision,
@@ -992,11 +997,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         None
     };
     let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
-    let image_roots = images::roots(
-        &std::iter::once(grant.root.clone())
-            .chain(grant.additional_roots.iter().cloned())
-            .collect::<Vec<_>>(),
-    );
+    let image_roots = images::session_roots(&s.root, &grant.root, &grant.additional_roots);
     let assistant_roots = images::assistant_roots(&image_roots, cwd.map(Path::new));
     let messages = images::messages_with_assistant_roots(
         s.parsed

@@ -240,6 +240,52 @@ fn desktop_lists_code_and_cowork_metadata_without_using_config_or_audit_files() 
 }
 
 #[test]
+fn visual_results_cowork_reads_only_the_linked_sessions_presented_outputs() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    let session = root.join(base).join("45e50000");
+    let output = session.join("outputs/result.svg");
+    let other = root.join(base).join("another/outputs/result.svg");
+    for path in [&output, &other] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, r#"<svg viewBox="0 0 10 10"><circle r="3"/></svg>"#).unwrap();
+    }
+    fixture(
+        &root,
+        &format!("{base}/local_{local}.json"),
+        json!({"sessionId":format!("local_{local}"),"cliSessionId":cli}).to_string(),
+    );
+    let journal = [
+        json!({"sessionId":cli,"type":"user","uuid":"u","message":{"role":"user","content":"Draw"}}),
+        json!({"sessionId":cli,"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__cowork__present_files","id":"p","input":{"files":[{"file_path":output},{"file_path":other}]}}]}}),
+        json!({"sessionId":cli,"type":"user","uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p","content":"ok"}]}}),
+        json!({"sessionId":cli,"type":"assistant","uuid":"z","parentUuid":"r","message":{"role":"assistant","content":"Done"}}),
+    ].map(|v|v.to_string()).join("\n");
+    fixture(
+        &session,
+        &format!(".claude/projects/project/{cli}.jsonl"),
+        journal,
+    );
+    let (rows, _) = entries(Agent::ClaudeDesktop, &root, &home).unwrap();
+    let parsed = load(Agent::ClaudeDesktop, &root, &home, &rows[0], None)
+        .unwrap()
+        .0;
+    let primary = root.join("primary");
+    fs::create_dir(&primary).unwrap();
+    let roots = images::session_roots(&root, &primary, std::slice::from_ref(&root));
+    let messages = images::messages(parsed.turns.into_iter(), &roots);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].image_urls.len(), 1);
+    assert!(svg::valid_svg_data_url(&messages[1].image_urls[0]));
+    assert_eq!(messages[2].text, "Done");
+}
+
+#[test]
 fn cowork_reads_assistant_replies_from_short_session_directories() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1056,7 +1102,12 @@ fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
         CREATE TABLE orchestration_v2_projection_messages(thread_id,message_id,created_at,role,payload_json);
         INSERT INTO orchestration_v2_projection_messages VALUES('one','m',1,'assistant','{"text":"Reply","attachments":[{"type":"image","dataUrl":"data:image/png;base64,iVBORw0KGgo="}]}');
         CREATE TABLE projection_threads(thread_id,title,updated_at,model_selection_json);
-        INSERT INTO projection_threads VALUES('two','Old',1,'{"model":"Model · Old"}'),('one','Obsolete',1,'{"model":"wrong"}');"#).unwrap();
+        INSERT INTO projection_threads VALUES('two','Old',1,'{"model":"Model · Old"}'),('one','Obsolete',1,'{"model":"wrong"}');
+        CREATE TABLE projection_projects(project_id,workspace_root);
+        INSERT INTO projection_projects VALUES('p','fixture-project');
+        ALTER TABLE orchestration_v2_projection_threads ADD COLUMN project_id DEFAULT 'p';
+        ALTER TABLE projection_threads ADD COLUMN project_id DEFAULT 'p';
+        ALTER TABLE projection_threads ADD COLUMN worktree_path DEFAULT 'fixture-worktree';"#).unwrap();
     drop(db);
     let home = store(root).unwrap();
     let (rows, partial) = entries(Agent::T3code, root, &home).unwrap();
@@ -1065,6 +1116,12 @@ fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
     let modern = rows.iter().find(|r| r.id == "one").unwrap();
     assert_eq!(modern.model.as_deref(), Some("Model · Modern"));
     let (projected, _) = load(Agent::T3code, root, &home, modern, None).unwrap();
+    assert_eq!(projected.cwd.as_deref(), Some("fixture-project"));
+    let old = rows.iter().find(|r| r.id == "two").unwrap();
+    assert_eq!(
+        old.summary.as_ref().unwrap().1.as_deref(),
+        Some("fixture-worktree")
+    );
     assert_eq!(
         projected.turns[0].images,
         ["data:image/png;base64,iVBORw0KGgo="]
@@ -1702,6 +1759,83 @@ fn t3_counts_full_native_prompts_for_both_projection_schemas() {
 }
 
 #[test]
+fn kimi_session_images_keep_upload_and_successful_media_results_in_order() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let session = root.join("sessions/w/s");
+    fixture(
+        &session,
+        "state.json",
+        r#"{"sessionId":"s","title":"Synthetic"}"#,
+    );
+    let upload = "f_12345678-1111-4111-8111-111111111111";
+    let edited = format!("f_{}", "a".repeat(64));
+    for (id, bytes) in [
+        (upload, b"\x89PNG\r\n\x1a\nyellow".as_slice()),
+        (&edited, b"\x89PNG\r\n\x1a\nred".as_slice()),
+    ] {
+        fixture(&session, &format!("media/{id}.png"), bytes);
+        fixture(&session, &format!("media/meta/{id}.json"), json!({"version":1,"key":format!("{id}.png"),"mediaType":"image/png","name":"ignored.png"}).to_string());
+    }
+    let image =
+        |id: &str| json!({"type":"image_url","imageUrl":{"url":format!("kimi-file://{id}")}});
+    let call = |id: &str, name: &str| json!({"type":"context.append_loop_event","agentId":"main","event":{"type":"tool.call","name":name,"uuid":id,"toolCallId":id}});
+    let result = |id: &str, parent: &str, failed: bool| json!({"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":id,"parentUuid":parent,"result":{"isError":failed,"output":[{"type":"text","text":"Private diagnostic"},image(&edited)]}}});
+    let mut original = result("original", "original", false);
+    original["event"]["result"]["output"][1] = image(upload);
+    let rows = [
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"Edit"},image(upload)]}),
+        call("original", "ReadMediaFile"),
+        call("a", "ReadMediaFile"),
+        result("a", "a", false),
+        original,
+        result("a", "a", false),
+        call("b", "ReadMediaFile"),
+        result("b", "b", true),
+        call("c", "ReadMediaFile"),
+        result("c", "other", false),
+        call("d", "Shell"),
+        result("d", "d", false),
+        json!({"type":"context.append_loop_event","event":{"type":"content.part","part":{"type":"text","text":"Done"}}}),
+        json!({"type":"turn.steer","origin":{"kind":"user"},"input":[image("../other"),image("f_missing")]}),
+        json!({"type":"context.append_loop_event","agentId":"other","event":{"type":"content.part","part":image(upload)}}),
+    ];
+    fixture(
+        &session,
+        "agents/main/wire.jsonl",
+        rows.map(|r| r.to_string()).join("\n"),
+    );
+    let home = store(&root).unwrap();
+    let (entries, _) = entries(Agent::Kimi, &root, &home).unwrap();
+    let (parsed, _) = load(Agent::Kimi, &root, &home, &entries[0], None).unwrap();
+    let read = || images::messages(parsed.turns.iter().cloned(), std::slice::from_ref(&root));
+    let messages = read();
+    assert_eq!(
+        messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ["Edit", "", "", "Done", ""]
+    );
+    assert_eq!(messages[0].images, 1);
+    assert_eq!(messages[1].role, "assistant");
+    for m in &messages[..3] {
+        assert_eq!(m.image_urls.len(), 1);
+        assert!(native::valid_image(&m.image_urls[0]));
+    }
+    assert_eq!(messages[0].image_urls, messages[1].image_urls);
+    assert_ne!(messages[0].image_urls, messages[2].image_urls);
+    assert_eq!(messages[4].images, 2);
+    assert!(messages[4].image_urls.is_empty());
+    fixture(
+        &session,
+        &format!("media/meta/{edited}.json"),
+        json!({"version":1,"key":format!("{upload}.png"),"mediaType":"image/png"}).to_string(),
+    );
+    assert!(read()[2].image_urls.is_empty());
+    fs::remove_file(session.join(format!("media/{upload}.png"))).unwrap();
+    assert!(read()[0].image_urls.is_empty());
+}
+
+#[test]
 fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -2179,6 +2313,112 @@ fn edition_session_inventory_has_no_fabricated_activity() {
             .0
             .turns
             .is_empty());
+    }
+}
+
+#[test]
+fn visual_results_workbuddy_clipboard_and_presented_files_stay_scoped() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let cwd = root.join("project");
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    let hash = digest(png);
+    let blob = format!("blobs/{}/{hash}.png", &hash[..2]);
+    fixture(&root, &blob, png);
+    let svg = r#"<svg viewBox="0 0 40 20"><circle r="5"/><script>bad()</script></svg>"#;
+    fixture(&cwd, "result.svg", svg);
+    fixture(&root, "outside.svg", svg);
+    let paths = json!([
+        cwd.join("result.svg"),
+        cwd.join("missing.png"),
+        root.join("outside.svg"),
+        cwd.join("../outside.svg"),
+        cwd.join("notes.txt")
+    ]);
+    let output = json!({"type":"present_files_result","files":paths}).to_string();
+    let journal = [
+        json!({"sessionId":"one","type":"session-meta"}),
+        json!({"sessionId":"one","cwd":cwd,"type":"message","role":"user","content":[{"type":"image_blob_ref","blob_path":root.join(&blob),"blob_id":hash,"mime":"image/png","size":png.len()}]}),
+        json!({"sessionId":"one","cwd":cwd,"type":"function_call","callId":"a","name":"present_files","arguments":json!({"files":paths}).to_string()}),
+        json!({"sessionId":"one","cwd":cwd,"type":"function_call_result","callId":"a","name":"present_files","status":"completed","output":[{"type":"input_text","text":output}]}),
+        json!({"sessionId":"one","cwd":cwd,"type":"function_call_result","callId":"other","name":"present_files","status":"completed","output":[{"type":"input_text","text":output}]}),
+        json!({"sessionId":"one","type":"message","role":"assistant","content":"Progress"}),
+        json!({"sessionId":"one","type":"message","role":"assistant","content":"Done: `result.svg`"}),
+        json!({"sessionId":"one","type":"message","role":"user","content":"Again"}),
+        json!({"sessionId":"one","cwd":cwd,"type":"function_call","callId":"b","name":"present_files","arguments":{"files":paths}}),
+        json!({"sessionId":"one","cwd":cwd,"type":"function_call_result","callId":"b","name":"present_files","status":"completed","output":[{"type":"input_text","text":output}]}),
+    ].map(|v| v.to_string()).join("\n");
+    fixture(&root, "projects/test/one.jsonl", journal);
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        fixture(&root, &blob, png);
+        let (rows, _) = entries(agent, &root, &home).unwrap();
+        let read = || {
+            let (parsed, _) = load(agent, &root, &home, &rows[0], None).unwrap();
+            assert_eq!(parsed.turn_count(), Some(2));
+            images::messages_with_assistant_roots(
+                parsed.turns.into_iter(),
+                std::slice::from_ref(&root),
+                Some(&cwd),
+                std::slice::from_ref(&cwd),
+            )
+        };
+        let msgs = read();
+        assert_eq!(
+            msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["", "Progress", "Done: `result.svg`", "Again", ""]
+        );
+        assert_eq!(msgs[0].image_urls.len(), 1);
+        assert!(native::valid_image(&msgs[0].image_urls[0]));
+        assert_eq!(msgs[1].images, 0);
+        assert_eq!(msgs[3].images, 0);
+        for index in [2, 4] {
+            assert_eq!(msgs[index].image_urls.len(), 1);
+            assert!(svg::valid_svg_data_url(&msgs[index].image_urls[0]));
+            assert!(msgs[index].images >= 2);
+        }
+        fixture(&root, &blob, b"\x89PNG\r\n\x1a\nchanged");
+        assert!(read()[0].image_urls.is_empty());
+    }
+}
+
+#[test]
+fn visual_results_workbuddy_journals_keep_only_visible_widgets_in_both_editions() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let svg = r#"<svg width="100%" viewBox="0 0 40 20"><script>bad()</script><g><animateTransform attributeName="transform" type="rotate" dur="1s"/></g></svg>"#;
+    let args = json!({"widget_code":svg}).to_string();
+    let output = json!({"type":"visualizer_show_widget_result","success":true,"render_mode":"svg","widget_code":svg}).to_string();
+    let journal = [
+        json!({"sessionId":"one","type":"message","role":"user","content":"Draw"}),
+        json!({"sessionId":"one","type":"message","role":"assistant","content":"Before"}),
+        json!({"sessionId":"one","type":"function_call","callId":"a","name":"show_widget","arguments":args}),
+        json!({"sessionId":"one","type":"function_call_result","callId":"a","name":"show_widget","status":"completed","output":{"type":"text","text":output}}),
+        json!({"sessionId":"one","type":"message","role":"assistant","content":"After"}),
+        json!({"sessionId":"one","type":"function_call","callId":"b","name":"show_widget","arguments":args}),
+        json!({"sessionId":"one","type":"function_call_result","callId":"b","name":"show_widget","status":"incomplete"}),
+        json!({"sessionId":"one","type":"function_call","callId":"c","name":"other","arguments":args}),
+        json!({"sessionId":"one","type":"function_call","callId":"d","name":"show_widget","arguments":"{"}),
+        json!({"sessionId":"one","type":"function_call","callId":"e","name":"show_widget","arguments":{"widget_code":"<html></html>"}}),
+        json!({"sessionId":"one","type":"function_call","callId":"f","name":"show_widget","arguments":{"widget_code":svg}}),
+    ].map(|v| v.to_string()).join("\n");
+    fixture(root, "projects/test/one.jsonl", journal);
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let (rows, _) = entries(agent, root, &home).unwrap();
+        let (parsed, _) = load(agent, root, &home, &rows[0], None).unwrap();
+        assert_eq!(parsed.turn_count(), Some(1));
+        let messages = images::messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(
+            messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["Draw", "Before", "", "After", ""]
+        );
+        for index in [2, 4] {
+            assert_eq!(messages[index].image_urls.len(), 1);
+            assert!(svg::valid_svg_data_url(&messages[index].image_urls[0]));
+        }
     }
 }
 

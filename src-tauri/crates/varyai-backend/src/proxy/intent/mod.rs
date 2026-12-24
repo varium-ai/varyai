@@ -50,6 +50,7 @@ mod trace_tests;
 mod workbuddy_history_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_official_tests;
+use super::usage::stream_failure::{LocalFailure, StreamFailure};
 use super::{handler_context::RequestIngress, protocol_bridge::Protocol};
 use crate::services::intent_routing::{classifier, RoutingGroup};
 use axum::{
@@ -1426,10 +1427,19 @@ struct Observer {
     completed: bool,
     trace_terminal: bool,
     failed: bool,
+    failure: Option<StreamFailure>,
+    local_failure: Option<LocalFailure>,
     pending_tools: bool,
     response_id: Option<String>,
 }
 impl Observer {
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        self.local_failure
+            .as_ref()
+            .and_then(|signal| signal.get().copied())
+            .or(self.failure)
+    }
+
     fn push(&mut self, bytes: &[u8], bindings: &mut Bindings, target: usize) {
         if self.oversized {
             return;
@@ -1543,13 +1553,18 @@ impl Observer {
             self.completed |= matches!(reason, "STOP" | "MAX_TOKENS");
             self.failed |= matches!(reason, "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL");
         }
-        self.failed |= value.get("error").is_some_and(|error| !error.is_null())
+        let failed_event = value.get("error").is_some_and(|error| !error.is_null())
             || matches!(value["status"].as_str(), Some("failed" | "incomplete"))
             || matches!(kind, "error" | "response.failed" | "response.incomplete")
             || matches!(
                 value["response"]["status"].as_str(),
                 Some("failed" | "incomplete")
             );
+        if failed_event {
+            self.failed = true;
+            self.failure
+                .get_or_insert_with(|| StreamFailure::upstream(value));
+        }
         if self.started.is_some() {
             let nonempty = |value: &Value| value.as_str().is_some_and(|s| !s.is_empty());
             let mut text_bytes = 0u64;
@@ -1730,22 +1745,34 @@ struct StreamObservation {
 
 impl StreamObservation {
     fn finish(&mut self, status: u16, state: trace::State) {
+        let failure = if state == trace::State::Failed
+            && self.observer.started.is_some()
+            && (200..300).contains(&self.upstream_status)
+        {
+            self.observer.stream_failure()
+        } else {
+            None
+        };
+        let status = failure.map_or(status, |cause| cause.status);
         self.collector.finish();
         if self.collector.observed {
             self.trace
                 .usage(&self.collector.usage, self.observer.first_content);
+        }
+        if self.collector.observed || state == trace::State::Failed {
             if let Some(mut job) = self.job.take() {
-                job.usage = std::mem::take(&mut self.collector.usage);
-                normalize_usage_for_storage(job.app_type, &mut job.usage);
-                job.latency_ms = self.started.elapsed().as_millis() as u64;
-                job.status = status;
-                super::pi::usage::emit(job);
-            }
-        } else if state == trace::State::Failed {
-            if let Some(mut job) = self.job.take() {
+                if self.collector.observed {
+                    job.usage = std::mem::take(&mut self.collector.usage);
+                    normalize_usage_for_storage(job.app_type, &mut job.usage);
+                }
                 job.latency_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 job.status = status;
-                job.error_message = Some(format!("routing_upstream_stream_failed ({status})"));
+                if state == trace::State::Failed {
+                    job.error_message = Some(failure.map_or_else(
+                        || format!("routing_upstream_stream_failed ({status})"),
+                        |cause| cause.summary(self.upstream_status),
+                    ));
+                }
                 super::pi::usage::emit(job);
             }
         }
@@ -4679,6 +4706,7 @@ async fn execute(
             }
         };
         let mut internal_chat_usage = None;
+        let local_failure = restore.map(|_| LocalFailure::default());
         let response = if restore.is_some()
             || specialized
             || (protocol != output && !official_conversion)
@@ -4741,8 +4769,9 @@ async fn execute(
                 &mut caller_headers,
             );
             let mut observation_extensions = parts.extensions.clone();
-            if let Some(request) = restore {
+            if let (Some(request), Some(signal)) = (restore, &local_failure) {
                 observation_extensions.insert(super::group_forward::RoutedRestoration {
+                    failure: signal.clone(),
                     request: request.clone(),
                     actor: agent,
                     gateway: state.restoration_gateway.clone(),
@@ -6015,6 +6044,7 @@ async fn execute(
                 .chain(retry_deadline)
                 .min();
             let mut probe = Observer::default();
+            probe.local_failure = local_failure.clone();
             probe.started = Some(attempt_started);
             let mut probe_bindings = Bindings::default();
             let mut buffered_bytes = 0usize;
@@ -6073,6 +6103,7 @@ async fn execute(
                 continue;
             }
             if probe.failed && probe.first_content.is_none() && !probe.pending_tools {
+                let failure_status = probe.stream_failure().map_or(502, |cause| cause.status);
                 last_failed = Some(FailedAttempt {
                     provider_id: target.provider_id.clone(),
                     model: target.model.clone(),
@@ -6084,7 +6115,7 @@ async fn execute(
                         .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
                 }
                 trace.observe_account(candidate, &target.scheduling);
-                trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
+                trace.step(trace::Kind::Rejected, Some(candidate), Some(failure_status));
                 continue;
             }
             observed_first_content = probe.first_content;
@@ -6117,6 +6148,7 @@ async fn execute(
             }
         }
         let mut observer = Observer::default();
+        observer.local_failure = local_failure;
         observer.trae = matches!(agent, "trae" | "trae-intl") && protocol == Protocol::Chat;
         observer.scheduling = Some(target.scheduling.clone());
         observer.started = streaming.then_some(attempt_started);
@@ -6234,6 +6266,7 @@ async fn execute(
                         if let Some(tail) = client_stream.as_mut().and_then(chat_usage::ClientStream::finish) {
                             yield Ok::<_, std::io::Error>(tail);
                         }
+                        observation.observer.failure.get_or_insert_with(StreamFailure::interrupted);
                         observation.finish(502, trace::State::Failed);
                         yield Err(std::io::Error::other("Routing upstream stream failed")); return;
                     }
@@ -6274,6 +6307,9 @@ async fn execute(
             observation.trace.speed(decode_ms, output_tokens);
             observation.trace.observe_account(candidate, &account_scheduling);
             let trace_failed = observer.failed || (streaming && !observer.completed && !observer.trace_terminal && !observer.oversized);
+            if trace_failed && !observer.failed {
+                observer.failure = Some(StreamFailure::interrupted());
+            }
             if trace_failed {
                 if let Some(diag) = &invitation_diag {
                     diag.exclude_from_star_invitation();

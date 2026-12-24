@@ -2359,6 +2359,24 @@
     "modelIdPlaceholder": "e.g., claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "e.g., Claude 3.5 Sonnet",
     "appType": "App Type",
+    "streamFailure": {
+      "context_length_exceeded": "Context limit exceeded",
+      "rate_limit_exceeded": "Rate limit exceeded",
+      "insufficient_quota": "Quota exhausted",
+      "overloaded": "Provider overloaded",
+      "authentication_failed": "Authentication failed",
+      "permission_denied": "Access denied",
+      "model_not_found": "Model not found",
+      "invalid_request": "Invalid request",
+      "upstream_error": "Upstream error",
+      "max_output_tokens": "Output limit reached",
+      "content_filter": "Content filtered",
+      "response_incomplete": "Incomplete response",
+      "invalid_stream_event": "Invalid stream event",
+      "response_unverified": "Response verification failed",
+      "dlp_restore_failed": "DLP restoration failed",
+      "stream_interrupted": "Stream interrupted"
+    },
     "statusFilter": {
       "success": "Success",
       "failed": "Failed"

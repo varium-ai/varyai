@@ -53,7 +53,7 @@ export function TranscriptImages({
             <img
               src={url}
               alt={t("sessionHistory.images", { count: index + 1 })}
-              loading="lazy"
+              loading={url.startsWith("data:image/svg+xml;") ? "eager" : "lazy"}
             />
           </button>
         ))}

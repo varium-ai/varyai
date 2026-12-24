@@ -158,7 +158,14 @@ fn linked_transcript(id: &str) -> Result<Option<(native::Parsed, String)>> {
 fn read_transcript(home: &Dir, file: &Path, id: &str) -> Result<(native::Parsed, String)> {
     let (contents, whole) = bytes(home, file, MAX_BYTES)?;
     let mut parsed = native::Parsed::empty(false, None);
-    files::claude_branch(Agent::ClaudeDesktop, &mut parsed, &contents, whole, id)?;
+    files::project_branch(
+        Agent::ClaudeDesktop,
+        &mut parsed,
+        &contents,
+        whole,
+        id,
+        Some(file),
+    )?;
     Ok((parsed, digest(&contents)))
 }
 

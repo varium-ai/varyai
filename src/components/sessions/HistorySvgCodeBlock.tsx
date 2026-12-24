@@ -136,8 +136,9 @@ function utf8ToBase64(text: string): string {
 export function parseSvgPreview(
   raw: string,
 ): { dataUrl: string; aspectRatio?: string } | null {
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_SVG_BYTES) return null;
+  trimmed = trimmed.replace(/^<\?xml\s+[^?]*\?>\s*/, "");
   const lower = trimmed.toLowerCase();
   if (!/^<svg(?:\s|>|\/)/.test(lower) || !lower.endsWith("</svg>")) {
     return null;
@@ -149,6 +150,15 @@ export function parseSvgPreview(
     return null;
   }
   const parser = new DOMParser();
+  if (
+    trimmed.includes("xlink:") &&
+    !/^<svg\b[^>]*\sxmlns:xlink\s*=/.test(trimmed)
+  ) {
+    trimmed = trimmed.replace(
+      /^<svg/,
+      '$& xmlns:xlink="http://www.w3.org/1999/xlink"',
+    );
+  }
   let doc = parser.parseFromString(trimmed, "image/svg+xml");
   if (doc.querySelector("parsererror")) return null;
   // Adding xmlns after parsing does not change the children's namespace.

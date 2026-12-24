@@ -2284,6 +2284,24 @@
     "modelIdPlaceholder": "例: claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "例: Claude 3.5 Sonnet",
     "appType": "アプリ種別",
+    "streamFailure": {
+      "context_length_exceeded": "コンテキスト上限超過",
+      "rate_limit_exceeded": "レート制限超過",
+      "insufficient_quota": "利用枠不足",
+      "overloaded": "プロバイダー過負荷",
+      "authentication_failed": "認証失敗",
+      "permission_denied": "アクセス拒否",
+      "model_not_found": "モデルが見つかりません",
+      "invalid_request": "無効なリクエスト",
+      "upstream_error": "上流エラー",
+      "max_output_tokens": "出力上限に到達",
+      "content_filter": "コンテンツフィルター",
+      "response_incomplete": "応答が未完了",
+      "invalid_stream_event": "ストリームイベント異常",
+      "response_unverified": "応答の検証に失敗",
+      "dlp_restore_failed": "DLP 復元失敗",
+      "stream_interrupted": "ストリーム中断"
+    },
     "statusFilter": {
       "success": "成功",
       "failed": "失敗"

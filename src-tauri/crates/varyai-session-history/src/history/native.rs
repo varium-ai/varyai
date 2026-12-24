@@ -103,6 +103,7 @@ impl Parsed {
                                         text: String::new(),
                                         at: at.into(),
                                         images: vec![url],
+                                        attachments: vec![],
                                         image_links: vec![],
                                         direct_codex_content: false,
                                         inline_body_end: None,
@@ -170,6 +171,7 @@ impl Parsed {
                 text,
                 at: at.into(),
                 images: std::mem::take(images),
+                attachments: vec![],
                 image_links: vec![],
                 direct_codex_content: false,
                 inline_body_end: None,
@@ -321,6 +323,7 @@ impl Parsed {
                             text: String::new(),
                             at: at.into(),
                             images: vec![url],
+                            attachments: vec![],
                             image_links: vec![],
                             direct_codex_content: false,
                             inline_body_end: None,
@@ -336,7 +339,7 @@ impl Parsed {
 
 const MAX_IMAGE_DATA_LEN: usize = 6 * 1024 * 1024;
 
-fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {

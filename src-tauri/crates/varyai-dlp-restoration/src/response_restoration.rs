@@ -1904,6 +1904,7 @@ pub struct SseRestorationState {
     finalized: bool,
     failed: Option<RestoreError>,
     failure_stage: RestoreStage,
+    upstream_failure: Option<PayloadJson>,
     token_format_diagnostics: TokenFormatDiagnosticState,
     pending_delivered_history: Option<super::history_provenance::PendingDeliveredHistory>,
 }
@@ -1959,6 +1960,7 @@ impl SseRestorationState {
             finalized: false,
             failed: None,
             failure_stage: RestoreStage::Unknown,
+            upstream_failure: None,
             token_format_diagnostics: TokenFormatDiagnosticState::default(),
             pending_delivered_history: None,
         })
@@ -2120,6 +2122,12 @@ impl SseRestorationState {
 
     pub fn failure_stage(&self) -> RestoreStage {
         self.failure_stage
+    }
+
+    /// Only the final client gateway may project this event through its error sanitizer.
+    /// Taking it leaves the failure sticky and cannot release buffered output.
+    pub fn take_upstream_failure(&mut self) -> Option<PayloadJson> {
+        self.upstream_failure.take()
     }
 
     pub fn payload_budget(&self) -> PayloadBudget {
@@ -2447,10 +2455,15 @@ impl SseRestorationState {
         if evt != kind.as_str() {
             return Err(RestoreError::RestoreFailed);
         }
-        if evt == "response.failed"
-            || evt == "response.incomplete"
-            || evt == "error"
-            || data.get("error").is_some_and(|v| !v.is_null())
+        if matches!(evt, "response.failed" | "response.incomplete" | "error") {
+            if self.original_upstream.protocol() == varyai_protocol_bridge::Protocol::Responses
+                && self.norm_mode == ArgumentNormalizationMode::Exact
+            {
+                self.upstream_failure = Some(parsed);
+            }
+            return Err(RestoreError::RestoreFailed);
+        }
+        if data.get("error").is_some_and(|v| !v.is_null())
             || data
                 .pointer("/response/error")
                 .is_some_and(|v| !v.is_null())

@@ -494,6 +494,47 @@ fn codex_image_generation_call_emits_assistant_image_turn() {
 }
 
 #[test]
+fn visual_results_project_links_and_filenames_preserve_text_and_reject_outside_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let svg = "<svg><circle/></svg>";
+    std::fs::write(cwd.join("bird.svg"), svg).unwrap();
+    std::fs::write(cwd.join("other.svg"), svg).unwrap();
+    std::fs::write(cwd.parent().unwrap().join("outside.svg"), svg).unwrap();
+    for caption in [
+        "`bird.svg`".to_string(),
+        "[result](./bird.svg)".to_string(),
+        format!("[result]({})", cwd.join("bird.svg").display()),
+    ] {
+        let text=format!("{caption} [other](../outside.svg) [bad](https://invalid.example/a.svg)\n```\n`other.svg`\n```");
+        let mut tool = Turn::text(
+            "assistant",
+            &format!("[Historical tool call: x]\n{text}"),
+            "",
+        );
+        tool.tool = Some(crate::history::shell::Record {
+            id: "x".into(),
+            part: None,
+        });
+        let loaded = messages_with_assistant_roots(
+            [
+                Turn::text("user", &text, ""),
+                tool,
+                Turn::text("assistant", &text, ""),
+            ]
+            .into_iter(),
+            &[],
+            Some(&cwd),
+            std::slice::from_ref(&cwd),
+        );
+        assert_eq!(loaded[0].images + loaded[1].images, 0);
+        assert_eq!(loaded[2].text, text);
+        assert_eq!(loaded[2].image_urls.len(), 1);
+    }
+}
+
+#[test]
 fn assistant_markdown_raster_images_resolve_only_from_allowed_roots_and_preserve_code() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().join("project");

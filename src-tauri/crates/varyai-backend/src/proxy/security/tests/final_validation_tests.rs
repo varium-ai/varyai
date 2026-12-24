@@ -28,7 +28,7 @@ fn request_in_store(source: &Value, store: &DlpTokenStore) -> Result<DlpHttpRequ
         ),
         runtime,
         restore_rules: StoreVec::new(store.allocation_ledger()?, 4096),
-        source_body: PayloadJson::try_from_value(source, budget.clone(), budget.limit())?,
+        source_body: PayloadJson::try_from_value(source, budget.clone(), budget.limit())?.into(),
         pretokenized: false,
         native_protocol: None,
         endpoint_is_compact: false,
@@ -2842,7 +2842,8 @@ fn reasoning_history_output_complete_references_keep_request_local_authority() -
             &body,
             request.authority.budget(),
             request.authority.budget().limit(),
-        )?;
+        )?
+        .into();
         let result = request.prepare_attempt_for_proxy(
             "final-fixture-provider",
             "openai_responses",

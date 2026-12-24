@@ -254,6 +254,15 @@ it("reveals existing absolute local file links in the file manager and leaves mi
   expect(open).not.toHaveBeenCalled();
 });
 
+it("previews fenced XML declarations with local SVG references", () => {
+  const svg =
+    '<?xml version="1.0" encoding="UTF-8"?>\n<svg><g id="wheel"/><use xlink:href="#wheel"/></svg>';
+  const { container } = render(
+    <HistoryMarkdown text={"```xml\n" + svg + "\n```"} />,
+  );
+  expect(container.querySelector("img")).not.toBeNull();
+});
+
 it("previews fenced svg code blocks with sanitized SMIL animations and toggles to raw code", () => {
   const svg = [
     '<svg viewBox="0 0 100 100" onload="alert(1)">',
