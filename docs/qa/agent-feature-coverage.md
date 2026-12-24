@@ -1,5 +1,16 @@
 # Agent feature coverage
 
+## Responses-to-IR compatibility and safe missing-field diagnostics (2026-12-24)
+
+Pre-implementation scope: shared protocol bridge parser (`varyai-protocol-bridge/src/protocol_bridge/ir/parse.rs`) and intent conversion diagnostics (`varyai-backend/src/proxy/intent/mod.rs`) used across all Agents routed through IR conversion on macOS and Windows. Authoritative inventory checked against `src/config/appConfig.tsx` (`APP_IDS`) and backend connection registries.
+
+| Agents / routes | Entry point | Behavior change | Verification |
+| --- | --- | --- | --- |
+| Codex (CLI / Desktop) | `/backend-api/codex/responses`, `/intent/v1/responses`, `/v1/responses` | Standalone `function_call_output` / `custom_tool_call_output` without `call_id` (absent, `null`, or `""`) map to user-scoped `Tool context` messages without fabricating IDs or elevating role; empty/missing image URLs are skipped; missing/null `text` or `refusal` defaults to `""`; nameless `function_call` / `custom_tool_call` and their paired results are dropped; remaining `missing_protocol_string` errors emit static schema paths only | Synthetic parser + diagnostic tests |
+| T3 Code, Claude Code, Claude Desktop, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, OMP, WorkBuddy CN/AI, Qoder, Doubao Work, Trae CN/intl, Kimi Code, Qwen Code, ZCode, DeepSeek Harness, BosAgent, GLM | Any shared IR conversion route (`Responses`, `Chat`, `Anthropic`, `Gemini`) | Shared `ir::parse` change applies to Responses inputs across Agents; remaining `required_string` errors in `Chat`, `Responses`, `Anthropic`, and `Gemini` now emit static schema-path reasons (`missing_protocol_string:<path>`) with zero request plaintext | Shared parser/diagnostic tests; per-Agent native live acceptance pending |
+
+Unchanged security boundaries: `codex_chat_common::is_unsolicited_page_context()` remains narrow for replay/classification/reversible DLP; malformed field types (e.g., non-string `call_id`, `url`, `text`, or `name`) still fail with static type errors; diagnostic reasons are compile-time static literals and never echo payload values.
+
 ## Live macOS history check and Doubao image delimiters (2026-12-23)
 
 These results supersede the earlier synthetic-only status for the specific

@@ -1913,6 +1913,71 @@ fn conversion_failure_reason(error: &super::ProxyError) -> &'static str {
         "Invalid protocol array" => "invalid_protocol_array",
         "Invalid protocol string" => "invalid_protocol_string",
         "Missing protocol string" => "missing_protocol_string",
+        "Missing protocol string: tool_choice.custom.name" => {
+            "missing_protocol_string:tool_choice.custom.name"
+        }
+        "Missing protocol string: tool_choice.function.name" => {
+            "missing_protocol_string:tool_choice.function.name"
+        }
+        "Missing protocol string: tool_choice.allowed_tools.name" => {
+            "missing_protocol_string:tool_choice.allowed_tools.name"
+        }
+        "Missing protocol string: tool_choice.type" => "missing_protocol_string:tool_choice.type",
+        "Missing protocol string: tool_choice.name" => "missing_protocol_string:tool_choice.name",
+        "Missing protocol string: format.type" => "missing_protocol_string:format.type",
+        "Missing protocol string: thinking.type" => "missing_protocol_string:thinking.type",
+        "Missing protocol string: tools.type" => "missing_protocol_string:tools.type",
+        "Missing protocol string: tools.function.name" => {
+            "missing_protocol_string:tools.function.name"
+        }
+        "Missing protocol string: input.tool_search_output.call_id" => {
+            "missing_protocol_string:input.tool_search_output.call_id"
+        }
+        "Missing protocol string: messages.tool_call_id" => {
+            "missing_protocol_string:messages.tool_call_id"
+        }
+        "Missing protocol string: messages.tool_calls.id" => {
+            "missing_protocol_string:messages.tool_calls.id"
+        }
+        "Missing protocol string: messages.tool_calls.function.name" => {
+            "missing_protocol_string:messages.tool_calls.function.name"
+        }
+        "Missing protocol string: messages.content.text" => {
+            "missing_protocol_string:messages.content.text"
+        }
+        "Missing protocol string: messages.content.thinking" => {
+            "missing_protocol_string:messages.content.thinking"
+        }
+        "Missing protocol string: messages.content.source.type" => {
+            "missing_protocol_string:messages.content.source.type"
+        }
+        "Missing protocol string: messages.content.source.data" => {
+            "missing_protocol_string:messages.content.source.data"
+        }
+        "Missing protocol string: messages.content.source.url" => {
+            "missing_protocol_string:messages.content.source.url"
+        }
+        "Missing protocol string: messages.content.tool_use.id" => {
+            "missing_protocol_string:messages.content.tool_use.id"
+        }
+        "Missing protocol string: messages.content.tool_use.name" => {
+            "missing_protocol_string:messages.content.tool_use.name"
+        }
+        "Missing protocol string: messages.content.tool_result.tool_use_id" => {
+            "missing_protocol_string:messages.content.tool_result.tool_use_id"
+        }
+        "Missing protocol string: messages.content.tool_reference.tool_name" => {
+            "missing_protocol_string:messages.content.tool_reference.tool_name"
+        }
+        "Missing protocol string: contents.parts.inline_data.data" => {
+            "missing_protocol_string:contents.parts.inline_data.data"
+        }
+        "Missing protocol string: contents.parts.function_call.name" => {
+            "missing_protocol_string:contents.parts.function_call.name"
+        }
+        "Missing protocol string: contents.parts.function_response.name" => {
+            "missing_protocol_string:contents.parts.function_response.name"
+        }
         "Invalid protocol boolean" => "invalid_protocol_boolean",
         "Invalid protocol token limit" => "invalid_protocol_token_limit",
         "Invalid protocol thinking budget" => "invalid_protocol_thinking_budget",

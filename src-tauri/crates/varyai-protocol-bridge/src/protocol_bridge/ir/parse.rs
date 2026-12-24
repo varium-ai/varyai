@@ -87,10 +87,14 @@ fn string(value: &Value, name: &str) -> Result<Option<String>, ProxyError> {
         })
         .transpose()
 }
-fn required_string(value: &Value, name: &str) -> Result<String, ProxyError> {
+fn required_string_at(
+    value: &Value,
+    name: &str,
+    error: &'static str,
+) -> Result<String, ProxyError> {
     string(value, name)?
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| invalid("Missing protocol string"))
+        .ok_or_else(|| invalid(error))
 }
 fn boolean(value: &Value, name: &str) -> Result<Option<bool>, ProxyError> {
     field(value, name)
@@ -186,20 +190,28 @@ fn data_uri(value: String) -> (String, Option<String>, Option<String>) {
     }
     (String::new(), None, Some(value))
 }
-fn image_url(value: &Value) -> Result<Part, ProxyError> {
-    let (url, detail) = if let Some(url) = value.as_str() {
+fn image_url(value: &Value) -> Result<Option<Part>, ProxyError> {
+    let (url, detail) = if value.is_null() {
+        return Ok(None);
+    } else if let Some(url) = value.as_str() {
+        if url.is_empty() {
+            return Ok(None);
+        }
         (url.to_owned(), None)
     } else {
         object(value)?;
-        (required_string(value, "url")?, string(value, "detail")?)
+        let Some(url) = string(value, "url")?.filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        (url, string(value, "detail")?)
     };
     let (media_type, data, url) = data_uri(url);
-    Ok(Part::Image {
+    Ok(Some(Part::Image {
         media_type,
         data,
         url,
         detail,
-    })
+    }))
 }
 fn thinking(
     text: String,
@@ -244,16 +256,21 @@ fn chat_content(value: &Value) -> Result<Vec<Part>, ProxyError> {
         object(block)?;
         match block.get("type").and_then(Value::as_str) {
             Some("text" | "input_text" | "output_text") => parts.push(Part::Text {
-                text: required_string_allow_empty(block, "text")?,
+                text: string(block, "text")?.unwrap_or_default(),
                 signature: string(block, "thoughtSignature")?,
             }),
-            Some("image_url") => parts.push(image_url(&block["image_url"])?),
-            Some("input_image") => {
-                let mut part = image_url(&block["image_url"])?;
-                if let Part::Image { detail, .. } = &mut part {
-                    *detail = string(block, "detail")?;
+            Some("image_url") => {
+                if let Some(part) = image_url(&block["image_url"])? {
+                    parts.push(part);
                 }
-                parts.push(part);
+            }
+            Some("input_image") => {
+                if let Some(mut part) = image_url(&block["image_url"])? {
+                    if let Part::Image { detail, .. } = &mut part {
+                        *detail = string(block, "detail")?;
+                    }
+                    parts.push(part);
+                }
             }
             Some("file" | "input_file") => {
                 let file = block.get("file").unwrap_or(block);
@@ -280,14 +297,18 @@ fn chat_content(value: &Value) -> Result<Vec<Part>, ProxyError> {
                     name: string(file, "filename")?,
                 });
             }
-            Some("refusal") => parts.push(text(&required_string_allow_empty(block, "refusal")?)),
+            Some("refusal") => parts.push(text(&string(block, "refusal")?.unwrap_or_default())),
             _ => {}
         }
     }
     Ok(parts)
 }
-fn required_string_allow_empty(value: &Value, name: &str) -> Result<String, ProxyError> {
-    string(value, name)?.ok_or_else(|| invalid("Missing protocol string"))
+fn required_string_allow_empty_at(
+    value: &Value,
+    name: &str,
+    error: &'static str,
+) -> Result<String, ProxyError> {
+    string(value, name)?.ok_or_else(|| invalid(error))
 }
 fn common_openai(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
     request.temperature = number(body, "temperature")?;
@@ -321,7 +342,11 @@ fn openai_choice(value: &Value) -> Result<ToolChoice, ProxyError> {
             }
             if value["type"] == "custom" {
                 return Ok(ToolChoice::Custom {
-                    name: required_string(value, "name")?,
+                    name: required_string_at(
+                        value,
+                        "name",
+                        "Missing protocol string: tool_choice.custom.name",
+                    )?,
                     namespace: string(value, "namespace")?,
                 });
             }
@@ -329,7 +354,11 @@ fn openai_choice(value: &Value) -> Result<ToolChoice, ProxyError> {
                 return Err(invalid("Invalid tool choice"));
             }
             let function = value.get("function").unwrap_or(value);
-            let name = required_string(function, "name")?;
+            let name = required_string_at(
+                function,
+                "name",
+                "Missing protocol string: tool_choice.function.name",
+            )?;
             Ok(
                 match string(function, "namespace")?.filter(|v| !v.is_empty()) {
                     Some(namespace) => ToolChoice::Namespaced { namespace, name },
@@ -341,7 +370,7 @@ fn openai_choice(value: &Value) -> Result<ToolChoice, ProxyError> {
 }
 fn parse_format(value: &Value) -> Result<Option<Format>, ProxyError> {
     object(value)?;
-    let kind = required_string(value, "type")?;
+    let kind = required_string_at(value, "type", "Missing protocol string: format.type")?;
     if kind == "text" {
         return Ok(None);
     }
@@ -370,7 +399,7 @@ fn function(value: &Value, schema_key: &str) -> Result<Tool, ProxyError> {
     Ok(Tool {
         kind: "function".into(),
         native: None,
-        name: required_string(value, "name")?,
+        name: required_string_at(value, "name", "Missing protocol string: tools.function.name")?,
         description: string(value, "description")?.unwrap_or_default(),
         schema: schema(value.get(schema_key))?,
         strict: boolean(value, "strict")?,
@@ -422,7 +451,7 @@ fn chat(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
     if let Some(tools) = field(body, "tools") {
         for tool in array(tools)? {
             object(tool)?;
-            let kind = required_string(tool, "type")?;
+            let kind = required_string_at(tool, "type", "Missing protocol string: tools.type")?;
             if kind == "function" {
                 request
                     .tools
@@ -454,7 +483,11 @@ fn chat(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
         }
         if role == "tool" {
             parts = vec![Part::ToolResult {
-                call_id: required_string(message, "tool_call_id")?,
+                call_id: required_string_at(
+                    message,
+                    "tool_call_id",
+                    "Missing protocol string: messages.tool_call_id",
+                )?,
                 name: string(message, "name")?,
                 parts,
                 is_error: false,
@@ -469,8 +502,16 @@ fn chat(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
                 let function = &call["function"];
                 object(function)?;
                 parts.push(Part::ToolCall {
-                    id: required_string(call, "id")?,
-                    name: required_string(function, "name")?,
+                    id: required_string_at(
+                        call,
+                        "id",
+                        "Missing protocol string: messages.tool_calls.id",
+                    )?,
+                    name: required_string_at(
+                        function,
+                        "name",
+                        "Missing protocol string: messages.tool_calls.function.name",
+                    )?,
                     arguments: arguments(function.get("arguments"), true)?,
                     signature: call
                         .pointer("/extra_content/google/thought_signature")
@@ -503,7 +544,7 @@ fn reasoning_options(value: &Value, reasoning: &mut Reasoning) -> Result<(), Pro
 fn responses_tools(value: &Value, request: &mut Request, loaded: bool) -> Result<(), ProxyError> {
     for tool in array(value)? {
         object(tool)?;
-        let kind = required_string(tool, "type")?;
+        let kind = required_string_at(tool, "type", "Missing protocol string: tools.type")?;
         let tool = if kind == "function" {
             let mut function = function(tool, "parameters")?;
             function.native = Some(tool.clone());
@@ -547,7 +588,11 @@ impl<'a> ResponsesToolAllowlist<'a> {
         for tool in array(&value["tools"])? {
             match tool["type"].as_str() {
                 Some(kind @ ("function" | "custom")) => {
-                    let name = required_string(tool, "name")?;
+                    let name = required_string_at(
+                        tool,
+                        "name",
+                        "Missing protocol string: tool_choice.allowed_tools.name",
+                    )?;
                     let namespace = string(tool, "namespace")?.unwrap_or_default();
                     allowlist
                         .names
@@ -620,6 +665,17 @@ fn restrict_responses_tools(value: &Value, request: &mut Request) -> Result<(), 
     Ok(())
 }
 
+fn standalone_tool_context_label(item: &Value) -> String {
+    let namespace = item["namespace"].as_str().filter(|v| !v.is_empty());
+    let name = item["name"].as_str().filter(|v| !v.is_empty());
+    match (namespace, name) {
+        (Some(namespace), Some(name)) => format!("Tool context ({namespace}.{name}):"),
+        (Some(namespace), None) => format!("Tool context ({namespace}):"),
+        (None, Some(name)) => format!("Tool context ({name}):"),
+        (None, None) => "Tool context:".into(),
+    }
+}
+
 fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
     common_openai(body, request)?;
     request.max_tokens = unsigned(body, "max_output_tokens")?;
@@ -657,6 +713,7 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
         });
         return allowlist.map_or(Ok(()), |value| restrict_responses_tools(value, request));
     }
+    let mut nameless_call_ids = HashSet::new();
     for item in array(input)? {
         object(item)?;
         match item
@@ -669,11 +726,19 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
                 parts: chat_content(&item["content"])?,
             }),
             "function_call" => {
+                let Some(name) = string(item, "name")?.filter(|v| !v.is_empty()) else {
+                    if let Some(id) = string(item, "call_id")?
+                        .or(string(item, "id")?)
+                        .filter(|v| !v.is_empty())
+                    {
+                        nameless_call_ids.insert(id);
+                    }
+                    continue;
+                };
                 let id = string(item, "call_id")?
                     .or(string(item, "id")?)
                     .filter(|v| !v.is_empty())
                     .ok_or_else(|| invalid("Missing tool call ID"))?;
-                let name = required_string(item, "name")?;
                 let arguments = arguments(item.get("arguments"), true)?;
                 let part =
                     if let Some(namespace) = string(item, "namespace")?.filter(|v| !v.is_empty()) {
@@ -698,30 +763,25 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
                 });
             }
             "function_call_output" => {
-                let name = item["name"].as_str().unwrap_or_default();
-                let is_unsolicited =
-                    crate::providers::codex_chat_common::is_unsolicited_page_context(item)
-                        || (field(item, "call_id").is_none()
-                            && item["namespace"] == "agent"
-                            && name.starts_with("codex_apps_"));
-                if is_unsolicited {
-                    // Desktop ambient context notifications have no matching model-issued call.
-                    // Keep their provenance without promoting tool content to instructions.
-                    let mut parts = vec![text(&format!("Tool context (agent.{name}):"))];
-                    parts.extend(chat_content(&item["output"])?);
-                    request.messages.push(Message {
-                        role: "user".into(),
-                        parts,
-                    });
-                } else {
+                if let Some(call_id) = string(item, "call_id")?.filter(|v| !v.is_empty()) {
                     request.messages.push(Message {
                         role: "tool".into(),
                         parts: vec![Part::ToolResult {
-                            call_id: required_string(item, "call_id")?,
+                            call_id,
                             name: None,
                             parts: chat_content(&item["output"])?,
                             is_error: false,
                         }],
+                    });
+                } else {
+                    // Unsolicited/standalone outputs carry no model-issued call_id.
+                    // Keep them as user-scoped context without fabricating an ID or
+                    // promoting tool content to system instructions.
+                    let mut parts = vec![text(&standalone_tool_context_label(item))];
+                    parts.extend(chat_content(&item["output"])?);
+                    request.messages.push(Message {
+                        role: "user".into(),
+                        parts,
                     });
                 }
             }
@@ -779,25 +839,49 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
                 });
             }
             "item_reference" => return Err(invalid("Unresolved response item reference")),
-            "custom_tool_call" => request.messages.push(Message {
-                role: "assistant".into(),
-                parts: vec![Part::CustomToolCall {
-                    id: string(item, "call_id")?
+            "custom_tool_call" => {
+                let Some(name) = string(item, "name")?.filter(|v| !v.is_empty()) else {
+                    if let Some(id) = string(item, "call_id")?
                         .or(string(item, "id")?)
                         .filter(|v| !v.is_empty())
-                        .ok_or_else(|| invalid("Missing tool call ID"))?,
-                    name: required_string(item, "name")?,
-                    input: required_string_allow_empty(item, "input")?,
-                    namespace: string(item, "namespace")?,
-                }],
-            }),
-            "custom_tool_call_output" => request.messages.push(Message {
-                role: "tool".into(),
-                parts: vec![Part::CustomToolResult {
-                    call_id: required_string(item, "call_id")?,
-                    parts: chat_content(&item["output"])?,
-                }],
-            }),
+                    {
+                        nameless_call_ids.insert(id);
+                    }
+                    continue;
+                };
+                let id = string(item, "call_id")?
+                    .or(string(item, "id")?)
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| invalid("Missing tool call ID"))?;
+                let input = string(item, "input")?.unwrap_or_default();
+                request.messages.push(Message {
+                    role: "assistant".into(),
+                    parts: vec![Part::CustomToolCall {
+                        id,
+                        name,
+                        input,
+                        namespace: string(item, "namespace")?,
+                    }],
+                });
+            }
+            "custom_tool_call_output" => {
+                if let Some(call_id) = string(item, "call_id")?.filter(|v| !v.is_empty()) {
+                    request.messages.push(Message {
+                        role: "tool".into(),
+                        parts: vec![Part::CustomToolResult {
+                            call_id,
+                            parts: chat_content(&item["output"])?,
+                        }],
+                    });
+                } else {
+                    let mut parts = vec![text(&standalone_tool_context_label(item))];
+                    parts.extend(chat_content(&item["output"])?);
+                    request.messages.push(Message {
+                        role: "user".into(),
+                        parts,
+                    });
+                }
+            }
             "tool_search_call" => {
                 request.messages.push(Message {
                     role: "assistant".into(),
@@ -818,7 +902,11 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
                 request.messages.push(Message {
                     role: "tool".into(),
                     parts: vec![Part::ToolSearchResult {
-                        call_id: required_string(item, "call_id")?,
+                        call_id: required_string_at(
+                            item,
+                            "call_id",
+                            "Missing protocol string: input.tool_search_output.call_id",
+                        )?,
                         native: item.clone(),
                     }],
                 });
@@ -830,6 +918,17 @@ fn responses(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
             }
             _ => {}
         }
+    }
+    if !nameless_call_ids.is_empty() {
+        request.messages.retain_mut(|message| {
+            message.parts.retain(|part| match part {
+                Part::ToolResult { call_id, .. } | Part::CustomToolResult { call_id, .. } => {
+                    !nameless_call_ids.contains(call_id)
+                }
+                _ => true,
+            });
+            !message.parts.is_empty()
+        });
     }
     allowlist.map_or(Ok(()), |value| restrict_responses_tools(value, request))
 }
@@ -844,9 +943,17 @@ fn anthropic_parts(value: &Value) -> Result<Vec<Part>, ProxyError> {
     for block in array(value)? {
         object(block)?;
         match block.get("type").and_then(Value::as_str) {
-            Some("text") => parts.push(text(&required_string_allow_empty(block, "text")?)),
+            Some("text") => parts.push(text(&required_string_allow_empty_at(
+                block,
+                "text",
+                "Missing protocol string: messages.content.text",
+            )?)),
             Some("thinking") => parts.push(thinking(
-                required_string_allow_empty(block, "thinking")?,
+                required_string_allow_empty_at(
+                    block,
+                    "thinking",
+                    "Missing protocol string: messages.content.thinking",
+                )?,
                 string(block, "signature")?,
                 Protocol::Anthropic,
                 None,
@@ -860,13 +967,35 @@ fn anthropic_parts(value: &Value) -> Result<Vec<Part>, ProxyError> {
             Some("image" | "document") => {
                 let source = &block["source"];
                 object(source)?;
-                let kind = required_string(source, "type")?;
+                let kind = required_string_at(
+                    source,
+                    "type",
+                    "Missing protocol string: messages.content.source.type",
+                )?;
                 let media_type = string(source, "media_type")?.unwrap_or_default();
                 let (data, url) = match kind.as_str() {
-                    "base64" => (Some(required_string(source, "data")?), None),
-                    "url" => (None, Some(required_string(source, "url")?)),
+                    "base64" => (
+                        Some(required_string_at(
+                            source,
+                            "data",
+                            "Missing protocol string: messages.content.source.data",
+                        )?),
+                        None,
+                    ),
+                    "url" => (
+                        None,
+                        Some(required_string_at(
+                            source,
+                            "url",
+                            "Missing protocol string: messages.content.source.url",
+                        )?),
+                    ),
                     "text" if block["type"] == "document" => {
-                        parts.push(text(&required_string_allow_empty(source, "data")?));
+                        parts.push(text(&required_string_allow_empty_at(
+                            source,
+                            "data",
+                            "Missing protocol string: messages.content.source.data",
+                        )?));
                         continue;
                     }
                     _ => return Err(invalid("Unsupported attachment source")),
@@ -889,19 +1018,35 @@ fn anthropic_parts(value: &Value) -> Result<Vec<Part>, ProxyError> {
                 }
             }
             Some("tool_use" | "server_tool_use") => parts.push(Part::ToolCall {
-                id: required_string(block, "id")?,
-                name: required_string(block, "name")?,
+                id: required_string_at(
+                    block,
+                    "id",
+                    "Missing protocol string: messages.content.tool_use.id",
+                )?,
+                name: required_string_at(
+                    block,
+                    "name",
+                    "Missing protocol string: messages.content.tool_use.name",
+                )?,
                 arguments: arguments(block.get("input"), false)?,
                 signature: None,
             }),
             Some("tool_result") => parts.push(Part::ToolResult {
-                call_id: required_string(block, "tool_use_id")?,
+                call_id: required_string_at(
+                    block,
+                    "tool_use_id",
+                    "Missing protocol string: messages.content.tool_result.tool_use_id",
+                )?,
                 name: None,
                 parts: anthropic_parts(&block["content"])?,
                 is_error: boolean(block, "is_error")?.unwrap_or(false),
             }),
             Some("tool_reference") => parts.push(Part::ToolReference {
-                name: required_string(block, "tool_name")?,
+                name: required_string_at(
+                    block,
+                    "tool_name",
+                    "Missing protocol string: messages.content.tool_reference.tool_name",
+                )?,
             }),
             Some("web_search_tool_result") => {
                 let hits = match field(block, "content") {
@@ -933,7 +1078,7 @@ fn anthropic(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
     }
     if let Some(value) = field(body, "thinking") {
         object(value)?;
-        let kind = required_string(value, "type")?;
+        let kind = required_string_at(value, "type", "Missing protocol string: thinking.type")?;
         if !matches!(kind.as_str(), "enabled" | "disabled" | "adaptive") {
             return Err(invalid("Invalid thinking type"));
         }
@@ -965,13 +1110,21 @@ fn anthropic(body: &Value, request: &mut Request) -> Result<(), ProxyError> {
     }
     if let Some(choice) = field(body, "tool_choice") {
         object(choice)?;
-        request.tool_choice = Some(match required_string(choice, "type")?.as_str() {
-            "auto" => ToolChoice::Auto,
-            "none" => ToolChoice::None,
-            "any" => ToolChoice::Required,
-            "tool" => ToolChoice::Named(required_string(choice, "name")?),
-            _ => return Err(invalid("Invalid tool choice")),
-        });
+        request.tool_choice = Some(
+            match required_string_at(choice, "type", "Missing protocol string: tool_choice.type")?
+                .as_str()
+            {
+                "auto" => ToolChoice::Auto,
+                "none" => ToolChoice::None,
+                "any" => ToolChoice::Required,
+                "tool" => ToolChoice::Named(required_string_at(
+                    choice,
+                    "name",
+                    "Missing protocol string: tool_choice.name",
+                )?),
+                _ => return Err(invalid("Invalid tool choice")),
+            },
+        );
         request.parallel = boolean(choice, "disable_parallel_tool_use")?.map(|value| !value);
     }
     for message in array(&body["messages"])? {
@@ -1045,7 +1198,11 @@ fn gemini_parts(value: &Value, calls: &mut Calls) -> Result<Vec<Part>, ProxyErro
             let media_type = string(source, "mimeType")?
                 .or(string(source, "mime_type")?)
                 .unwrap_or_default();
-            let data = Some(required_string(source, "data")?);
+            let data = Some(required_string_at(
+                source,
+                "data",
+                "Missing protocol string: contents.parts.inline_data.data",
+            )?);
             if media_type.starts_with("image/") {
                 parts.push(Part::Image {
                     media_type,
@@ -1090,7 +1247,11 @@ fn gemini_parts(value: &Value, calls: &mut Calls) -> Result<Vec<Part>, ProxyErro
         }
         if let Some(call) = field(block, "functionCall") {
             object(call)?;
-            let name = required_string(call, "name")?;
+            let name = required_string_at(
+                call,
+                "name",
+                "Missing protocol string: contents.parts.function_call.name",
+            )?;
             let id = calls.call(&name, string(call, "id")?);
             parts.push(Part::ToolCall {
                 id,
@@ -1101,7 +1262,11 @@ fn gemini_parts(value: &Value, calls: &mut Calls) -> Result<Vec<Part>, ProxyErro
         }
         if let Some(result) = field(block, "functionResponse") {
             object(result)?;
-            let name = required_string(result, "name")?;
+            let name = required_string_at(
+                result,
+                "name",
+                "Missing protocol string: contents.parts.function_response.name",
+            )?;
             let call_id = calls.result(&name, string(result, "id")?);
             let response = result.get("response").unwrap_or(&Value::Null);
             object(response)?;
@@ -1292,32 +1457,201 @@ mod tests {
     }
 
     #[test]
-    fn codex_page_context_does_not_relax_regular_tool_result_ids() {
-        for item in [
-            json!({"type":"function_call_output","output":"Synthetic result"}),
-            json!({"type":"function_call_output","namespace":"synthetic","name":"codex_apps_open_page","output":"Synthetic result"}),
-            json!({"type":"function_call_output","namespace":"synthetic","name":"browser_tabs","output":"Synthetic result"}),
-            json!({"type":"function_call_output","namespace":"agent","name":"synthetic_tool","output":"Synthetic result"}),
-            json!({"type":"function_call_output","namespace":"agent","name":"codex_apps_open_page","call_id":"","output":"Synthetic result"}),
-            json!({"type":"function_call_output","namespace":"agent","name":"browser_tabs","call_id":"","output":"Synthetic result"}),
+    fn standalone_tool_outputs_become_user_context_without_fabricating_call_ids() {
+        for (item, expected_label) in [
+            (
+                json!({"type":"function_call_output","output":"Synthetic bare delivery"}),
+                "Tool context:",
+            ),
+            (
+                json!({"type":"function_call_output","namespace":"codex_app","name":"send_message_to_thread","output":"Synthetic delegation"}),
+                "Tool context (codex_app.send_message_to_thread):",
+            ),
+            (
+                json!({"type":"function_call_output","namespace":"synthetic","name":"codex_apps_open_page","call_id":null,"output":"Synthetic page"}),
+                "Tool context (synthetic.codex_apps_open_page):",
+            ),
+            (
+                json!({"type":"function_call_output","namespace":"synthetic","name":"browser_tabs","call_id":"","output":"Synthetic tabs"}),
+                "Tool context (synthetic.browser_tabs):",
+            ),
+            (
+                json!({"type":"function_call_output","namespace":"agent","name":"synthetic_tool","output":"Synthetic agent context"}),
+                "Tool context (agent.synthetic_tool):",
+            ),
+            (
+                json!({"type":"custom_tool_call_output","output":"Synthetic custom delivery"}),
+                "Tool context:",
+            ),
+            (
+                json!({"type":"custom_tool_call_output","call_id":"","name":"custom_note","output":"Synthetic custom empty id"}),
+                "Tool context (custom_note):",
+            ),
         ] {
-            assert!(request(
+            let parsed = request(
                 Protocol::Responses,
                 &json!({"model":"synthetic","input":[item]}),
-                "/v1/responses"
+                "/v1/responses",
             )
-            .is_err());
+            .unwrap();
+            assert_eq!(parsed.messages.len(), 1);
+            assert_eq!(parsed.messages[0].role, "user");
+            assert_eq!(parsed.messages[0].parts[0], text(expected_label));
+            assert!(!parsed.messages[0].parts.iter().any(|part| matches!(
+                part,
+                Part::ToolResult { .. } | Part::CustomToolResult { .. }
+            )));
         }
+        assert!(request(
+            Protocol::Responses,
+            &json!({"model":"synthetic","input":[{"type":"function_call_output","call_id":123,"output":"Synthetic"}]}),
+            "/v1/responses"
+        )
+        .is_err());
         let parsed = request(Protocol::Responses, &json!({"model":"synthetic","input":[
             {"type":"function_call_output","namespace":"agent","name":"codex_apps_open_page","call_id":"synthetic-call","output":"Synthetic result"},
-            {"type":"function_call_output","namespace":"agent","name":"browser_tabs","call_id":"synthetic-tabs-call","output":"Synthetic tabs result"}
+            {"type":"custom_tool_call_output","call_id":"synthetic-custom-call","output":"Synthetic custom result"}
         ]}), "/v1/responses").unwrap();
         assert!(
             matches!(&parsed.messages[0].parts[0], Part::ToolResult { call_id, .. } if call_id == "synthetic-call")
         );
         assert!(
-            matches!(&parsed.messages[1].parts[0], Part::ToolResult { call_id, .. } if call_id == "synthetic-tabs-call")
+            matches!(&parsed.messages[1].parts[0], Part::CustomToolResult { call_id, .. } if call_id == "synthetic-custom-call")
         );
+    }
+
+    #[test]
+    fn responses_skips_empty_image_urls_and_defaults_missing_text_or_refusal() {
+        let parsed = request(
+            Protocol::Responses,
+            &json!({
+                "model":"synthetic",
+                "input":[
+                    {"role":"user","content":[
+                        {"type":"input_text"},
+                        {"type":"input_text","text":null},
+                        {"type":"output_text"},
+                        {"type":"text","text":"kept"},
+                        {"type":"refusal"},
+                        {"type":"image_url","image_url":""},
+                        {"type":"image_url","image_url":{}},
+                        {"type":"image_url","image_url":{"url":""}},
+                        {"type":"image_url","image_url":{"url":null}},
+                        {"type":"input_image"},
+                        {"type":"input_image","image_url":"data:image/png;base64,c3ludGhldGlj","detail":"low"}
+                    ]}
+                ]
+            }),
+            "/v1/responses",
+        )
+        .unwrap();
+        assert_eq!(parsed.messages.len(), 1);
+        assert_eq!(
+            parsed.messages[0].parts,
+            vec![
+                text(""),
+                text(""),
+                text(""),
+                text("kept"),
+                text(""),
+                Part::Image {
+                    media_type: "image/png".into(),
+                    data: Some("c3ludGhldGlj".into()),
+                    url: None,
+                    detail: Some("low".into()),
+                },
+            ]
+        );
+        for bad in [
+            json!({"type":"image_url","image_url":123}),
+            json!({"type":"image_url","image_url":{"url":123}}),
+            json!({"type":"input_text","text":123}),
+        ] {
+            assert!(request(
+                Protocol::Responses,
+                &json!({"model":"synthetic","input":[{"role":"user","content":[bad]}]}),
+                "/v1/responses"
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn responses_drops_nameless_tool_calls_and_their_matching_results() {
+        let parsed = request(
+            Protocol::Responses,
+            &json!({
+                "model":"synthetic",
+                "input":[
+                    {"type":"function_call","call_id":"drop-fn","arguments":"{}"},
+                    {"type":"function_call","call_id":"drop-empty","name":"","arguments":"{}"},
+                    {"type":"function_call"},
+                    {"type":"custom_tool_call","call_id":"drop-custom","name":"","input":"x"},
+                    {"type":"custom_tool_call","call_id":"keep-custom","name":"patch"},
+                    {"type":"function_call","call_id":"keep-fn","name":"lookup","arguments":"{}"},
+                    {"type":"function_call_output","call_id":"drop-fn","output":"gone"},
+                    {"type":"function_call_output","call_id":"drop-empty","output":"gone"},
+                    {"type":"custom_tool_call_output","call_id":"drop-custom","output":"gone"},
+                    {"type":"custom_tool_call_output","call_id":"keep-custom","output":"ok"},
+                    {"type":"function_call_output","call_id":"keep-fn","output":"found"}
+                ]
+            }),
+            "/v1/responses",
+        )
+        .unwrap();
+        assert_eq!(parsed.messages.len(), 4);
+        assert!(matches!(
+            &parsed.messages[0].parts[0],
+            Part::CustomToolCall { id, name, input, .. } if id == "keep-custom" && name == "patch" && input.is_empty()
+        ));
+        assert!(matches!(
+            &parsed.messages[1].parts[0],
+            Part::ToolCall { id, name, .. } if id == "keep-fn" && name == "lookup"
+        ));
+        assert!(matches!(
+            &parsed.messages[2].parts[0],
+            Part::CustomToolResult { call_id, .. } if call_id == "keep-custom"
+        ));
+        assert!(matches!(
+            &parsed.messages[3].parts[0],
+            Part::ToolResult { call_id, .. } if call_id == "keep-fn"
+        ));
+        assert!(request(
+            Protocol::Responses,
+            &json!({"model":"synthetic","input":[{"type":"function_call","call_id":"bad","name":123,"arguments":"{}"}]}),
+            "/v1/responses"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn missing_protocol_string_errors_include_static_schema_paths_without_payload() {
+        for (body, expected) in [
+            (
+                json!({"model":"synthetic","input":[],"tools":[{"description":"synthetic-private"}]}),
+                "Missing protocol string: tools.type",
+            ),
+            (
+                json!({"model":"synthetic","input":[],"tools":[{"type":"function","description":"synthetic-private"}]}),
+                "Missing protocol string: tools.function.name",
+            ),
+            (
+                json!({"model":"synthetic","input":[{"type":"tool_search_output","output":"synthetic-private"}]}),
+                "Missing protocol string: input.tool_search_output.call_id",
+            ),
+            (
+                json!({"model":"synthetic","input":[],"tool_choice":{"type":"function"}}),
+                "Missing protocol string: tool_choice.function.name",
+            ),
+            (
+                json!({"model":"synthetic","input":[],"text":{"format":{}}}),
+                "Missing protocol string: format.type",
+            ),
+        ] {
+            let err = request(Protocol::Responses, &body, "/v1/responses").unwrap_err();
+            assert_eq!(err.to_string(), format!("Invalid request: {expected}"));
+            assert!(!format!("{err:?}").contains("synthetic-private"));
+        }
     }
 
     #[test]
