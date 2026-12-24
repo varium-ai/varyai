@@ -94,6 +94,8 @@ struct Receipt {
     thread_sync_pending: bool,
     #[serde(default)]
     thread_restore_pending: bool,
+    #[serde(default)]
+    credential_revoked: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct NativeOwnership {
@@ -114,7 +116,7 @@ struct ConfigSnapshot {
 #[derive(Serialize, Deserialize)]
 struct ConnectionIdentity {
     config: PathBuf,
-    token: String,
+    token: Option<String>,
     model_map: BTreeMap<String, String>,
     catalogs: Vec<PathBuf>,
 }
@@ -144,7 +146,31 @@ fn valid_native_url(value: &str) -> bool {
             && url.fragment().is_none()
     })
 }
+fn valid_local_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 256
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 impl Receipt {
+    fn local_token(&self) -> Result<Option<String>, String> {
+        if self.credential_revoked {
+            return Ok(None);
+        }
+        let installed: toml::Value = self.installed.parse().map_err(|_| FAILED)?;
+        let token = installed
+            .get("model_providers")
+            .and_then(|providers| providers.get(PROVIDER))
+            .and_then(|provider| provider.get("experimental_bearer_token"))
+            .and_then(toml::Value::as_str);
+        if token.is_some_and(|key| !valid_local_token(key)) {
+            return Err(CONFLICT.into());
+        }
+        Ok(token.map(str::to_owned))
+    }
+
     fn native_ownership(&self) -> Option<&NativeOwnership> {
         let native = self.native.as_ref().filter(|_| self.version == 2)?;
         let baseline: toml::Value = native.acquisition_baseline.as_ref()?.parse().ok()?;
@@ -742,12 +768,10 @@ impl Manager {
         };
         let identity: ConnectionIdentity = serde_json::from_str(&text).map_err(|_| FAILED)?;
         if identity.config != self.config
-            || identity.token.is_empty()
-            || identity.token.len() > 256
-            || !identity
+            || identity
                 .token
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                .as_deref()
+                .is_some_and(|token| !valid_local_token(token))
             || identity.model_map.len() > 16384
             || identity.catalogs.len() > 64
             || identity
@@ -768,19 +792,21 @@ impl Manager {
                     name.starts_with("vary-routing-catalog-") && name.ends_with(".json")
                 })
     }
+    fn save_identity(&self, identity: &ConnectionIdentity) -> Result<(), String> {
+        crate::config::atomic_write_private(
+            &self.receipt.with_extension("identity.json"),
+            &serde_json::to_vec(identity).map_err(|_| FAILED)?,
+        )
+        .map_err(|_| FAILED.into())
+    }
     fn remember_connection_identity(&self, receipt: &Receipt) -> Result<bool, String> {
-        let installed: toml::Value = receipt.installed.parse().map_err(|_| FAILED)?;
-        let Some(token) = installed
-            .get("model_providers")
-            .and_then(|providers| providers.get(PROVIDER))
-            .and_then(|provider| provider.get("experimental_bearer_token"))
-            .and_then(toml::Value::as_str)
-        else {
+        let token = receipt.local_token()?;
+        if token.is_none() && !receipt.credential_revoked {
             return Ok(false);
-        };
+        }
         let identity = ConnectionIdentity {
             config: self.config.clone(),
-            token: token.into(),
+            token,
             model_map: receipt.model_map.clone(),
             catalogs: receipt
                 .catalogs
@@ -789,11 +815,7 @@ impl Manager {
                 .cloned()
                 .collect(),
         };
-        crate::config::atomic_write_private(
-            &self.receipt.with_extension("identity.json"),
-            &serde_json::to_vec(&identity).map_err(|_| FAILED)?,
-        )
-        .map_err(|_| FAILED)?;
+        self.save_identity(&identity)?;
         Ok(true)
     }
     pub fn status(&self) -> Result<Status, String> {
@@ -1032,8 +1054,24 @@ impl Manager {
         // A saved identity authorizes nothing by itself. Only explicit activation
         // or saved connection intent can publish this credential into a fresh runtime.
         if !self.runtime.menu_active() {
-            if let Some(identity) = self.connection_identity()? {
-                Arc::make_mut(&mut menu.menu).token = identity.token;
+            // The private write-ahead receipt survives a crash before normal shutdown.
+            // Never adopt a credential from the live (potentially edited) TOML.
+            let saved = match self.load()? {
+                Some(receipt) => receipt.local_token()?,
+                None => self
+                    .connection_identity()?
+                    .and_then(|identity| identity.token),
+            };
+            if intent == ApplyIntent::Refresh
+                && self.runtime.menu_refresh_pending()
+                && !saved
+                    .as_deref()
+                    .is_some_and(|key| self.runtime.pending_menu_matches(key))
+            {
+                return Err(CONFLICT.into());
+            }
+            if let Some(token) = saved {
+                Arc::make_mut(&mut menu.menu).token = token;
             }
         }
         let mut groups = menu
@@ -1050,14 +1088,14 @@ impl Manager {
             )
         });
         let token = menu.token.clone();
-        let previous = self.runtime.set_menu(menu)?;
-        if let Err(error) =
-            self.write_projection_for_intent(&groups, &token, base, native_url, intent, selected)
-        {
-            self.runtime.restore_menu(previous);
-            return Err(error);
-        }
-        Ok(())
+        self.publish_projection(
+            &groups,
+            (&token, Some(menu)),
+            base,
+            native_url,
+            intent,
+            selected,
+        )
     }
     #[cfg(test)]
     pub fn write_projection(
@@ -1102,10 +1140,27 @@ impl Manager {
         )
     }
 
+    #[cfg(test)]
     fn write_projection_for_intent(
         &self,
         groups: &[RoutingGroup],
         token: &str,
+        base: &str,
+        native_url: Option<&str>,
+        intent: ApplyIntent,
+        selected: Option<&str>,
+    ) -> Result<(), String> {
+        let menu = self
+            .runtime
+            .menu_publication()?
+            .filter(|m| m.token == token);
+        self.publish_projection(groups, (token, menu), base, native_url, intent, selected)
+    }
+
+    fn publish_projection(
+        &self,
+        groups: &[RoutingGroup],
+        (token, menu): (&str, Option<crate::proxy::intent::PublishedMenu>),
         base: &str,
         native_url: Option<&str>,
         intent: ApplyIntent,
@@ -1122,6 +1177,9 @@ impl Manager {
         }
         let current = read(&self.config)?;
         let mut old = self.load()?;
+        if intent == ApplyIntent::Refresh && self.runtime.menu_refresh_pending() && old.is_none() {
+            return Err(CONFLICT.into());
+        }
         let mut baseline = current.clone();
         let mut superseded = None;
         if let Some(receipt) = &old {
@@ -1190,10 +1248,6 @@ impl Manager {
             .get("model_reasoning_effort")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let menu = self
-            .runtime
-            .menu_publication()?
-            .filter(|m| m.token == token);
         let mut projection = if let Some(menu) = &menu {
             let mut ids = groups.iter().map(|group| &group.id).collect::<Vec<_>>();
             ids.sort();
@@ -1372,6 +1426,7 @@ impl Manager {
             thread_recovery_id: old.as_ref().and_then(|r| r.thread_recovery_id.clone()),
             thread_sync_pending: false,
             thread_restore_pending: false,
+            credential_revoked: false,
         };
         catalog_file::publish(
             &catalog_path,
@@ -1391,12 +1446,6 @@ impl Manager {
             || current
                 .as_deref()
                 .is_none_or(|current| !projection_owned(current, &receipt.installed));
-        if let Some(menu) = menu {
-            self.runtime
-                .native
-                .publish_menu(menu, projection, receipt.model_map.clone())
-                .map_err(|_| FAILED)?;
-        }
         if cache_changed
             && matches!(
                 health::configuration_issue(&self.config, Some(&receipt.installed)),
@@ -1406,14 +1455,25 @@ impl Manager {
             model_cache::expire(&self.config);
         }
         self.reconcile_thread_receipt(&mut receipt, false)?;
+        // Do not briefly expose a candidate while ownership or disk writes can still fail.
+        if let Some(menu) = menu {
+            self.runtime
+                .native
+                .publish_menu(menu.clone(), projection, receipt.model_map)
+                .map_err(|_| FAILED)?;
+            self.runtime.set_menu(menu)?;
+        }
         Ok(())
     }
     pub fn disconnect(&self) -> Result<(), String> {
-        self.runtime.native.reset_status();
+        self.runtime.clear_menu();
         if self.load()?.is_some() {
             return self.restore_inner(true);
         }
-        self.runtime.clear_menu();
+        if let Some(mut identity) = self.connection_identity()? {
+            identity.token = None;
+            self.save_identity(&identity)?;
+        }
         if self.thread_sync_pending() {
             return Ok(());
         }
@@ -1513,8 +1573,12 @@ impl Manager {
             model_cache::expire(&self.config);
         }
         self.runtime.clear_menu();
-        // Preserve cached client credentials, aliases and catalog paths while
-        // forwarding stays revoked, including across an explicit off/on cycle.
+        // Preserve aliases and catalog paths, but never revive a disconnected key
+        // when a deferred history repair later runs the normal restore path.
+        if explicit_disconnect {
+            receipt.credential_revoked = true;
+            self.save_thread_receipt(&receipt)?;
+        }
         let retained_identity = self.remember_connection_identity(&receipt)?;
         if receipt.thread_sync_pending {
             return Ok(());

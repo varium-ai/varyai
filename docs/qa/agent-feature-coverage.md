@@ -10085,3 +10085,75 @@ Local verification on macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0 and pnpm 10.
 | Agent | Entry points & schemas | Behavior | Verification |
 | --- | --- | --- | --- |
 | `bosagent` | Shared routed Chat Completions (`ClientToolObservation("bosagent")`); `builtin:bosagent:tools:v1` covering `bash(command)`, `run_scoped_command(command)`, `read(path)`, and `write(path)` (macOS & Windows shared adapter). Freeform `edit(input)` remains unmodeled. | Validates unique tool names and required parameter types, maps `client_category = "bosagent"`, evaluates tool-risk rules and shell command lists, persists events, and delivers existing `notify_tool_risk_recorded` notifications. | Synthetic schema, whitelist, blacklist, and `read(.env)` persistence tests passed on macOS (`varyai-tool-risk-core`, `worker`, `mount`). Native BosAgent UI/popup and Windows acceptance pending. |
+
+## Local routing credential lifetime and catalog recovery (2026-12-24)
+
+Pre-implementation inventory: `src/config/appConfig.tsx`, `varyai-agent-spec::all_specs`,
+`agent_connections::APPS`, the two TRAE outboxes and dedicated Pi/Codex managers.
+Each row applies on macOS and Windows where the client is available. Native checks
+are pending on both platforms. No new authorization is inferred from a saved key.
+R = private connection receipt, reused on refresh/resume; disconnect removes admission.
+The existing Disconnect and Connect controls are the manual key reset procedure,
+including after suspected disclosure. No credential is displayed in the UI.
+
+| Agent ID | Entry / adapter | Runtime and UI state | Synthetic verification |
+| --- | --- | --- | --- |
+| `codex` | CLI and Desktop Responses menu, temporary CLI, native backend and app-server projection | Stable owned key, recovery pending vs disconnected, retain aliases, temporary expiry, native login unchanged | Restart, retry, config conflict, revoke, stale and unknown key |
+| `claude` | Messages CLI | R / connection switch | Receipt lifecycle |
+| `claude-desktop` | Managed desktop projection | R / desktop switch | Receipt lifecycle |
+| `gemini` | Gemini CLI | R / connection switch | Receipt lifecycle |
+| `grokbuild` | Native CLI config | R / connection switch | Receipt lifecycle |
+| `opencode` | Native provider | R / connection switch | Receipt lifecycle |
+| `openclaw` | Native provider | R / connection switch | Receipt lifecycle |
+| `hermes` | Native profile | R / connection switch | Receipt lifecycle |
+| `pi` | Native provider and legacy Pi gateway | R / legacy settings; disable revokes | Receipt and dedicated gateway |
+| `workbuddy` | Domestic desktop | R / connection switch | Receipt lifecycle |
+| `workbuddy-ai` | International desktop | R / connection switch | Receipt lifecycle |
+| `qoder` | Native desktop | R / connection switch | Receipt lifecycle |
+| `kimi` | Native config | R / connection switch | Receipt lifecycle |
+| `qwen` | Native config | R / connection switch | Receipt lifecycle |
+| `zcode` | Native desktop | R / connection switch | Receipt lifecycle |
+| `deepseek-harness` | Managed profile | R / connection switch | Receipt lifecycle |
+| `t3code` | Native provider | R / connection switch | Receipt lifecycle |
+| `bosagent` | Native provider | R / connection switch | Receipt lifecycle |
+| `trae` | Domestic bridge | Enabled outbox reuses key; disconnect invalidates even if delivery pending | Bridge off/on and retry |
+| `trae-intl` | International bridge | Separate outbox, same rules | Bridge off/on and retry |
+| `doubaowork` | Audit-only | No shared routing credential or model switch | Registry exclusion |
+| `glm` | Legacy read-only | No connection | Registry exclusion |
+
+Backend-only `omp` is history-only and has no routing credential or connection control.
+
+### Verification record
+
+- Tree: `c1e07fe14` plus the local routing credential, background recovery,
+  connection-command, test and documentation changes in this working tree.
+  macOS 15.3.1 arm64; Rust/Cargo 1.98.1, Node 24.11.0, pnpm 10.12.3.
+- Red: six focused regressions failed before the changes (cached key after
+  disconnect, interrupted-run identity, legacy catalogs, pending refresh, Pi,
+  and the two-edition bridge case). The routing-switch intent assertion also
+  failed separately. All eight focused cases subsequently passed.
+- The macOS synthetic `connection_lifecycle_tests` suite passed (7 tests).
+  `explicit_connections_replace_changed_routes_for_all_native_agents` exercises
+  every non-Codex `APPS` adapter through private installation, suspension,
+  reopening the manager, refresh, reapply and disconnect/reconnect. The edition
+  bridge test checks offline revocation separately. Dedicated Pi disable/enable
+  rotates its key. Codex tests use ephemeral loopback ports, private test homes
+  and synthetic providers. They cover cached Responses requests, unchanged
+  historical aliases, catalog refresh failure, unknown vs pending credentials,
+  restored ownership, explicit revocation and queued retry cancellation.
+- `pnpm typecheck`, `pnpm format:check`, `pnpm build:renderer`, `pnpm test:unit`
+  (5,338 passed) and `pnpm audit --prod` passed. The development and CI helper
+  suites passed: `test:dev`, `test:macos-dmg`, `test:trae-bridge`,
+  `test:model-default`, `test:pi-session`, `test:workbuddy-checkin-auth`,
+  `test:doubao-checkin`, `test:agent-rewards`, `test:{workbuddy,qoder,doubao}-history`,
+  `test:qoder-codec`, Node CI policy, Rust sharding and Hermes installer tests,
+  and `python3 -B scripts/tests/recover-shared-v23.test.py`. The CI policy script
+  requires `GITHUB_OUTPUT`; a local temporary output file resolved the initial
+  missing-variable error.
+- With `--manifest-path src-tauri/Cargo.toml`, `cargo fmt --all --check`,
+  `cargo check`, `cargo clippy --workspace -- -D warnings`, `cargo test --lib`
+  and `cargo test` (all workspace members are default members) passed. The full
+  suite reported 8,710 passes and 8 opt-in native tests ignored, excluding
+  nested filtered child runs. Synthetic checks do not establish native acceptance. Installed-client
+  self-tests, an actual update, Windows, Linux, WSL2 and remote CI remain unverified.
+  The reset path is explicit disconnect/reconnect, not automatic leak detection.

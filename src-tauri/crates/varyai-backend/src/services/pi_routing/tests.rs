@@ -137,6 +137,16 @@ fn pi_manager_preserves_user_config_and_refuses_external_edits() {
     assert!(crate::pi_config::read_pi_native_provider("a")
         .expect("read")
         .is_none());
+    let restarted = super::Manager::new(dir.path().join("pi-routing.json"));
+    restarted
+        .configure(&db, &["a".into()], "http://127.0.0.1:12345")
+        .expect("reconnect");
+    let key = restarted.read().expect("settings").token;
+    assert!(!key.is_empty() && owned["apiKey"].as_str() != Some(key.as_str()));
+    restarted
+        .refresh(&db, "http://127.0.0.1:12345")
+        .expect("refresh");
+    assert!(restarted.read().expect("settings").token == key);
 }
 
 #[test]

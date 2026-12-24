@@ -86,6 +86,8 @@ pub struct Runtime {
     pub connections: super::connections::Connections,
     sessions: RwLock<HashMap<String, TemporarySession>>,
     menu: RwLock<Option<PublishedMenu>>,
+    // Recognize a temporarily unavailable client without retaining any destinations.
+    pending_menu_token: RwLock<Option<String>>,
     global: RwLock<GlobalCatalog>,
     global_refresher: std::sync::OnceLock<CatalogRefresher>,
     menu_refresher: RwLock<Option<CatalogRefresher>>,
@@ -864,7 +866,34 @@ impl Runtime {
     pub fn menu_active(&self) -> bool {
         self.menu.read().map(|v| v.is_some()).unwrap_or(false)
     }
+    pub fn menu_refresh_pending(&self) -> bool {
+        self.pending_menu_token
+            .read()
+            .is_ok_and(|key| key.is_some())
+    }
+    pub fn pending_menu_matches(&self, token: &str) -> bool {
+        self.pending_menu_token
+            .read()
+            .is_ok_and(|key| key.as_deref() == Some(token))
+    }
+    pub fn suspend_menu(&self) {
+        self.native.reset_status();
+        self.native.clear_menu();
+        if let Ok(mut slot) = self.menu.write() {
+            if let Some(previous) = slot.take() {
+                if let Ok(mut pending) = self.pending_menu_token.write() {
+                    *pending = Some(previous.token.clone());
+                }
+            }
+        }
+    }
+    fn forget_pending_menu(&self) {
+        if let Ok(mut pending) = self.pending_menu_token.write() {
+            *pending = None;
+        }
+    }
     pub fn clear_menu(&self) {
+        self.forget_pending_menu();
         self.native.reset_status();
         self.native.clear_menu();
         if let Ok(mut v) = self.menu.write() {
@@ -881,6 +910,7 @@ impl Runtime {
             Arc::make_mut(&mut published.menu).share_scheduling(&global);
         }
         let mut slot = self.menu.write().map_err(|_| "intentRouting.failed")?;
+        self.forget_pending_menu();
         Ok(slot.replace(published))
     }
     pub fn restore_menu(&self, menu: Option<PublishedMenu>) {
@@ -2013,6 +2043,9 @@ pub async fn handle(State(state): State<super::server::ProxyState>, request: Req
         .and_then(|s| token.and_then(|t| s.get(t).map(|entry| entry.snapshot.clone())))
         .filter(|s| s.created.elapsed() < TEMPORARY_SESSION_TTL);
     if session.is_none() && menu.is_none() {
+        if token.is_some_and(|key| state.intent_runtime.pending_menu_matches(key)) {
+            return fail(StatusCode::SERVICE_UNAVAILABLE, "routing_catalog_stale");
+        }
         return fail(StatusCode::UNAUTHORIZED, "routing_session_expired");
     }
     if let Some(diag) = &diag {

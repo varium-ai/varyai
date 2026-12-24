@@ -101,42 +101,76 @@ impl CatalogSync {
 }
 
 impl ProxyService {
-    pub async fn schedule_routing_refresh(&self) {
-        let service = self.clone();
-        self.catalog_sync.global.request(move || {
-            let service = service.clone();
-            async move {
-                if service.refresh_global_routing().await.is_err() {
-                    log::warn!("Global routing catalog refresh failed; stale targets were revoked");
-                }
-                for (&app, job) in &service.catalog_sync.clients {
-                    let service = service.clone();
-                    job.request(move || {
-                        let service = service.clone();
-                        async move {
-                            let started = std::time::Instant::now();
-                            match app {
-                                "codex" => {
-                                    service.sync_codex_configuration().await;
-                                    if service.intent_runtime.menu_active()
-                                        && service.connect_codex_menu(false, false).await.is_err()
-                                    {
-                                        log::warn!("Codex model menu refresh failed; reconnect is required");
-                                    }
-                                }
-                                "trae" => service.sync_shared_trae(false).await,
-                                "trae-intl" => service.sync_shared_trae_intl(false).await,
-                                _ => service.sync_shared_agent_catalog(app).await,
-                            }
-                            log::info!(
-                                "Routing background sync completed: client={app} elapsed_ms={}",
-                                started.elapsed().as_millis()
-                            );
-                        }
-                    }).await;
+    async fn refresh_codex_connection(&self) {
+        self.sync_codex_configuration().await;
+        if !self.intent_runtime.menu_active() && !self.intent_runtime.menu_refresh_pending() {
+            return;
+        }
+        // Coalesce retries with edits. A later catalog edit can retry even after this
+        // bounded window. The switch lock rechecks shutdown and revocation each time.
+        for delay in [0, 500, 1500, 3000] {
+            if delay != 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if !self.intent_runtime.menu_refresh_pending() {
+                    return;
                 }
             }
-        }).await;
+            if self.catalog_sync.clients_paused() {
+                return;
+            }
+            match self.connect_codex_menu(false, false).await {
+                Ok(_) => return,
+                Err(error) => {
+                    let reason = match error.as_str() {
+                        "intentRouting.clientConflict" => "ownership_conflict",
+                        "intentRouting.clientFailed" => "projection_failed",
+                        "intentRouting.providerUnavailable" | "agentConnections.noModels" => {
+                            "no_targets"
+                        }
+                        "intentRouting.proxyRequired" => "proxy_unavailable",
+                        _ => "catalog_failed",
+                    };
+                    log::warn!("Codex menu refresh failed: reason={reason} delay_ms={delay}");
+                }
+            }
+        }
+    }
+
+    pub async fn schedule_routing_refresh(&self) {
+        let service = self.clone();
+        self.catalog_sync
+            .global
+            .request(move || {
+                let service = service.clone();
+                async move {
+                    if service.refresh_global_routing().await.is_err() {
+                        log::warn!(
+                            "Global routing catalog refresh failed; stale targets were revoked"
+                        );
+                    }
+                    for (&app, job) in &service.catalog_sync.clients {
+                        let service = service.clone();
+                        job.request(move || {
+                            let service = service.clone();
+                            async move {
+                                let started = std::time::Instant::now();
+                                match app {
+                                    "codex" => service.refresh_codex_connection().await,
+                                    "trae" => service.sync_shared_trae(false).await,
+                                    "trae-intl" => service.sync_shared_trae_intl(false).await,
+                                    _ => service.sync_shared_agent_catalog(app).await,
+                                }
+                                log::info!(
+                                    "Routing background sync completed: client={app} elapsed_ms={}",
+                                    started.elapsed().as_millis()
+                                );
+                            }
+                        })
+                        .await;
+                    }
+                }
+            })
+            .await;
     }
 }
 

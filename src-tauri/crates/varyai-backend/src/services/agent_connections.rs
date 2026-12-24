@@ -2203,6 +2203,12 @@ mod tests {
                 suspended: false,
                 applied_at_ms: None,
             })?;
+            manager.suspend(app)?;
+            let suspended = Manager { root: root.clone() }.load(app)?.ok_or(FAILED)?;
+            assert!(
+                suspended.suspended && suspended.token == "synthetic-token",
+                "{app}"
+            );
             manager.disconnect(app)?;
             let reopened = Manager { root: root.clone() };
             let status = reopened.status_with_desktop(app, |_, _| None)?;

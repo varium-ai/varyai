@@ -619,7 +619,9 @@ Closing the window with **Minimize to tray on close** enabled leaves the gateway
 
 Startup resumes saved shared Agent connections, including connections suspended during normal exit and the international TRAE bridge. Codex retains its private local connection credential, historical model-name mappings and published catalogs across shutdown. After VaryAI reopens, an already running Codex session can send its next request without restarting Codex. New sessions can also use the restored connection. Deleted models, invalid upstream login and externally changed configuration still require their usual recovery actions.
 
-Explicitly switching Codex routing off restores the previous native configuration and rejects requests using the inactive local route. It does not change the provider already loaded by a running conversation. Explicitly switching routing on again restores the saved local identity and historical model mappings, allowing the old conversation to make a new request. The saved identity alone never enables forwarding or causes a disconnected tool to reconnect at startup. While routing is off, a new session can use the restored provider only if Codex loads that configuration and the provider is usable.
+To reset a local routing key, including after suspected disclosure, **Disconnect** the affected Agent and then **Connect** it again. Reload the client if it still sends the revoked credential. This is different from normal shutdown or a catalog refresh. Codex keeps historical model mappings but does not accept the old key. The saved identity alone never enables forwarding or reconnects a disconnected tool at startup.
+
+If Codex reports `503 routing_catalog_stale`, VaryAI has withdrawn an unavailable catalog. Wait a few seconds and retry the turn. Background recovery retries three times and runs again on the next routing catalog change. If the problem persists, check for a missing model, an external provider change or an invalid configuration before reapplying the connection. `401 routing_session_expired` instead means the local credential was not recognized or the temporary session expired. Neither error requires deleting conversations or changing upstream credentials.
 
 ## WorkBuddy reports an unsupported cross-protocol field
 
@@ -1278,7 +1280,7 @@ requests could report `routing_session_expired`.
 
 Updated builds reuse the latest owned catalog file across changes and reconnects,
 including existing records with 64 paths. They preserve historical files, model
-aliases and the retained local credential. Catalog changes still expire the
+aliases and, for a still-authorized connection, the local credential. Catalog changes still expire the
 model cache. A failed configuration write restores the previous catalog without
 overwriting a concurrent edit; malformed catalog contents receive a private
 recovery copy before repair. The same implementation runs on macOS and Windows.

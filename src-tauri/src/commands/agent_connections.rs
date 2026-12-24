@@ -936,15 +936,6 @@ async fn set_agent_connection_inner(
         ) {
             log::warn!("Codex pre-switch desktop freshness observation remains unavailable");
         }
-        let desired = if enabled {
-            model.clone()
-        } else {
-            let client = state.proxy_service.intent_client.clone();
-            tokio::task::spawn_blocking(move || client.selected_model().ok().flatten())
-                .await
-                .unwrap_or_default()
-                .or_else(|| model.clone())
-        };
         if enabled {
             state.proxy_service.start().await?;
             state
@@ -964,18 +955,6 @@ async fn set_agent_connection_inner(
                     }
                 })?;
         }
-        let manager = state.proxy_service.agent_connections.clone();
-        let client = state.proxy_service.intent_client.clone();
-        tokio::task::spawn_blocking(move || {
-            let desired = if enabled {
-                client.selected_model().ok().flatten().or(desired)
-            } else {
-                desired
-            };
-            manager.set_codex_intent(desired.as_deref(), enabled)
-        })
-        .await
-        .map_err(|_| FAILED)??;
         return Ok(());
     }
     set_native_connection(state.inner(), app, enabled, model).await
