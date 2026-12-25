@@ -1825,9 +1825,24 @@ fn kimi_session_images_keep_upload_and_successful_media_results_in_order() {
     assert_ne!(messages[0].image_urls, messages[2].image_urls);
     assert_eq!(messages[4].images, 2);
     assert!(messages[4].image_urls.is_empty());
+    // Kimi can retain the source suffix after re-encoding a tool preview.
+    let media_path = format!("media/{edited}.png");
+    let index_path = format!("media/meta/{edited}.json");
     fixture(
         &session,
-        &format!("media/meta/{edited}.json"),
+        &index_path,
+        json!({"version":1,"key":format!("{edited}.png"),"mediaType":"image/jpeg"}).to_string(),
+    );
+    assert!(read()[2].image_urls.is_empty());
+    fixture(&session, &media_path, b"\xff\xd8\xffpreview");
+    let converted = read();
+    assert_eq!(converted[2].images, 1);
+    assert_eq!(converted[2].image_urls.len(), 1);
+    assert!(converted[2].image_urls[0].starts_with("data:image/jpeg;base64,"));
+    assert!(native::valid_image(&converted[2].image_urls[0]));
+    fixture(
+        &session,
+        &index_path,
         json!({"version":1,"key":format!("{upload}.png"),"mediaType":"image/png"}).to_string(),
     );
     assert!(read()[2].image_urls.is_empty());

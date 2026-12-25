@@ -88,7 +88,9 @@ fn kimi_raster(root: &Path, media: &Path, id: &str) -> Option<(PathBuf, &'static
     let key = meta["key"].as_str()?;
     let mime = match (key.strip_prefix(id)?, meta["mediaType"].as_str()?) {
         (".png", "image/png") => "image/png",
-        (".jpg" | ".jpeg", "image/jpeg") => "image/jpeg",
+        // ReadMediaFile can keep the source .png suffix on a JPEG preview.
+        // resolve() verifies the indexed MIME type against the file bytes.
+        (".jpg" | ".jpeg" | ".png", "image/jpeg") => "image/jpeg",
         (".gif", "image/gif") => "image/gif",
         (".webp", "image/webp") => "image/webp",
         _ => return None,
