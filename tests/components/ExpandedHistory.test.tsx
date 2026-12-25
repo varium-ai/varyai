@@ -92,6 +92,68 @@ function transcript(agent: HistoryAgent, stores = [access(agent)]) {
     />,
   );
 }
+it.each(inventory)(
+  "folds structured steps within each %s turn",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        { role: "user", text: "Thinking", images: 0 },
+        {
+          role: "assistant",
+          text: "",
+          images: 0,
+          steps: [{ kind: "thinking" }, { kind: "toolCall", name: "Read" }],
+        },
+        {
+          role: "assistant",
+          text: "Final answer",
+          images: 1,
+          steps: [{ kind: "toolResult", name: "Read", failed: true }],
+        },
+        { role: "user", text: "Next prompt", images: 0 },
+        {
+          role: "assistant",
+          text: "",
+          images: 0,
+          steps: [{ kind: "thinking" }],
+        },
+      ],
+    });
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    const view = mount(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTranscript
+          row={row(agent)}
+          stores={[access(agent)]}
+          trashBusy={false}
+          onTrash={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText("Final answer")).toBeVisible();
+    const groups = view.container.querySelectorAll<HTMLDetailsElement>(
+      "details.history-steps",
+    );
+    expect(groups).toHaveLength(2);
+    expect(groups[0].open).toBe(false);
+    expect(groups[0].querySelectorAll(".history-step-entry")).toHaveLength(2);
+    expect(
+      view.container.querySelector(".history-image-unavailable"),
+    ).toBeVisible();
+    const summary = groups[0].querySelector("summary")!;
+    fireEvent.click(summary);
+    expect(groups[0].open).toBe(true);
+    expect(groups[0]).toHaveTextContent("Thinking");
+    expect(groups[0]).toHaveTextContent("Read");
+    expect(groups[0]).toHaveTextContent("failed");
+    expect(groups[1].open).toBe(false);
+    fireEvent.click(summary);
+    expect(groups[0].open).toBe(false);
+  },
+);
 const btn = (name: string) => screen.getByRole("button", { name });
 it.each(inventory)(
   "keeps %s message layout and scrolling inside the transcript",
@@ -662,6 +724,190 @@ it.each(["list", "menu", "focus"])(
     expect(account).toHaveBeenNthCalledWith(2, selected.reference, null);
   },
 );
+
+it.each([true, false])(
+  "restores Doubao clipboard images only for matching prompts (match %s)",
+  async (match) => {
+    const source = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        { role: "user", text: "Question", images: 1, imageUrls: [source] },
+        {
+          role: "assistant",
+          text: "Desktop reply",
+          images: 0,
+          steps: [{ kind: "thinking" }],
+        },
+      ],
+    });
+    vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+      messages: [
+        { role: "user", text: match ? "Question" : "Other", images: 1 },
+        { role: "assistant", text: "Desktop reply", images: 0 },
+      ],
+      next: null,
+      complete: true,
+    });
+    mount(
+      <HistoryTranscript
+        row={{ ...row("doubaowork"), nativeId: "123" }}
+        stores={[access("doubaowork")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    await screen.findByText("Desktop reply");
+    await waitFor(() =>
+      expect(!!screen.queryByText("sessionHistory.stepRecords")).toBe(match),
+    );
+    expect(screen.queryAllByRole("img")).toHaveLength(match ? 1 : 0);
+    expect(!!screen.queryByText("sessionHistory.imagesUnavailable")).toBe(
+      !match,
+    );
+  },
+);
+
+it("shows a concise activity summary and opens a tool's recorded detail", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        text: "Final answer",
+        images: 0,
+        steps: [
+          {
+            kind: "toolCall",
+            name: "bash",
+            callIndex: 0,
+            detail: "Inspect generated file",
+          },
+          { kind: "toolResult", name: "bash", callIndex: 0, failed: false },
+          {
+            kind: "toolCall",
+            name: "write",
+            callIndex: 1,
+            detail: "scene.svg",
+          },
+          { kind: "toolResult", name: "write", callIndex: 1, failed: false },
+        ],
+      },
+    ],
+  });
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const view = mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("deepseek-harness")}
+        stores={[access("deepseek-harness")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText("Final answer")).toBeVisible();
+  const group =
+    view.container.querySelector<HTMLDetailsElement>(".history-steps")!;
+  expect(group.querySelector("summary")).toHaveTextContent("Ran commands");
+  expect(group.querySelector("summary")).toHaveTextContent("Wrote files");
+  fireEvent.click(group.querySelector("summary")!);
+  const command =
+    view.container.querySelector<HTMLDetailsElement>(".history-operation")!;
+  expect(command.querySelector("summary")).toHaveTextContent(
+    "Inspect generated file",
+  );
+  expect(command.open).toBe(false);
+  fireEvent.click(command.querySelector("summary")!);
+  expect(command.open).toBe(true);
+  expect(command.querySelector(".history-operation-body")).toHaveTextContent(
+    "Inspect generated file",
+  );
+  expect(command.querySelector(".history-operation-body")).toHaveTextContent(
+    "bash completed",
+  );
+  const write = view.container.querySelectorAll(".history-operation")[1];
+  expect(write.querySelector("summary")).toHaveTextContent("scene.svg");
+  expect(screen.getByText("Final answer")).toBeVisible();
+});
+
+it("shows each concurrent Kimi media read once, including its outcome", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        text: "Answer",
+        images: 0,
+        steps: [
+          { kind: "toolCall", name: "ReadMediaFile", callIndex: 0 },
+          { kind: "toolCall", name: "ReadMediaFile", callIndex: 1 },
+          {
+            kind: "toolResult",
+            name: "ReadMediaFile",
+            failed: false,
+            callIndex: 1,
+          },
+          {
+            kind: "toolResult",
+            name: "ReadMediaFile",
+            failed: true,
+            callIndex: 0,
+          },
+        ],
+      },
+    ],
+  });
+  const view = transcript("kimi");
+  await screen.findByText("Answer");
+  const operations = view.container.querySelectorAll(".history-step-entry");
+  expect(operations).toHaveLength(2);
+  expect(operations[0]).toHaveTextContent("sessionHistory.stepFailed");
+  expect(operations[1]).toHaveTextContent("sessionHistory.stepCompleted");
+});
+
+it("renders a timed Doubao file operation and keeps the answer visible", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        text: "Answer",
+        images: 0,
+        steps: [
+          { kind: "elapsed", seconds: 11 },
+          { kind: "fileRead", file: "photo.png", failed: false },
+        ],
+      },
+    ],
+  });
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const view = mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("doubaowork")}
+        stores={[access("doubaowork")]}
+        trashBusy={false}
+        onRefresh={vi.fn()}
+        onTrash={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText("Answer")).toBeVisible();
+  const summary = view.container.querySelector("summary")!;
+  expect(summary).toHaveTextContent("11");
+  fireEvent.click(summary);
+  expect(screen.getByText("Read file contents")).toBeVisible();
+  expect(screen.getByText("photo.png")).toBeVisible();
+  expect(screen.getByText("Answer")).toBeVisible();
+});
 
 it("automatically reads Doubao desktop text without a CLI action", async () => {
   const account = vi
@@ -2335,6 +2581,35 @@ it("omits continue for an empty Claude file", async () => {
   ).toBeNull();
 });
 
+it("opens a matching public step without loading unrelated transcript pages", async () => {
+  const read = vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    next: 1,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        images: 0,
+        text: "Answer",
+        steps: [{ kind: "progress", text: "Checking files" }],
+      },
+    ],
+  });
+  mount(
+    <HistoryTranscript
+      row={row("zcode")}
+      stores={[access("zcode")]}
+      term="Checking"
+      onRefresh={vi.fn()}
+      trashBusy={false}
+      onTrash={vi.fn()}
+    />,
+  );
+  const hit = await screen.findByText("Checking", { selector: "mark" });
+  await waitFor(() => expect(hit.closest("details")?.open).toBe(true));
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it("opens the matching turn even when the search hit is on another transcript page", async () => {
   const original = HTMLElement.prototype.scrollIntoView;
   const scroll = vi.fn();
@@ -2809,6 +3084,33 @@ it.each(inventory)(
     transcript(agent, [access(agent, false)]);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(nativeHistoryApi.read).not.toHaveBeenCalled();
+  },
+);
+
+it.each(inventory)(
+  "shows one %s SVG preview alongside its working file link",
+  async (agent) => {
+    const path = "/fixture/bird.svg";
+    const svg = "data:image/svg+xml;base64," + btoa("<svg><circle/></svg>");
+    vi.spyOn(settingsApi, "localFileExists").mockResolvedValue(true);
+    const reveal = vi.spyOn(settingsApi, "revealLocalFile").mockResolvedValue();
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          role: "assistant",
+          text: `[Download SVG](${path})`,
+          images: 1,
+          imageUrls: [svg],
+        },
+      ],
+    });
+    transcript(agent);
+    const link = await screen.findByRole("link", { name: "Download SVG" });
+    expect(screen.getByRole("img")).toHaveAttribute("src", svg);
+    expect(screen.queryByText("sessionHistory.imagesUnavailable")).toBeNull();
+    fireEvent.click(link);
+    await waitFor(() => expect(reveal).toHaveBeenCalledWith(path));
   },
 );
 

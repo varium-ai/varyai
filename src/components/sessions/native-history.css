@@ -37,6 +37,39 @@
   color: var(--mp-muted);
   font-size: 12px;
 }
+.history-step-entry {
+  padding: 6px 0 6px 10px;
+  margin: 4px 0 0 6px;
+  border-left: 1px solid var(--mp-line);
+  color: var(--mp-fg-2);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.history-step-label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.history-step-label svg {
+  flex-shrink: 0;
+}
+.history-file-read {
+  margin-top: 8px;
+  border: 1px solid var(--mp-line);
+  border-radius: 10px;
+  padding: 7px 12px;
+  background: var(--mp-card);
+}
+.history-file-read small {
+  display: block;
+  margin: 6px -12px 0;
+  padding: 6px 12px 0;
+  border-top: 1px solid var(--mp-line);
+  color: var(--mp-muted);
+  font-size: 12px;
+}
 .history-search {
   display: flex;
   align-items: center;
@@ -664,8 +697,56 @@
 .history-steps summary::-webkit-details-marker {
   display: none;
 }
-.history-steps[open] .history-steps-chevron {
+.history-steps[open] > summary .history-steps-chevron,
+.history-operation[open] > summary .history-operation-chevron {
   transform: rotate(180deg);
+}
+.history-activity-list {
+  max-height: min(55vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  margin-top: 6px;
+}
+.history-operation > summary {
+  font-size: inherit;
+  min-height: 22px;
+}
+.history-operation-caption {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.history-operation-caption > span:first-child {
+  flex-shrink: 0;
+}
+.history-operation-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-operation-detail::before {
+  content: "·";
+  margin-right: 6px;
+}
+.history-operation-chevron {
+  flex-shrink: 0;
+}
+.history-operation-body {
+  border: 1px solid var(--mp-line);
+  border-radius: 7px;
+  margin: 5px 0 0 20px;
+  padding: 6px 10px;
+}
+.history-operation[open] > summary .history-operation-detail {
+  display: none;
+}
+.history-operation-full-detail {
+  color: var(--mp-fg);
+  margin-bottom: 4px;
+}
+.history-operation[data-outcome="failed"] > summary > svg:first-child {
+  color: hsl(var(--destructive));
 }
 .history-steps pre {
   margin-top: 5px;

@@ -153,6 +153,14 @@ export type HistoryRow = {
   nativeId: string;
   trashable?: boolean;
 };
+export type HistoryStep =
+  | { kind: "elapsed"; seconds: number }
+  | { kind: "fileRead"; file: string; failed: boolean }
+  | { kind: "thinking" }
+  | { kind: "progress"; text: string }
+  | { kind: "toolCall"; name: string; callIndex?: number; detail?: string }
+  | { kind: "toolResult"; name: string; failed: boolean; callIndex?: number };
+
 export type HistoryDetail = {
   bodyUnavailable?: string | null;
   targets: HistoryTarget[];
@@ -165,6 +173,7 @@ export type HistoryDetail = {
     text: string;
     images: number;
     imageUrls?: string[];
+    steps?: HistoryStep[];
   }[];
   next: number | null;
   complete: boolean;
