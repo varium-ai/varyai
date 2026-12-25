@@ -1,5 +1,122 @@
 # Agent feature coverage
 
+## Source-by-source activity acceptance (2026-12-25)
+
+Compare each selected native conversation's tool names, order, safe display details, outcomes, media, and closing reply through the history renderer. The platform and edition inventory below applies to the shared display.
+
+| Source | macOS verification |
+| --- | --- |
+| Claude Desktop | Four Cowork actions matched the original journal. Write, Edit, file delivery, and the screenshot action show the recorded filename. The delivered image and closing reply rendered. |
+| Kimi Code | Two media reads matched the original wire journal. The renderer places each successful read beside its own preview, including when the results return in reverse order. |
+| WorkBuddy China | Two actions matched the original domestic journal. Write and file delivery show the filename. The SVG and closing reply rendered. |
+| WorkBuddy AI international | Two actions matched the original international journal. Write and file delivery show the filename. The SVG and closing reply rendered. |
+| T3 Code | Eight actions matched the original thread. Three image actions show their filenames. Four commands with no saved display title show their execution status. |
+| Doubao Work | The running desktop client and the replay of the same account conversation matched on the single upload turn, 11-second duration, file read, image, and reply. |
+| ZCode | The requested local SQLite task was replayed through the native reader. Write showed the filename from the snake-case input field. The installed History view still requires renewed consent. |
+| DeepSeek Harness | Five operations and the final reply matched the original pelican conversation. |
+| Other entries in the platform inventory | Shared renderer regression passed. Native comparison remains pending. |
+
+The original journals and SQLite records supplied the expected order, names, and display fields. Computer Use verified the current renderer in an isolated WKWebView with a selected conversation for each source. The checks opened the activity groups and a recorded operation per source where available. Doubao Work also had a live native UI check. Separate client UI comparisons, Windows, and installed-build acceptance remain pending where not recorded above.
+
+On macOS ARM64, the working tree based on 87881df34 passed TypeScript checking, the renderer build, formatting, 5,415 frontend tests, Rust check, workspace Clippy and workspace tests. The session history library passed 447 tests with six opt-in tests skipped. Toolchains were Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1 with Apple Command Line Tools.
+
+Before submission, the final source tree based on 7e69426b1 passed the local development and CI checks on macOS 27.3.1 ARM64 with the same toolchains. This included TypeScript checking, renderer build, formatting, 5,415 frontend unit tests, production dependency audit, all 16 helper commands, and Cargo formatting, check, workspace Clippy, library tests, and workspace tests. The session history library passed 447 tests with six opt-in tests skipped. Cross-platform CI is tracked on the pull request.
+
+## Activity details and comparison (2026-12-25)
+
+| Entry | Native detail route on macOS and Windows | Verification |
+| --- | --- | --- |
+| DeepSeek Harness | Structured call and assistant blocks | Read the reported conversation through the history API and replayed it with Computer Use. Verified five actions, individual detail, and the final reply. |
+| Claude Desktop, Kimi Code, WorkBuddy China, WorkBuddy AI international | Structured input fields through the common activity reader | Fixture checks and Computer Use disclosure replays passed. Native comparison of the newly surfaced fields remains pending. |
+| ZCode, T3 Code | Persisted input metadata through the SQL activity readers | Fixture checks and Computer Use disclosure replays passed. ZCode native access remains pending. Native comparison of T3 Code detail fields remains pending. |
+| Doubao Work | Local trajectory fields and desktop elapsed time and file read cards | Account helper checks and Computer Use disclosure replay passed. |
+| Claude Code, Codex, Gemini ACP, Grok Build, OpenCode, Pi, OMP, Hermes, OpenClaw, Qoder, Qwen, TRAE CN, TRAE international, BosAgent | Shared renderer and existing reader capability | Per-entry component regressions passed. This change adds no native detail extractor for these readers. |
+| GLM | Gateway only | Inventory check |
+
+The renderer summarizes completed actions and provides an individual disclosure for operations with display metadata. The native readers project bounded command descriptions, file basenames, search patterns, and skill labels where available. Private reasoning is represented by a step marker. The isolated WKWebView was verified on macOS 27.3.1 ARM64. Windows and installed-build acceptance remain pending.
+
+The working tree based on 87881df34 passed type checking, the renderer build, formatting, 5,415 frontend unit tests, 19 Doubao helper tests, Rust check, workspace Clippy, and workspace tests with Node 24.11.0, pnpm 10.12.3, and Cargo 1.98.1.
+
+## Native conversation activity (2026-12-25)
+
+For macOS and Windows, check the native projection against the active conversation, open and close each disclosure, verify the visible answer, and inspect image and turn counts. Use the [platform inventory](2026-12-18-history-image-preview.md#agent-coverage) and the matrices below for the remaining entry points.
+
+| Entry | Adapter and UI behavior | macOS verification |
+| --- | --- | --- |
+| ZCode | Visible CLI SQLite parts and progress | SQLite fixture replay passed. Native history requires renewed access. |
+| Doubao Work | Account blocks and local trajectory, single-send uploads, elapsed time and file operation | Read the reported conversation from the signed-in desktop client and replayed it. Verified one user turn, the image, the 11-second duration, the file name and read outcome, and the answer. |
+| Claude Desktop | Active branch and Cowork tool events | Redacted native replay passed. Separate Code root pending. |
+| DeepSeek Harness | Compressed journal and duplicate events | Redacted native replay passed with completed and failed operations. |
+| Kimi Code | Main agent wire loop and media results | Redacted native replay passed. A fixture returned two same-name results in reverse order and verified the outcome on each call. |
+| WorkBuddy AI international | International journal, reasoning and function calls | Redacted international journal replay passed. |
+| WorkBuddy China | Domestic journal, reasoning and function calls | Redacted domestic journal replay passed. |
+| T3 Code | Thread messages and matching turn items | Redacted modern SQLite projection replay passed. Legacy message-only projection has regression coverage. |
+| Claude Code, Codex, Gemini ACP, Grok Build, OpenCode, Pi, OMP, Hermes, OpenClaw, Qoder, Qwen, TRAE CN, TRAE international, BosAgent | Existing readers, shared transcript | Component regressions passed. Native acceptance for this change remains pending. |
+| GLM | Gateway only | Inventory check |
+
+Computer Use opened and closed all eight disclosures in an isolated WKWebView running the updated transcript renderer. The Doubao replay retained the original image and reply. The tool cards show operation names and outcomes, and the Doubao read card shows a basename. The renderer represents private reasoning with a step marker. Windows and installed-build acceptance remain pending.
+
+The working tree based on 87881df34 passed type checking, the renderer build, formatting, 5,414 frontend unit tests, 19 Doubao helper tests, the production dependency audit, Rust check, workspace Clippy and workspace tests on macOS 27.3.1 ARM64. The history library passed 446 tests with six opt-in tests skipped. Toolchains were Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1 with Apple Command Line Tools.
+
+## Qoder image references (2026-12-25)
+
+The [per-Agent inventory](2026-12-18-history-image-preview.md#agent-coverage) and the image matrix below cover the shared renderer. The Qoder journal reader owns generated attachment trailers on macOS and Windows.
+
+| Entry | Input and display | Verification |
+| --- | --- | --- |
+| Qoder CN | Human input in active branches and transcript messages, prompt titles, search and image previews | Passed macOS replay of the reported session, plus fixtures for ownership, multiple images, missing data and mixed references |
+| Qoder international | Same reader with the international temporary directory | Passed a synthetic Windows path fixture. Native client verification pending. |
+| All other entries in the image matrix | Existing reader-specific prompts and shared image rendering | History regressions and grant checks passed |
+
+Computer Use verified the prompt title, message, single image, 125% zoom, dismissal and answer in an isolated WKWebView using the local history API output. Installed-build and Windows verification remain pending. On the macOS ARM64 working tree based on 87881df34, Cargo 1.98.1 with Apple Command Line Tools passed formatting, check, workspace Clippy and the session history suite (444 passed, six ignored). Both Qoder helper suites passed.
+
+## Conversation steps (2026-12-25)
+
+The shared transcript on macOS and Windows groups adjacent steps within a user turn. Verify initial collapse, expansion, closing, media, final answers, and the existing grant checks for each reader. Thinking is a presence marker. Tool records use validated names and status. The [entry inventory](2026-12-18-history-image-preview.md#agent-coverage) lists platform and edition boundaries.
+
+| Agent entry | Native input and runtime | Verification on macOS |
+| --- | --- | --- |
+| ZCode | Visible CLI SQLite parts, finish and revert boundaries | WAL fixture and UI replay passed. Native list unavailable under current access. |
+| Doubao Work | Main trajectory and signed-in desktop blocks | Redacted local call and result replay passed. Thinking and account sync used fixtures. Live sync pending. |
+| Claude Desktop | Active Cowork and Code journal branches | Redacted desktop replay passed with a thinking marker and linked call and result. Separate Code root pending. |
+| DeepSeek Harness | Journal messages and call events | Redacted excerpt replay passed with thinking and tool steps. Duplicate calls and failures covered by fixtures. |
+| Claude Code, Codex, OpenCode, Grok Build, Pi, OMP | Existing native adapters and legacy tool records where available | Per-entry component regression |
+| Gemini ACP, T3 Code, Hermes, OpenClaw, Kimi Code, Qwen Code, Qoder CN | Existing journal and database readers | Per-entry component regression |
+| TRAE CN, TRAE international, WorkBuddy China, WorkBuddy AI international, BosAgent | Existing edition-specific stores and bridge paths | Per-entry component regression |
+| GLM | Gateway only | Inventory check |
+
+Computer Use opened and closed the disclosures in an isolated WKWebView running HistoryTranscript. The harness passed step metadata through a local API adapter and used synthetic text and an image to verify the surrounding answer. A search hit automatically opened the matching disclosure. Component tests exercised all 22 history entries with structured steps. The remaining readers have component coverage only for this change. Installed builds and Windows still require native acceptance.
+
+Working tree based on 87881df34, macOS ARM64, Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1. Type checking, renderer build, formatting, 5,412 unit tests, the Doubao history helper, production audit, Rust check, workspace Clippy and workspace tests passed. The session history library passed 443 tests and skipped six opt-in tests. Remote CI pending.
+
+## User image history (2026-12-25)
+
+The [entry and platform inventory](2026-12-18-history-image-preview.md#agent-coverage) covers APP_IDS, both backend APPS lists and all 22 native readers. For each macOS and Windows entry, inspect the user bubble, image count and enlarged preview with a granted session, then check missing files, invalid formats, foreign references and revoked access. Native results apply only to the client tested.
+
+| Entry | Input and projection | macOS replay result |
+| --- | --- | --- |
+| Doubao Work | Main assignment and paired local clipboard read | Passed local replay with account sync unavailable. Matching and mismatched desktop prompts covered by component tests. Live resync pending. |
+| T3 Code | Per-thread SQLite attachment and inline reference | Passed with a single image slot |
+| ZCode | Visible task file and prompt artifact | Passed with task, size and MIME checks |
+| DeepSeek Harness | Compressed session and content-addressed upload | Passed with the converted WebP |
+| Qwen Code | Active parent chain and embedded image record | Passed with original user text |
+| WorkBuddy China | Clipboard blob and prompt marker | Passed with clean user text |
+| WorkBuddy AI international | Separate clipboard store | Passed with clean user text |
+| TRAE CN | Native query attachment in the edition's paste directory | Passed with a recorded bridge response |
+| TRAE international | Native image ID and signed media map | Passed with a recorded bridge response |
+| Claude Code, Claude Desktop Cowork, Codex, Gemini ACP, Grok Build, OpenCode, Pi, Qoder CN, Kimi Code | Existing native readers in the linked matrix | Each passed the marked upload replay |
+| BosAgent China | Runtime image blob | Earlier user image opened, zoomed and closed. A mandatory update blocked the new upload. Legacy and global clients remain unverified. |
+| Hermes | CLI text-mode image descriptions | No original image in the recorded message. Native multimodal upload pending. |
+| OpenClaw | Gateway attachments | Gateway unavailable. Local CLI lacked an image flag. |
+| OMP | Standalone CLI and bundled runtime | Standalone CLI absent. Bundled runtime lacked a configured model. |
+| GLM | Gateway only | Inventory check |
+
+Computer Use opened the marked upload from each of 18 recorded conversations in an isolated macOS WKWebView running the modified HistoryTranscript. Each showed one preview, zoomed to 125% and closed. The harness supplied the projected messages through a local API adapter. Installed-build acceptance, Windows and other untested variants remain pending.
+
+The history access page requires renewed consent for ZCode's companion artifacts and each TRAE edition's workspace storage when the saved grant only covers the previous paths. The TRAE bridge resolves visible international image IDs through the signed-in client. It allows bounded raster downloads from the supported signed CDN with redirects disabled. Missing files, expired links and unsupported formats retain the unavailable state.
+
+Local checks covered the working tree based on 87881df34 with macOS ARM64, Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1. Renderer type checking, production build, unit tests, formatting, CI helper suites, production audit, Rust formatting, check, workspace Clippy, library tests and workspace tests passed. Opt-in tests remained skipped. Cross-platform CI is pending.
+
 ## Images in native conversation results (2026-12-24)
 
 Pre-implementation review covers APP_IDS, both connection and client APPS lists,
@@ -10,7 +127,8 @@ previews and revoked access for every row. GLM has gateway history only.
 
 | Agent and entry | Native data and runtime | Preview and verification plan |
 | --- | --- | --- |
-| Claude CLI and Desktop Code / Cowork | Active branch assistant visualization calls and Cowork output cards | Isolated animated SVG between replies, scoped output files, repeated calls |
+| Codex Desktop / CLI | JSONL assistant Markdown with an inline image and a download link to the same project file | On macOS and Windows, check both orders, relative and absolute paths, preserved links, separate files and later replies. |
+| Claude CLI and Desktop Code / Cowork | Active branch assistant visualization calls and Cowork output cards | On macOS and Windows, check isolated SVGs in standalone and HTML widgets, message order, and Cowork full paths and bare filenames scoped to the linked session. Reject traversal, hidden blocks and failed deliveries. |
 | WorkBuddy China Desktop / CLI | Journal function calls, presented files and clipboard blobs | Show delivered images below the final reply per prompt. Check repeated filenames, file-only replies, clipboard images, inline widgets and failed records. |
 | WorkBuddy AI international Desktop / CLI | Same journal in its own store | Run the same ordering and visibility checks against the international store. |
 | BosAgent legacy, China and global | Active Pi branch, registered result files | Workspace, digest, size and type checks per edition, missing file fallback |
@@ -20,12 +138,16 @@ previews and revoked access for every row. GLM has gateway history only.
 | Kimi Code Desktop and CLI | Main wire prompts, visible content and paired ReadMediaFile results on macOS and Windows | Resolve session media identifiers against the owning media index. Check uploads, tool previews in order, JPEG previews stored with a PNG suffix, missing files, MIME and content mismatches, failed calls, sibling agents and malformed paths. |
 | Remaining native rows in the linked matrix | Existing visible message and image adapters | Shared preview and consent regressions per identity |
 
+For each native row in the linked matrix, exercise the shared assistant Markdown projection with a granted project directory. Expect one preview per inline image, with a matching download link or filename preserved as text. Check missing files, repeated explicit images, and denied access separately. Gateway-only records have no project file lookup.
+
 Assistant links and inline filenames resolve inside the current project. The renderer suite covers all native identities. The macOS visual check opened a pelican SVG in the Vary AI transcript for 15 entries across the development builds used during this investigation. It covered the rendered image and enlarged preview. Animation timing remains unverified.
 
 | macOS entry | Native observation |
 | --- | --- |
 | Claude Code, Claude Desktop Cowork | XML code preview and presented SVG opened. The Cowork record showed one attachment after the store selection fix. |
+| Claude Desktop Cowork replay, 2026-12-25 | Reconstructed three turns from two SVG files and one HTML widget in a redacted Markdown export. In an isolated macOS WebView, all three previews opened in order and zoomed to 125%. Both files animated. The script-driven widget displayed a static SVG. Native verification with the original journal, CLI and Windows remains pending. |
 | Codex CLI, Grok Build, OpenCode CLI, Pi, DeepSeek Harness | Opened the rendered images. Pi and DeepSeek were checked again after namespace and relative path fixes. |
+| Codex duplicate preview, 2026-12-25 | A synthetic Codex journal reproduced two previews for one SVG and its download link. Both Markdown orders now yield one preview and retain the link. Renderer tests for all 22 native history identities verified the thumbnail and file-reveal action with mocked APIs. The original journal and native macOS and Windows clients still need verification. |
 | WorkBuddy China and WorkBuddy AI international desktops | Reopened both pelican conversations on macOS and scrolled to the bottom. Each delivered SVG appeared once below the final paragraph. The China clipboard conversation also exposed both attachments. |
 | BosAgent China | Verified the exact pelican prompt and its delivered SVG in the existing thread. Three successive frames of the enlarged Vary AI preview showed moving pedals, wheel spokes and clouds. A separate request failed at the provider. A fresh session reached the mandatory 0.3.16 update prompt before submission. The earlier calculator PNG also opened in the enlarged preview. |
 | Qoder CN, Kimi Code Desktop, ZCode | Opened the generated SVG. Kimi recorded a later request failure. |
