@@ -10,7 +10,7 @@ const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 33;
+const REVISION = 34;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;

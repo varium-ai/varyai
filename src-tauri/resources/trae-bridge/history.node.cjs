@@ -425,3 +425,77 @@ test("image-only visible parts survive without sending remote URLs or tool conte
     { role: "assistant", text: "", time: 0, imageUrls: [url, ""] },
   ]);
 });
+
+test("user query paste files are scoped and stay separate from image URLs", async () => {
+  const file = "abc12345-1234-4567-8901-123456789abc_image.png";
+  const attachment = (uri) => ({
+    type: "attachment",
+    data: { uri, filename: "image.png" },
+  });
+  const query = [
+    attachment("/private/other/image.png"),
+    attachment("/data/Trae CN/User/workspaceStorage/123/paste-files/" + file),
+    { ...attachment("/private/secret.png"), hide: true },
+  ];
+  const items = [
+    { role: "user", content: "Question", query: JSON.stringify(query) },
+    { role: "assistant", query },
+  ];
+  const history = createHistory({
+    getClient: async () => ({
+      request: async () => ({ code: 0, data: { items } }),
+    }),
+  });
+  assert.deepEqual((await history.messages(id)).messages, [
+    { role: "user", text: "Question", time: 0, pasteFiles: ["123/" + file] },
+  ]);
+});
+
+test("resolve only a visible user TOS image once through the native signed map", async (t) => {
+  const key = "tos-alisg-i-test-sg/i18n/one/two/abc_123_png_480x300";
+  const part = { type: "image", image_id: key };
+  const items = [
+    {
+      role: "user",
+      content: [part],
+      query: [{ type: "image", data: { image_id: key } }],
+    },
+    { role: "assistant", content: [part] },
+    { role: "user", content: [{ ...part, hide: true }] },
+    {
+      role: "user",
+      content: [{ type: "image", image_id: "https://invalid.example" }],
+    },
+  ];
+  let calls = 0;
+  let signed = "https://p16-copilot-sign-sg.traecdn.ai/example";
+  const history = createHistory({
+    getClient: async () => ({
+      request: async ({ service, method, data }) => {
+        if (method === "get_messages") return { code: 0, data: { items } };
+        assert.equal(service, "multimodal");
+        assert.equal(method, "get_resource_url");
+        assert.deepEqual(data.uri_list, [key]);
+        calls++;
+        return { code: 0, data: { url_map: { [key]: signed } } };
+      },
+    }),
+  });
+  const download = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), signed);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    return new Response(Buffer.from("iVBORw0KGgo=", "base64"), {
+      headers: { "content-type": "image/png", "content-length": "8" },
+    });
+  });
+  const rows = (await history.messages(id)).messages;
+  assert.deepEqual(
+    rows.map((x) => x.imageUrls),
+    [["data:image/png;base64,iVBORw0KGgo="], [""], [""]],
+  );
+  assert.equal(calls, 1);
+  signed = "https://p16-copilot-sign-sg.traecdn.ai.invalid.example/bad";
+  assert.deepEqual((await history.messages(id)).messages[0].imageUrls, [""]);
+  assert.equal(download.mock.callCount(), 1);
+});

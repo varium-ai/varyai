@@ -494,6 +494,95 @@ fn codex_image_generation_call_emits_assistant_image_turn() {
 }
 
 #[test]
+fn visual_results_codex_inline_svg_and_download_share_one_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let svg = r#"<svg><circle r="4"/></svg>"#;
+    let path = cwd.join("bird.svg");
+    std::fs::write(&path, svg).unwrap();
+    let link = format!("[Download SVG]({})", path.display());
+    let image = "![Preview](./bird.svg)";
+    for text in [format!("{image}\n\n{link}"), format!("{link}\n\n{image}")] {
+        let journal = format!(
+            "{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":"fixture","cwd":cwd}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":text}]}})
+        );
+        let parsed = native::decode(
+            super::super::Agent::Codex,
+            "fixture",
+            journal.as_bytes(),
+            true,
+        )
+        .unwrap();
+        let messages = messages_with_assistant_roots(
+            parsed.turns.into_iter(),
+            &[],
+            parsed.cwd.as_deref().map(Path::new),
+            std::slice::from_ref(&cwd),
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text.trim(), link);
+        assert_eq!(messages[0].images, 1);
+        assert_eq!(
+            messages[0].image_urls,
+            [super::super::svg::sanitize_visualize_svg(svg).unwrap()]
+        );
+    }
+}
+
+#[test]
+fn visual_results_project_preview_fallbacks_respect_explicit_images_and_file_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    for name in ["bird one.svg", "other.svg"] {
+        std::fs::write(cwd.join(name), "<svg><circle/></svg>").unwrap();
+    }
+    let image = "![Preview](bird%20one.svg)";
+    let caption = "`bird one.svg` [Download](bird%20one.svg)";
+    let text = format!("{caption} {image} {image} [Other](other.svg)");
+    let messages = messages_with_assistant_roots(
+        [
+            Turn::text("assistant", &text, ""),
+            Turn::text("assistant", caption, ""),
+        ]
+        .into_iter(),
+        &[],
+        Some(&cwd),
+        std::slice::from_ref(&cwd),
+    );
+    assert_eq!(messages[0].images, 3);
+    assert_eq!(messages[0].image_urls.len(), 3);
+    assert_eq!(messages[0].text, format!("{caption}   [Other](other.svg)"));
+    assert_eq!(messages[1].images, 1);
+    assert_eq!(messages[1].text, caption);
+}
+
+#[test]
+fn visual_results_project_links_keep_order_without_charging_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let mut expected = Vec::new();
+    for radius in 1..=3 {
+        let svg = format!(r#"<svg><circle r="{radius}"/></svg>"#);
+        std::fs::write(cwd.join(format!("{radius}.svg")), &svg).unwrap();
+        expected.push(super::super::svg::sanitize_visualize_svg(&svg).unwrap());
+    }
+    let mut remaining = expected.iter().map(String::len).sum();
+    let (text, urls) = resolve_markdown_images(
+        "[First](1.svg) [Download](2.svg) ![Second](2.svg) [Last](3.svg)",
+        MarkdownSource::Assistant,
+        Some(&cwd),
+        std::slice::from_ref(&cwd),
+        &mut remaining,
+    );
+    assert_eq!(text, "[First](1.svg) [Download](2.svg)  [Last](3.svg)");
+    assert_eq!(urls, expected);
+    assert_eq!(remaining, 0);
+}
+
+#[test]
 fn visual_results_project_links_and_filenames_preserve_text_and_reject_outside_files() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().canonicalize().unwrap().join("project");

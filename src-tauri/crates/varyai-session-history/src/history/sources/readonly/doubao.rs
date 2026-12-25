@@ -56,6 +56,9 @@ fn task_dir(path: &Path) -> Option<&Path> {
 // The main agent writes user requests in timestamped sections of its own assignment.
 fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
     let text = std::str::from_utf8(buf).ok()?;
+    if text.starts_with("## [") && task_dir(path).is_some() {
+        return request_sections(text);
+    }
     let (header, body) = text.split_once("> append-only:")?;
     let run = path.parent()?.parent()?.file_name()?.to_str()?;
     if header.lines().next()? != "# Assignment"
@@ -67,8 +70,12 @@ fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
     {
         return None;
     }
-    let mut turns = vec![];
     let (_, sections) = body.split_once('\n')?;
+    request_sections(sections)
+}
+
+fn request_sections(sections: &str) -> Option<Vec<Turn>> {
+    let mut turns = vec![];
     let mut section = None;
     let mut start = 0;
     for line in sections.split_inclusive('\n') {
@@ -92,6 +99,85 @@ fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
         .iter()
         .all(|turn| !turn.text.is_empty())
         .then_some(turns)
+}
+
+fn clipboard_parent(root: &Path, path: &Path) -> bool {
+    let expected = root.join("ClipboardTemp");
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        // The grant is canonicalized, while desktop receipts use normal drive paths.
+        let plain = |p: &Path| {
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .replace('/', "\\")
+        };
+        plain(parent).eq_ignore_ascii_case(&plain(&expected))
+    }
+    #[cfg(not(windows))]
+    {
+        parent == expected
+    }
+}
+
+// Compact local tasks open pasted media before the first assistant reply.
+// Bind only successful, matching Read receipts to the single saved request.
+fn clipboard_reads(root: &Path, buf: &[u8]) -> Vec<images::Attachment> {
+    let mut pending = HashMap::new();
+    let mut uploads = Vec::new();
+    for row in buf.split(|&b| b == b'\n').take(32) {
+        let Ok(v) = serde_json::from_slice::<Value>(row) else {
+            break;
+        };
+        if !native::visible_visual_block(&v) {
+            break;
+        }
+        match v["role"].as_str() {
+            Some("assistant") if v["content"].is_null() => {
+                let Some(calls) = v["tool_calls"].as_array() else {
+                    break;
+                };
+                for call in calls.iter().take(16) {
+                    let function = &call["function"];
+                    if function["name"] != "Read" || call["type"] != "function" {
+                        return uploads;
+                    }
+                    let path = Path::new(native::field(&function["arguments"], "file_path"));
+                    let id = native::field(call, "id");
+                    if !id.is_empty()
+                        && clipboard_parent(root, path)
+                        && path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(canonical_id)
+                        && images::is_raster_extension(path)
+                    {
+                        pending.insert(id.to_owned(), path.to_owned());
+                    }
+                }
+            }
+            Some("tool") if v["is_error"] != true => {
+                let Some(path) = pending.remove(native::field(&v, "tool_call_id")) else {
+                    continue;
+                };
+                if v["image_link_list"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                    && native::field(&v, "content")
+                        .starts_with(&format!("Read media file {} (image).", path.display()))
+                    && !uploads
+                        .iter()
+                        .any(|a| matches!(a,images::Attachment::Doubao(p) if p==&path))
+                {
+                    uploads.push(images::Attachment::Doubao(path));
+                }
+            }
+            _ => break,
+        }
+    }
+    uploads
 }
 
 fn merge_requests(parsed: &mut native::Parsed, saved: Vec<Turn>) {
@@ -167,6 +253,7 @@ fn content_shape(value: &Value) -> String {
 fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
     let mut parsed = native::Parsed::empty(false, None);
     let mut first_reply = None;
+    let mut steps = steps::Steps::default();
     let mut skipped_shapes: Vec<String> = Vec::new();
     for (index, line) in buf.split_inclusive(|b| *b == b'\n').enumerate() {
         if index >= MAX_RECORDS {
@@ -180,12 +267,49 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             Err(e) if e.is_eof() && !line.ends_with(b"\n") => break,
             Err(_) => return Err(UNSUPPORTED),
         };
+        if !native::visible_visual_block(&value) {
+            continue;
+        }
+        if value["role"] == "tool" {
+            steps.result(value["tool_call_id"].as_str(), value["is_error"] == true);
+            continue;
+        }
         let Some(role @ ("user" | "assistant")) = value["role"].as_str() else {
             continue;
         };
         let content = &value["content"];
         let visible = files::visible_text(content);
         let text = visible.trim();
+        if !preview && role == "assistant" {
+            if value["reasoning_content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+            {
+                steps.thinking();
+            }
+            let mut calls = value["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|call| {
+                    call["type"] == "function"
+                        && call["function"]["name"]
+                            .as_str()
+                            .is_some_and(valid_tool_name)
+                })
+                .peekable();
+            let folded = calls.peek().is_some() && content.is_string() && steps.progress(text);
+            for call in calls {
+                steps.call(
+                    call["id"].as_str(),
+                    call["function"]["name"].as_str(),
+                    &call["function"]["arguments"],
+                );
+            }
+            if folded {
+                continue;
+            }
+        }
         if text.is_empty() && !content.is_array() {
             if !preview && skipped_shapes.len() < 5 {
                 let shape = format!("role={role} content={}", content_shape(&value["content"]));
@@ -205,6 +329,10 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             first_reply = label(Some(text));
         }
         if !preview {
+            if role == "user" {
+                steps.finish(&mut parsed);
+            }
+            let before = parsed.turns.len();
             let at = ["timestamp", "created_at", "create_time"]
                 .into_iter()
                 .find_map(|key| {
@@ -225,8 +353,10 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             } else {
                 parsed.turns.push(Turn::text(role, text, &at));
             }
+            steps.attach(parsed.turns.get_mut(before));
         }
     }
+    steps.finish(&mut parsed);
     if !skipped_shapes.is_empty() {
         log::info!("[DoubaoHistory] dialogue skipped non-text content shapes={skipped_shapes:?}");
     }
@@ -371,7 +501,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
     Ok(rows)
 }
 
-pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
+pub(super) fn load(root: &Path, home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
     if catalog_path(&file.path) {
         let mut parsed = native::Parsed::empty(false, None);
         (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
@@ -395,6 +525,7 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         .file_name()
         .is_some_and(|n| n == "assignment.md");
     let mut hash = Sha256::new();
+    let mut clipboard = Vec::new();
     let mut parsed = if assignment_only {
         native::Parsed::empty(false, None)
     } else {
@@ -406,6 +537,7 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         })?;
         hash.update((buf.len() as u64).to_be_bytes());
         hash.update(&buf);
+        clipboard = clipboard_reads(root, &buf);
         dialogue(&buf, whole, false).inspect_err(|&err| {
             log::warn!(
                 "[DoubaoHistory] load parse trajectory failed conversation_id={}: {err}",
@@ -419,7 +551,13 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         };
         Some((requests(&path, &buf)?, buf))
     }) {
+        let single = turns.len() == 1 && parsed.turns.iter().all(|t| t.role == "assistant");
         merge_requests(&mut parsed, turns);
+        if single {
+            if let Some(first) = parsed.turns.first_mut() {
+                first.attachments = clipboard;
+            }
+        }
         hash.update(&buf);
     }
     if assignment_only && parsed.turns.is_empty() {

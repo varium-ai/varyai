@@ -596,17 +596,7 @@ pub(super) fn message(
     let mut start = 0;
     if role == "assistant" {
         for (index, part) in parts.iter().enumerate() {
-            if part["thought"] == true
-                || field(part, "type") != Some("tool_use")
-                || field(part, "name") != Some("mcp__visualize__show_widget")
-            {
-                continue;
-            }
-            if let Some(url) = part
-                .pointer("/input/widget_code")
-                .and_then(Value::as_str)
-                .and_then(crate::history::svg::sanitize_visualize_svg)
-            {
+            if let Some(url) = native::claude_widget_preview(part) {
                 visible_message(parsed, role, &parts[start..index], at);
                 push_media(parsed, role, "", vec![url], at);
                 start = index + 1;
@@ -614,6 +604,55 @@ pub(super) fn message(
         }
     }
     visible_message(parsed, role, &parts[start..], at);
+}
+
+// Fold only text preceding a native tool call. Keep trailing text and visual
+// blocks in the normal message renderer, including inline Claude widgets.
+fn assistant_steps(
+    parsed: &mut native::Parsed,
+    steps: &mut steps::Steps,
+    content: &Value,
+    at: Option<&str>,
+    call_kind: &str,
+) {
+    let before = parsed.turns.len();
+    if let Some(parts) = content.as_array() {
+        let last_call = parts.iter().rposition(|p| {
+            p["type"] == call_kind
+                && native::visible_visual_block(p)
+                && field(p, "name").is_some_and(valid_tool_name)
+                && p["name"] != "mcp__visualize__show_widget"
+        });
+        let mut visible = Vec::new();
+        for (i, p) in parts.iter().enumerate() {
+            if !native::visible_visual_block(p) {
+                continue;
+            }
+            match field(p, "type") {
+                Some("thinking" | "redacted_thinking" | "reasoning") => steps.thinking(),
+                Some(kind) if kind == call_kind => {
+                    steps.call(
+                        field(p, "id"),
+                        field(p, "name"),
+                        p.get("input").unwrap_or(&p["arguments"]),
+                    );
+                    if p["name"] == "mcp__visualize__show_widget" {
+                        visible.push(p.clone());
+                    }
+                }
+                _ if last_call.is_some_and(|end| i < end)
+                    && visible_part(p).is_some_and(|text| steps.progress(text)) =>
+                {
+                    continue;
+                }
+                _ => visible.push(p.clone()),
+            }
+        }
+        message(parsed, Some("assistant"), &Value::Array(visible), at);
+    } else {
+        message(parsed, Some("assistant"), content, at);
+    }
+    steps.attach(parsed.turns.get_mut(before));
 }
 
 fn visible_message(parsed: &mut native::Parsed, role: &str, parts: &[Value], at: Option<&str>) {
@@ -640,6 +679,85 @@ pub(super) fn content_images(content: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// Qoder appends a localized file list to the prompt even when the journal
+// already contains the image. Match the session-owned cache layout as text.
+fn qoder_cached_image(path: &str, session: &str) -> bool {
+    let normalized = path.trim().replace('\\', "/");
+    let mut parts = normalized.rsplit('/');
+    let Some(file) = parts.next() else {
+        return false;
+    };
+    let path = Path::new(file);
+    images::is_raster_extension(path)
+        && path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(canonical_id)
+        && parts.next() == Some(session)
+        && parts.next() == Some("images")
+        && parts
+            .next()
+            .is_some_and(|dir| !matches!(dir, "" | "." | ".."))
+        && parts.next() == Some("tmp")
+        && matches!(parts.next(), Some(".qoder-cn" | ".qoder"))
+}
+
+fn qoder_prompt(text: &str, session: &str, images: &[String]) -> Option<String> {
+    if images.is_empty() {
+        return None;
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let (prompt, trailer) = text
+        .trim_end()
+        .rsplit_once(&newline.repeat(2))
+        .unwrap_or(("", text.trim_end()));
+    let mut lines = trailer.lines();
+    let heading = lines.next()?;
+    let prefix = match heading {
+        "附件引用：" => "- 文件：",
+        "Attachment references:" => "- File:",
+        _ => return None,
+    };
+    let mut kept = Vec::new();
+    let mut removed = 0;
+    for line in lines {
+        let path = line.strip_prefix(prefix)?;
+        if qoder_cached_image(path, session) {
+            removed += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    if removed == 0 || removed != images.len() || !images.iter().all(|url| native::valid_image(url))
+    {
+        return None;
+    }
+    let mut cleaned = prompt.to_owned();
+    if !kept.is_empty() {
+        if !cleaned.is_empty() {
+            cleaned.push_str(&newline.repeat(2));
+        }
+        cleaned.push_str(heading);
+        for line in kept {
+            cleaned.push_str(newline);
+            cleaned.push_str(line);
+        }
+    }
+    Some(cleaned)
+}
+
+fn qoder_user(parsed: &mut native::Parsed, text: &str, row: &Value, at: Option<&str>) {
+    let images = content_images(&row["message"]["content"]);
+    let cleaned = qoder_prompt(text, native::field(row, "sessionId"), &images);
+    push_media(
+        parsed,
+        "user",
+        cleaned.as_deref().unwrap_or(text),
+        images,
+        at,
+    );
+}
+
 fn workbuddy_prompt(text: &str) -> Option<&str> {
     let mut rest = text.trim();
     while rest.starts_with("<system-reminder>") || rest.starts_with("<system-reminder ") {
@@ -649,6 +767,68 @@ fn workbuddy_prompt(text: &str) -> Option<&str> {
         return body.trim_end().strip_suffix("</user_query>").map(str::trim);
     }
     Some(rest)
+}
+
+fn workbuddy_user_text(content: &Value) -> String {
+    let uploads = content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "image_blob_ref" && native::visible_visual_block(part))
+        .filter_map(|part| field(part, "original_filename"))
+        .take(16)
+        .collect::<Vec<_>>();
+    let mut paired = false;
+    let mut words = Vec::new();
+    for part in visible_parts(content).filter_map(workbuddy_prompt) {
+        if paired && part.starts_with("<image_local_path>") && part.ends_with("</image_local_path>")
+        {
+            continue;
+        }
+        let mut body = part;
+        for (index, name) in uploads.iter().enumerate().rev() {
+            let marker = format!("@image#{}:{name}", index + 1);
+            if let Some(prefix) = body.strip_suffix(&marker) {
+                paired = true;
+                body = prefix.trim_end();
+            }
+        }
+        words.push(body);
+    }
+    words.join("\n")
+}
+
+fn deepseek_prompt(parsed: &mut native::Parsed, content: &Value, at: Option<&str>) {
+    let text = visible_text(content);
+    let mut turn = Turn::text("user", &text, at.unwrap_or_default());
+    for part in content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| native::is_image_block(part) && native::visible_visual_block(part))
+    {
+        let attachment = &part["attachment"];
+        if let Some(hash) =
+            field(attachment, "attachmentId").and_then(|id| id.strip_prefix("sha256:"))
+        {
+            turn.attachments.push(images::Attachment::DeepSeek {
+                hash: hash.to_owned(),
+                mime: native::field(attachment, "mediaType").into(),
+                size: attachment["bytes"].as_u64().unwrap_or_default(),
+            });
+        } else {
+            turn.images.push(native::image_data_url(part));
+        }
+    }
+    if !turn.images.is_empty() || !turn.attachments.is_empty() {
+        parsed.complete = false;
+    } else if text.trim().is_empty() {
+        return;
+    }
+    if parsed.title.is_none() {
+        parsed.title = label(Some(&text));
+    }
+    parsed.turns.push(turn);
 }
 
 fn record_prompt(parsed: &mut native::Parsed) {
@@ -740,6 +920,8 @@ fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ 
 fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) -> Result<()> {
     let mut prompts = 0;
     let mut media = visual_results::Kimi::new(wire)?;
+    let mut steps = steps::Steps::default();
+    let mut parents = HashMap::new();
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "agentId").is_some_and(|id| id != "main") {
@@ -750,10 +932,61 @@ fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) 
         match field(&v, "type") {
             Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
                 prompts += 1;
+                steps.finish(parsed);
+                parents.clear();
                 media.message(parsed, "user", &v["input"], at);
             }
             Some("context.append_loop_event") => {
-                media.event(parsed, &v["event"], at);
+                let event = &v["event"];
+                if !native::visible_visual_block(event) {
+                    continue;
+                }
+                let id = field(event, "toolCallId").filter(|s| !s.is_empty() && s.len() <= 256);
+                match field(event, "type") {
+                    Some("content.part")
+                        if event["part"]["type"] == "think"
+                            && native::visible_visual_block(&event["part"]) =>
+                    {
+                        steps.thinking()
+                    }
+                    Some("tool.call") => {
+                        if let (Some(key), Some(name), Some(parent)) = (
+                            id,
+                            field(event, "name").filter(|name| valid_tool_name(name)),
+                            field(event, "uuid"),
+                        ) {
+                            if name != "ReadMediaFile" {
+                                steps.fold_update(parsed);
+                            }
+                            parents.insert(key.to_owned(), parent.to_owned());
+                            steps.call(id, Some(name), &event["args"]);
+                        }
+                    }
+                    Some("tool.result") => {
+                        if let Some(key) = id {
+                            if !parents.get(key).is_some_and(|p| event["parentUuid"] == *p) {
+                                continue;
+                            }
+                            parents.remove(key);
+                            if native::visible_visual_block(&event["result"]) {
+                                let failed = event["result"]["isError"] == true;
+                                if let Some(slot) = media.read_slot(key) {
+                                    if let Some(result) = steps.take_result(id, failed) {
+                                        parsed.turns[slot].steps.push(result);
+                                    }
+                                } else {
+                                    steps.result(id, failed);
+                                }
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+                let before = parsed.turns.len();
+                media.event(parsed, event, at);
+                if matches!(field(event, "type"), Some("content.part" | "tool.call")) {
+                    steps.attach(parsed.turns.get_mut(before));
+                }
             }
             Some("context.append_message")
                 if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
@@ -762,7 +995,13 @@ fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) 
                     prompts += 1;
                 }
                 if let Some(role @ ("user" | "assistant")) = field(&v["message"], "role") {
+                    if role == "user" {
+                        steps.finish(parsed);
+                        parents.clear();
+                    }
+                    let before = parsed.turns.len();
                     media.message(parsed, role, &v["message"]["content"], None);
+                    steps.attach(parsed.turns.get_mut(before));
                 }
             }
             Some(k) if k.contains("fork") || k.contains("compact") || k.contains("restore") => {
@@ -773,6 +1012,7 @@ fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) 
         }
     }
     media.finish(parsed);
+    steps.finish(parsed);
     parsed.native_prompt_count =
         (whole_journal(buf, whole) && (prompts > 0 || !parsed.turns.is_empty())).then_some(prompts);
     Ok(())
@@ -1008,8 +1248,11 @@ pub(super) fn project_branch(
         parsed.countable_history = false;
     }
     let mut prompts = 0;
+    let mut steps = steps::Steps::default();
     let mut presented = HashMap::new();
+    let mut qwen_parent = None;
     for v in branch.iter().rev() {
+        let parent = qwen_parent.take();
         if v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
         }
@@ -1017,22 +1260,74 @@ pub(super) fn project_branch(
             continue;
         }
         let role = field(v, "type");
+        if agent == Agent::Qwen
+            && role == Some("attachment")
+            && parent.is_some()
+            && field(v, "parentUuid") == parent
+            && field(v, "sessionId") == Some(id)
+            && native::visible_visual_block(v)
+        {
+            let part = &v["attachment"];
+            if part["type"] == "image_file" && native::visible_visual_block(part) {
+                if let Some(turn) = parsed.turns.last_mut().filter(|t| t.role == "user") {
+                    let url = format!(
+                        "data:{};base64,{}",
+                        native::field(part, "mediaType"),
+                        native::field(part, "base64")
+                    );
+                    turn.images.push(url);
+                    parsed.complete = false;
+                }
+            }
+            qwen_parent = field(v, "uuid");
+            continue;
+        }
         if agent == Agent::Qoder && role == Some("user") && v["origin"]["kind"] == "human" {
             if let Some(text) = field(&v["humanInput"], "text") {
                 prompts += 1;
-                push_media(
-                    parsed,
-                    "user",
-                    text,
-                    content_images(&v["message"]["content"]),
-                    field(v, "timestamp"),
-                );
+                qoder_user(parsed, text, v, field(v, "timestamp"));
                 continue;
             }
         }
         if field(&v["message"], "role") == role {
-            if let Some(path) = journal.filter(|_| agent == Agent::ClaudeDesktop) {
-                visual_results::cowork(parsed, v, path, &mut presented);
+            if agent == Agent::ClaudeDesktop {
+                let content = &v["message"]["content"];
+                if role == Some("assistant") {
+                    if native::visible_visual_block(v)
+                        && native::visible_visual_block(&v["message"])
+                    {
+                        if let Some(path) = journal {
+                            visual_results::cowork(parsed, v, path, &mut presented);
+                        }
+                        assistant_steps(
+                            parsed,
+                            &mut steps,
+                            content,
+                            field(v, "timestamp"),
+                            "tool_use",
+                        );
+                    }
+                    continue;
+                }
+                if role == Some("user") {
+                    for part in
+                        content.as_array().into_iter().flatten().filter(|p| {
+                            p["type"] == "tool_result" && native::visible_visual_block(p)
+                        })
+                    {
+                        steps.result(field(part, "tool_use_id"), part["is_error"] == true);
+                    }
+                }
+                if let Some(path) = journal {
+                    let before = parsed.turns.len();
+                    visual_results::cowork(parsed, v, path, &mut presented);
+                    steps.attach(parsed.turns.get_mut(before));
+                }
+                if role == Some("user")
+                    && (!visible_text(content).trim().is_empty() || has_attachment(content))
+                {
+                    steps.finish(parsed);
+                }
             }
             if role == Some("user") {
                 let content = &v["message"]["content"];
@@ -1044,14 +1339,28 @@ pub(super) fn project_branch(
                     parsed.countable_history = false;
                 }
             }
-            message(
-                parsed,
-                role,
-                &v["message"]["content"],
-                field(v, "timestamp"),
-            );
+            let before = parsed.turns.len();
+            if agent == Agent::Qoder && role == Some("user") {
+                qoder_user(
+                    parsed,
+                    &visible_text(&v["message"]["content"]),
+                    v,
+                    field(v, "timestamp"),
+                );
+            } else {
+                message(
+                    parsed,
+                    role,
+                    &v["message"]["content"],
+                    field(v, "timestamp"),
+                );
+            }
+            if agent == Agent::Qwen && role == Some("user") && parsed.turns.len() > before {
+                qwen_parent = field(v, "uuid");
+            }
         }
     }
+    steps.finish(parsed);
     parsed.native_prompt_count = Some(prompts);
     Ok(())
 }
@@ -1121,7 +1430,12 @@ fn journal_prompt_title(
                     && row["isMeta"] != true
                     && field(&row, "sessionId") == Some(id)
                 {
-                    message(&mut parsed, Some("user"), &row["message"]["content"], None);
+                    qoder_user(
+                        &mut parsed,
+                        &visible_text(&row["message"]["content"]),
+                        &row,
+                        None,
+                    );
                     if parsed.title.is_some() {
                         break;
                     }
@@ -1220,6 +1534,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     ) {
         parsed.native_prompt_count = whole_journal(&buf, whole).then_some(0);
     }
+    let mut steps = steps::Steps::default();
     let mut workbuddy = visual_results::WorkBuddy::default();
     for record in records(&buf, whole) {
         let v = record?;
@@ -1242,11 +1557,9 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             Agent::Workbuddy | Agent::WorkbuddyAi if ty == Some("message") => {
                 if field(&v, "role") == Some("user") {
                     workbuddy.new_prompt(&mut parsed);
+                    steps.finish(&mut parsed);
                     let blobs = visual_results::clipboard(&v["content"]);
-                    let words = visible_parts(&v["content"])
-                        .filter_map(workbuddy_prompt)
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let words = workbuddy_user_text(&v["content"]);
                     if !words.trim().is_empty()
                         || has_attachment(&v["content"])
                         || !blobs.is_empty()
@@ -1268,20 +1581,64 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                         parsed.turns.push(turn);
                     }
                 } else {
+                    let before = parsed.turns.len();
                     message(&mut parsed, field(&v, "role"), &v["content"], at);
+                    steps.attach(parsed.turns.get_mut(before));
                 }
             }
-            Agent::Workbuddy | Agent::WorkbuddyAi => workbuddy.record(&mut parsed, &v),
+            Agent::Workbuddy | Agent::WorkbuddyAi if native::visible_visual_block(&v) => {
+                let id = field(&v, "callId").filter(|s| !s.is_empty() && s.len() <= 256);
+                match ty {
+                    Some("reasoning") => steps.thinking(),
+                    Some("function_call") if id.is_some() => {
+                        if let Some(name) = field(&v, "name").filter(|s| valid_tool_name(s)) {
+                            if !name.ends_with("show_widget") {
+                                steps.fold_update(&mut parsed);
+                            }
+                            steps.call(id, Some(name), &v["arguments"]);
+                        }
+                    }
+                    Some("function_call_result")
+                        if matches!(
+                            field(&v, "status"),
+                            Some("completed" | "failed" | "error" | "incomplete")
+                        ) || v["isError"] == true =>
+                    {
+                        steps.result(id, v["status"] != "completed" || v["isError"] == true);
+                    }
+                    _ => (),
+                }
+                workbuddy.record(&mut parsed, &v);
+            }
+            Agent::Workbuddy | Agent::WorkbuddyAi => (),
             Agent::DeepseekHarness => {
                 if ty == Some("session/title") {
                     update_deepseek_title(&mut parsed.title, &file.id, &v);
                 }
                 let role = match ty {
                     Some("user/message") if deepseek_harness::is_user_prompt(&v) => Some("user"),
-                    Some("assistant/message") => Some("assistant"),
+                    Some("assistant/message")
+                        if native::visible_visual_block(&v["data"]["message"]) =>
+                    {
+                        Some("assistant")
+                    }
+                    Some("tool/call") => {
+                        steps.call(
+                            field(&v["data"], "callId"),
+                            field(&v["data"], "name"),
+                            &v["data"]["arguments"],
+                        );
+                        continue;
+                    }
+                    Some("tool/result") => {
+                        let msg = &v["data"]["message"];
+                        steps.result(field(msg, "toolCallId"), msg["isError"] == true);
+                        continue;
+                    }
                     _ => None,
                 };
                 if role == Some("user") {
+                    steps.finish(&mut parsed);
                     record_prompt(&mut parsed);
                 }
                 if let Some(content) = v
@@ -1289,12 +1646,12 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     .or_else(|| v.pointer("/data/message/content"))
                 {
                     let time = v["time"].as_i64().map(|stamp| stamp.to_string());
-                    message(
-                        &mut parsed,
-                        role,
-                        content,
-                        time.as_deref().or_else(|| field(&v, "time")).or(at),
-                    );
+                    let at = time.as_deref().or_else(|| field(&v, "time")).or(at);
+                    if role == Some("user") {
+                        deepseek_prompt(&mut parsed, content, at);
+                    } else if role == Some("assistant") {
+                        assistant_steps(&mut parsed, &mut steps, content, at, "tool-call");
+                    }
                 }
             }
             Agent::Qoder => {
@@ -1319,7 +1676,11 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 if matches!(ty, Some("assistant" | "user"))
                     && v["message"]["role"].as_str().is_none_or(|r| Some(r) == ty)
                 {
-                    message(&mut parsed, ty, &v["message"]["content"], at);
+                    if ty == Some("user") {
+                        qoder_user(&mut parsed, &visible_text(&v["message"]["content"]), &v, at);
+                    } else {
+                        message(&mut parsed, ty, &v["message"]["content"], at);
+                    }
                 }
             }
             Agent::Openclaw | Agent::Hermes => {
@@ -1360,5 +1721,6 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         }
     }
     workbuddy.finish(&mut parsed);
+    steps.finish(&mut parsed);
     Ok((parsed, revision))
 }

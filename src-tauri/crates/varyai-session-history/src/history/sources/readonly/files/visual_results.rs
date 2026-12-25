@@ -1,6 +1,7 @@
 //! Only declared native presentations contribute images to visible history.
 use super::*;
 use images::Attachment;
+use native::visible_visual_block as visible;
 
 pub(super) fn clipboard(content: &Value) -> Vec<Attachment> {
     content
@@ -17,12 +18,6 @@ pub(super) fn clipboard(content: &Value) -> Vec<Attachment> {
             })
         })
         .collect()
-}
-
-fn visible(v: &Value) -> bool {
-    ["thought", "ignored", "synthetic", "isMeta", "isSidechain"]
-        .iter()
-        .all(|key| v[*key] != true)
 }
 
 pub(super) fn cowork(
@@ -58,10 +53,19 @@ pub(super) fn cowork(
                 .take(16)
                 .filter_map(|item| {
                     let path = Path::new(field(item, "file_path")?);
-                    if !path.parent()?.ends_with(&outputs) || !images::image_path(path) {
+                    let name = path.file_name()?.to_str()?;
+                    // Cowork also presents bare filenames relative to this session's outputs.
+                    if !images::image_path(path)
+                        || name.contains(['\\', ':'])
+                        || name.chars().any(char::is_control)
+                        || path
+                            .components()
+                            .any(|p| p == std::path::Component::ParentDir)
+                        || (path.as_os_str() != name && !path.parent()?.ends_with(&outputs))
+                    {
                         return None;
                     }
-                    Some(Attachment::Cowork(outputs.join(path.file_name()?)))
+                    Some(Attachment::Cowork(outputs.join(name)))
                 })
                 .collect();
             pending.insert(id.to_owned(), files);
@@ -157,10 +161,15 @@ impl Kimi {
             parsed.title = label(Some(&turn.text));
         }
         if let Some(slot) = read_slot {
+            turn.steps = std::mem::take(&mut parsed.turns[slot].steps);
             parsed.turns[slot] = turn;
         } else {
             parsed.turns.push(turn);
         }
+    }
+
+    pub(super) fn read_slot(&self, id: &str) -> Option<usize> {
+        self.reads.get(id).map(|(_, slot)| *slot)
     }
 
     pub(super) fn event(&mut self, parsed: &mut native::Parsed, event: &Value, at: Option<&str>) {
@@ -208,7 +217,10 @@ impl Kimi {
     pub(super) fn finish(self, parsed: &mut native::Parsed) {
         // Remove unfilled slots only after all result indices have been consumed.
         parsed.turns.retain(|turn| {
-            !turn.text.is_empty() || !turn.images.is_empty() || !turn.attachments.is_empty()
+            !turn.steps.is_empty()
+                || !turn.text.is_empty()
+                || !turn.images.is_empty()
+                || !turn.attachments.is_empty()
         });
     }
 }

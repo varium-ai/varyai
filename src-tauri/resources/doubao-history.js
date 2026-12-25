@@ -728,7 +728,12 @@ async function varyaiDoubaoHistory(input) {
         y = BigInt(b.index_in_conv);
       return x < y ? -1 : x > y ? 1 : 0;
     });
+    let previousSend;
     for (const row of rows) {
+      const send = row?.ext?.reply_unique_key;
+      const sameSend = row?.user_type === 1 && previousSend === send &&
+        typeof send === "string" && send.length > 0 && send.length <= 128;
+      previousSend = undefined;
       if (String(row.conversation_id) !== input.conversationId) {
         preserved = false;
         skippedForeign += 1;
@@ -739,6 +744,7 @@ async function varyaiDoubaoHistory(input) {
         continue;
       }
       const texts = [];
+      const steps = [];
       const imageUrls = [];
       const localImagePaths = [];
       const completedSvgs = new Set();
@@ -748,7 +754,13 @@ async function varyaiDoubaoHistory(input) {
       let hasSvg = false;
       const layoutFallbackBlocks = [];
       if (Array.isArray(row.content_block) && row.content_block.length) {
-        for (const block of row.content_block) {
+        const thinkingParents = new Set(row.content_block.filter(b => b?.content?.thinking_block && b.block_id).map(b => b.block_id));
+        const lastText = row.content_block.findLastIndex((block) =>
+          [block?.content?.text_block, block?.content?.markdown_block].some(
+            (part) => typeof part?.text === "string" && part.text.trim(),
+          ),
+        );
+        for (const [index, block] of row.content_block.entries()) {
           if (block?.content && typeof block.content === "object") {
             for (const key of Object.keys(block.content)) {
               if (KNOWN_BLOCK_KEYS.has(key) || otherBlockKeys.length >= 12) {
@@ -760,6 +772,39 @@ async function varyaiDoubaoHistory(input) {
               }
             }
           }
+          if (row.user_type === 2 && block?.content && steps.length < 2048) {
+            const { thinking_block, generic_tool_block, file_operation_block, elapsed_block } = block.content;
+            if (elapsed_block?.visible === true) {
+              const seconds = Number(elapsed_block.end_time_s) - Number(elapsed_block.start_time_s);
+              if (Number.isInteger(seconds) && seconds > 0 && seconds <= 86400) steps.push({kind:"elapsed",seconds});
+            }
+            const tool = generic_tool_block || file_operation_block;
+            if (thinking_block || tool) {
+              const progress = texts.join("\n");
+              if (index <= lastText && progress && !hasSvg && !/!\[|<svg|data:image\//i.test(progress) &&
+                  encoder.encode(progress).length <= 65536) {
+                steps.push({ kind: "progress", text: progress });
+                texts.length = 0;
+              }
+              if (thinking_block && !steps.some(step => step.kind === "elapsed")) steps.push({ kind: "thinking" });
+              const file = file_operation_block?.file_name;
+              if (file_operation_block?.operation_type === 1 && typeof file === "string" &&
+                  file.length > 0 && file.length <= 180 && !/[\/\\:\x00-\x1f]/.test(file) &&
+                  (block.is_finish === true || block.is_finish === "1")) {
+                steps.push({kind:"fileRead",file,failed:tool.is_error === true || tool.status === "failed"});
+              } else if (tool) {
+                const raw = tool.name ?? tool.tool_name;
+                const name = typeof raw === "string" && /^[A-Za-z0-9_.-]{1,100}$/.test(raw) ? raw : "";
+                steps.push({ kind: "toolCall", name });
+                if (block.is_finish === true || block.is_finish === "1") {
+                  steps.push({ kind: "toolResult", name, failed: tool.is_error === true || tool.status === "failed" });
+                }
+              }
+            }
+          }
+          // Nested thought text belongs to the private reasoning container.
+          if (row.user_type === 2 && thinkingParents.has(block?.parent_id) &&
+              (block.content?.text_block || block.content?.markdown_block)) continue;
           for (const kind of ["text_block", "markdown_block"]) {
             const value = block?.content?.[kind]?.text;
             if (typeof value === "string" && value.trim()) {
@@ -879,6 +924,7 @@ async function varyaiDoubaoHistory(input) {
       }
       if (
         !texts.length &&
+        !steps.some((step) => step.kind === "progress") &&
         row.content_type === 1 &&
         typeof row.content === "string"
       ) {
@@ -921,12 +967,20 @@ async function varyaiDoubaoHistory(input) {
         layoutFallbackBlocks.some((layout) => Array.isArray(layout?.media) &&
           layout.media.some((item) => item?.image_item && typeof item.image_item === "object"));
       if (showOutputs) images += 1;
-      if (text || images) {
+      if (text || images || steps.length) {
         totalTextBytes += encoder.encode(text).length;
+        const previous = messages.at(-1);
+        if (row.user_type === 1) previousSend = send;
+        if (sameSend && previous?.role === "user" && previous.images > 0 &&
+            !previous.text && text && !images) {
+          previous.text = text;
+          continue;
+        }
         messages.push({
           role: row.user_type === 1 ? "user" : "assistant",
           text,
           images,
+          ...(steps.length ? { steps } : {}),
           ...(imageUrls.length ? { imageUrls } : {}),
           ...(localImagePaths.length ? { localImagePaths } : {}),
           ...(showOutputs ? { svgOutputs: [...completedSvgs] } : {}),

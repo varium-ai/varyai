@@ -86,7 +86,17 @@ pub(super) fn load(
         ({parent} IS NULL AND {revert} IS NULL AND {compacting} IS NULL),
         CASE WHEN {visible} AND json_extract(m.data,'$.role') IN ('user','assistant')
             AND json_extract(p.data,'$.type')='file' AND json_extract(p.data,'$.mime') LIKE 'image/%'
-            THEN CASE WHEN json_type(p.data,'$.url')='text' THEN json_extract(p.data,'$.url') ELSE '' END END
+            THEN CASE WHEN json_type(p.data,'$.url')='text' THEN json_extract(p.data,'$.url') ELSE '' END END,
+        json_extract(p.data,'$.mime'),json_extract(p.data,'$.metadata.sizeBytes'),
+        CASE WHEN {visible} AND json_extract(m.data,'$.role')='assistant' THEN json_extract(p.data,'$.type') END,
+        json_extract(p.data,'$.tool'), json_extract(p.data,'$.state.status'), json_extract(m.data,'$.finish'),
+        CASE WHEN {visible} AND json_extract(p.data,'$.type')='tool' THEN
+            json_object('description',substr(json_extract(p.data,'$.state.input.description'),1,181),
+                'filePath',substr(json_extract(p.data,'$.state.input.filePath'),1,4096),
+                'file_path',substr(json_extract(p.data,'$.state.input.file_path'),1,4096),
+                'path',substr(json_extract(p.data,'$.state.input.path'),1,4096),
+                'name',substr(json_extract(p.data,'$.state.input.name'),1,101),
+                'pattern',substr(json_extract(p.data,'$.state.input.pattern'),1,181)) END
         FROM session s LEFT JOIN message m ON m.session_id=s.id
         LEFT JOIN part p ON p.session_id=s.id AND p.message_id=m.id
         WHERE s.id=?1 {active} ORDER BY {message_order}m.time_created,m.id,{part_order}p.time_created,p.id LIMIT ?2");
@@ -95,6 +105,7 @@ pub(super) fn load(
         .query(params![task, MAX_RECORDS + 1])
         .map_err(|_| UNSUPPORTED)?;
     let mut remaining = MAX_BYTES;
+    let mut steps = steps::Steps::default();
     let mut previous = None;
     let mut at_revert = false;
     let mut count = 0;
@@ -143,21 +154,62 @@ pub(super) fn load(
         let text: Option<String> = row.get(6).map_err(|_| UNSUPPORTED)?;
         let image: Option<String> = row.get(9).map_err(|_| UNSUPPORTED)?;
         let text = text.as_deref().unwrap_or_default();
+        let field = |i: usize| row.get::<_, String>(i).unwrap_or_default();
+        match field(12).as_str() {
+            "reasoning" => steps.thinking(),
+            "tool" => steps.tool_status(
+                &field(13),
+                &field(14),
+                &serde_json::from_str(&field(16)).unwrap_or_default(),
+            ),
+            "text" if field(15) == "tool-calls" && steps.progress(text) => {
+                remaining = remaining
+                    .checked_sub(text.len())
+                    .ok_or("sessionHistory.limit")?;
+                continue;
+            }
+            _ => (),
+        }
         if text.trim().is_empty() && image.is_none() {
             continue;
         }
         if previous.as_ref() != Some(&mid) {
             let role: String = row.get(4).map_err(|_| UNSUPPORTED)?;
             let at: String = row.get(5).map_err(|_| UNSUPPORTED)?;
+            if role == "user" {
+                steps.finish(parsed);
+            }
             parsed.turns.push(Turn::text(&role, "", &at));
             previous = Some(mid);
         }
         let turn = parsed.turns.last_mut().ok_or(UNSUPPORTED)?;
+        steps.attach(Some(turn));
         if let Some(url) = image {
             remaining = remaining
                 .checked_sub(url.len())
                 .ok_or("sessionHistory.limit")?;
-            turn.images.push(url);
+            let artifact = url
+                .strip_prefix("zcode-artifact://")
+                .and_then(|path| path.split_once('/'))
+                .filter(|(owner, key)| {
+                    *owner == task
+                        && task.starts_with("sess_")
+                        && task
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                        && key.strip_prefix("tool-result-").is_some_and(canonical_id)
+                });
+            if let Some((_, key)) = artifact.filter(|_| turn.role == "user") {
+                hash.update(url.as_bytes());
+                turn.attachments.push(images::Attachment::ZCode {
+                    task: task.clone(),
+                    artifact: key.to_owned(),
+                    mime: row.get(10).map_err(|_| UNSUPPORTED)?,
+                    size: row.get(11).unwrap_or_default(),
+                });
+            } else {
+                turn.images.push(url);
+            }
         } else {
             remaining = remaining
                 .checked_sub(text.len() + usize::from(!turn.text.is_empty()))
@@ -168,6 +220,7 @@ pub(super) fn load(
             turn.text.push_str(text);
         }
     }
+    steps.finish(parsed);
     if count > 0 && countable {
         parsed.native_prompt_count = Some(prompt_ids.len());
     }
@@ -175,6 +228,9 @@ pub(super) fn load(
         parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
     }
     for turn in &parsed.turns {
+        if !turn.steps.is_empty() {
+            hash.update(serde_json::to_vec(&turn.steps).map_err(|_| UNSUPPORTED)?);
+        }
         for field in [&turn.role, &turn.at, &turn.text]
             .into_iter()
             .chain(&turn.images)

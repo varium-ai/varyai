@@ -1,5 +1,7 @@
 use super::*;
 use std::fs;
+mod steps;
+mod user_images;
 
 fn fixture(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(path);
@@ -251,6 +253,11 @@ fn visual_results_cowork_reads_only_the_linked_sessions_presented_outputs() {
     let session = root.join(base).join("45e50000");
     let output = session.join("outputs/result.svg");
     let other = root.join(base).join("another/outputs/result.svg");
+    fixture(
+        &session,
+        "outputs/forest scene.svg",
+        r#"<svg><rect width="8" height="4"/></svg>"#,
+    );
     for path in [&output, &other] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, r#"<svg viewBox="0 0 10 10"><circle r="3"/></svg>"#).unwrap();
@@ -262,8 +269,20 @@ fn visual_results_cowork_reads_only_the_linked_sessions_presented_outputs() {
     );
     let journal = [
         json!({"sessionId":cli,"type":"user","uuid":"u","message":{"role":"user","content":"Draw"}}),
-        json!({"sessionId":cli,"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__cowork__present_files","id":"p","input":{"files":[{"file_path":output},{"file_path":other}]}}]}}),
-        json!({"sessionId":cli,"type":"user","uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"p","content":"ok"}]}}),
+        json!({"sessionId":cli,"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[
+            {"type":"tool_use","name":"mcp__cowork__present_files","id":"p","input":{"files":[
+                {"file_path":output},{"file_path":other},{"file_path":"forest scene.svg"},
+                {"file_path":Path::new("..").join(base).join("45e50000/outputs/result.svg")},
+                {"file_path":"../result.svg"},{"file_path":"sub/result.svg"},
+                {"file_path":r"..\result.svg"},{"file_path":"result.svg:extra.svg"},
+                {"file_path":"result.svg/"},{"file_path":"ignored.txt"}
+            ]}},
+            {"type":"tool_use","name":"mcp__cowork__present_files","id":"failed","input":{"files":[{"file_path":"result.svg"}]}}
+        ]}}),
+        json!({"sessionId":cli,"type":"user","uuid":"r","parentUuid":"a","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"p","content":"ok"},
+            {"type":"tool_result","tool_use_id":"failed","is_error":true}
+        ]}}),
         json!({"sessionId":cli,"type":"assistant","uuid":"z","parentUuid":"r","message":{"role":"assistant","content":"Done"}}),
     ].map(|v|v.to_string()).join("\n");
     fixture(
@@ -280,8 +299,11 @@ fn visual_results_cowork_reads_only_the_linked_sessions_presented_outputs() {
     let roots = images::session_roots(&root, &primary, std::slice::from_ref(&root));
     let messages = images::messages(parsed.turns.into_iter(), &roots);
     assert_eq!(messages.len(), 3);
-    assert_eq!(messages[1].image_urls.len(), 1);
+    assert_eq!(messages[1].images, 2);
+    assert_eq!(messages[1].image_urls.len(), 2);
     assert!(svg::valid_svg_data_url(&messages[1].image_urls[0]));
+    assert!(svg::valid_svg_data_url(&messages[1].image_urls[1]));
+    assert_ne!(messages[1].image_urls[0], messages[1].image_urls[1]);
     assert_eq!(messages[2].text, "Done");
 }
 
@@ -1813,18 +1835,24 @@ fn kimi_session_images_keep_upload_and_successful_media_results_in_order() {
     let messages = read();
     assert_eq!(
         messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
-        ["Edit", "", "", "Done", ""]
+        ["Edit", "", "", "", "", "Done", ""]
     );
     assert_eq!(messages[0].images, 1);
     assert_eq!(messages[1].role, "assistant");
+    for (message, index) in messages[1..3].iter().zip([0, 1]) {
+        assert!(message.steps.iter().any(
+            |step| matches!(step, HistoryStep::ToolCall { call_index: Some(i), .. } if *i == index)
+        ));
+        assert!(message.steps.iter().any(|step| matches!(step, HistoryStep::ToolResult { call_index: Some(i), failed: false, .. } if *i == index)));
+    }
     for m in &messages[..3] {
         assert_eq!(m.image_urls.len(), 1);
         assert!(native::valid_image(&m.image_urls[0]));
     }
     assert_eq!(messages[0].image_urls, messages[1].image_urls);
     assert_ne!(messages[0].image_urls, messages[2].image_urls);
-    assert_eq!(messages[4].images, 2);
-    assert!(messages[4].image_urls.is_empty());
+    assert_eq!(messages[6].images, 2);
+    assert!(messages[6].image_urls.is_empty());
     // Kimi can retain the source suffix after re-encoding a tool preview.
     let media_path = format!("media/{edited}.png");
     let index_path = format!("media/meta/{edited}.json");
@@ -2531,6 +2559,33 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
             .collect::<Vec<_>>(),
         [("user", "Question?"), ("assistant", "first\nsecond")]
     );
+    db.execute_batch(r#"INSERT INTO message VALUES ('process','sess_one',2,102,'{"role":"assistant","finish":"tool-calls"}');
+        INSERT INTO part VALUES
+          ('p','process','sess_one',1,102,'{"type":"text","text":"Checking"}'),
+          ('t','process','sess_one',2,102,'{"type":"tool","tool":"Read","state":{"status":"completed","output":"private"}}'),
+          ('h','process','sess_one',3,102,'{"type":"tool","tool":"Hidden","ignored":true}');"#).unwrap();
+    steps::verify("zcode", read().0, "first\nsecond", false);
+    let with_steps = display_row(Agent::Zcode, &root, &home, &row, &mut 0).unwrap();
+    for (term, expected) in [
+        ("checking", true),
+        ("read", true),
+        ("private", false),
+        ("hidden", false),
+    ] {
+        let query = HistorySearch {
+            text: term.into(),
+            project: None,
+        };
+        assert_eq!(
+            query.matches(&with_steps, &root, &home, &row).unwrap(),
+            expected,
+            "{term}"
+        );
+    }
+    db.execute_batch(
+        "DELETE FROM part WHERE message_id='process'; DELETE FROM message WHERE id='process';",
+    )
+    .unwrap();
     let listed = display_row(Agent::Zcode, &root, &home, &row, &mut 0).unwrap();
     db.execute("UPDATE message SET data=json_set(data,'$.modelId','fixture','$.tokens',json('{\"input\":8,\"output\":3,\"reasoning\":1,\"cache\":{\"read\":2,\"write\":1}}')) WHERE id='a'", []).unwrap();
     let usage_page = list_page(
@@ -3816,6 +3871,45 @@ fn zcode_list_filters_orphan_and_empty_indexes_but_keeps_text_attachments_and_un
         .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 6);
+}
+
+#[test]
+fn visual_results_claude_widget_projects_only_the_visible_drawing() {
+    use serde_json::json;
+    let widget = json!({"type":"tool_use", "id":"draw", "name":"mcp__visualize__show_widget",
+        "input":{"widget_code":r#"<h2 class="sr-only">Example</h2>
+        <svg width="100%" viewBox="0 0 10 8"><circle r="2" onclick="bad()"/></svg>
+        <button>Pause</button><script>bad()</script>"#}});
+    for flag in ["ignored", "synthetic", "isSidechain", "isMeta", "thought"] {
+        let mut hidden = widget.clone();
+        hidden[flag] = json!(true);
+        assert!(native::claude_widget_preview(&hidden).is_none());
+    }
+    let mut unrelated = widget.clone();
+    unrelated["name"] = json!("another_tool");
+    let content =
+        json!([unrelated, {"type":"text","text":"Before"}, widget, {"type":"text","text":"After"}]);
+    for desktop in [true, false] {
+        let mut parsed = native::Parsed::empty(true, None);
+        if desktop {
+            files::message(&mut parsed, Some("assistant"), &content, None);
+        } else {
+            parsed.blocks("assistant", &content, "", false);
+        }
+        let messages = images::messages(parsed.turns.into_iter().filter(|t| t.tool.is_none()), &[]);
+        assert_eq!(
+            messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            ["Before", "", "After"]
+        );
+        assert_eq!(messages[1].image_urls.len(), 1);
+        assert_eq!(
+            messages[1].image_urls[0],
+            svg::sanitize_visualize_svg(
+                r#"<svg width="100%" viewBox="0 0 10 8"><circle r="2"/></svg>"#
+            )
+            .unwrap()
+        );
+    }
 }
 
 #[test]
