@@ -87,16 +87,8 @@ impl Parsed {
                     "tool_use" | "tool_result" => {
                         self.flush_message(role, &mut parts, &mut images, at);
                         if b["type"] == "tool_use" {
-                            if role == "assistant"
-                                && field(b, "name") == "mcp__visualize__show_widget"
-                                && !self.search_only
-                                && self.export_tools.is_none()
-                                && !self.activity_only
-                            {
-                                if let Some(url) = b["input"]["widget_code"]
-                                    .as_str()
-                                    .and_then(super::svg::sanitize_visualize_svg)
-                                {
+                            if role == "assistant" && !self.search_only && !self.activity_only {
+                                if let Some(url) = claude_widget_preview(b) {
                                     self.complete = false;
                                     self.turns.push(Turn {
                                         role: "assistant".into(),
@@ -107,6 +99,7 @@ impl Parsed {
                                         image_links: vec![],
                                         direct_codex_content: false,
                                         inline_body_end: None,
+                                        steps: vec![],
                                         tool: None,
                                     });
                                 }
@@ -175,6 +168,7 @@ impl Parsed {
                 image_links: vec![],
                 direct_codex_content: false,
                 inline_body_end: None,
+                steps: vec![],
                 tool: None,
             });
         }
@@ -327,6 +321,7 @@ impl Parsed {
                             image_links: vec![],
                             direct_codex_content: false,
                             inline_body_end: None,
+                            steps: vec![],
                             tool: None,
                         });
                     }
@@ -351,6 +346,22 @@ pub(super) fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub(super) fn visible_visual_block(block: &Value) -> bool {
+    ["thought", "ignored", "synthetic", "isMeta", "isSidechain"]
+        .iter()
+        .all(|key| block[*key] != true)
+}
+
+pub(super) fn claude_widget_preview(block: &Value) -> Option<String> {
+    if block["type"] != "tool_use"
+        || block["name"] != "mcp__visualize__show_widget"
+        || !visible_visual_block(block)
+    {
+        return None;
+    }
+    super::svg::claude_widget_svg(block["input"]["widget_code"].as_str()?)
 }
 
 pub(super) fn is_image_block(block: &Value) -> bool {

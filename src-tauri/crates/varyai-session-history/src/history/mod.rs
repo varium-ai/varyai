@@ -57,6 +57,8 @@ const HEAD: usize = 48 * 1024;
 const PAGE: usize = 60;
 #[derive(Clone, Debug, Serialize)]
 struct Turn {
+    #[serde(skip)]
+    steps: Vec<HistoryStep>,
     tool: Option<shell::Record>,
     role: String,
     text: String,
@@ -83,6 +85,7 @@ impl Turn {
             direct_codex_content: false,
             inline_body_end: None,
             tool: None,
+            steps: vec![],
         }
     }
 }
@@ -156,8 +159,47 @@ pub struct Page {
     next: Option<usize>,
     partial: bool,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum HistoryStep {
+    Elapsed {
+        seconds: u32,
+    },
+    FileRead {
+        file: String,
+        failed: bool,
+    },
+    Thinking,
+    Progress {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
+        call_index: Option<usize>,
+    },
+    ToolResult {
+        name: String,
+        failed: bool,
+        #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
+        call_index: Option<usize>,
+    },
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<HistoryStep>,
     role: String,
     text: String,
     images: usize,
@@ -432,10 +474,19 @@ impl HistorySearch {
         } else {
             sources::load(agent, root, home, file, None)?.0
         };
-        Ok(parsed
-            .turns
-            .iter()
-            .any(|turn| matches!(turn.role.as_str(), "user" | "assistant") && contains(&turn.text)))
+        Ok(parsed.turns.iter().any(|turn| {
+            matches!(turn.role.as_str(), "user" | "assistant")
+                && (contains(&turn.text)
+                    || turn.steps.iter().any(|step| match step {
+                        HistoryStep::Progress { text } => contains(text),
+                        HistoryStep::ToolCall { name, detail, .. } => {
+                            contains(name) || detail.as_deref().is_some_and(contains)
+                        }
+                        HistoryStep::ToolResult { name, .. } => contains(name),
+                        HistoryStep::FileRead { file, .. } => contains(file),
+                        HistoryStep::Thinking | HistoryStep::Elapsed { .. } => false,
+                    }))
+        }))
     }
 }
 

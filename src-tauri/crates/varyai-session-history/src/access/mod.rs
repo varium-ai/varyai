@@ -227,7 +227,22 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
                 display.push_str(" + ");
                 display.push_str(path.to_str()?);
             }
-            let extensions = resolve_scope_extensions(agent, Path::new(&home))?;
+            let primary = Path::new(&home);
+            let mut extensions = resolve_scope_extensions(agent, primary)?;
+            // Bind companion media directories for both registered and built-in readers.
+            let media = match agent {
+                Agent::Trae | Agent::TraeIntl if primary.ends_with("logs") => {
+                    Some(primary.parent()?.join("User/workspaceStorage"))
+                }
+                Agent::Zcode if primary.ends_with("v2") => {
+                    Some(primary.parent()?.join("cli/artifacts"))
+                }
+                _ => None,
+            };
+            if let Some(path) = media {
+                extensions.hashed_paths.push(path.clone());
+                extensions.display_paths.push(path);
+            }
             if !extensions.legacy_hashed_paths.is_empty() {
                 let mut expanded = identity.clone();
                 for path in &extensions.legacy_hashed_paths {

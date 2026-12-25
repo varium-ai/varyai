@@ -16,6 +16,8 @@ pub struct DesktopPage {
 
 #[derive(Deserialize)]
 struct NativeMessage {
+    #[serde(default)]
+    steps: Vec<HistoryStep>,
     role: String,
     text: String,
     images: usize,
@@ -225,7 +227,43 @@ fn project_with_roots(
             images = images.saturating_add(urls.len());
             valid.extend(urls);
         }
+        let steps = message
+            .steps
+            .into_iter()
+            .map(|step| match step {
+                HistoryStep::ToolCall {
+                    name, call_index, ..
+                } => HistoryStep::ToolCall {
+                    name,
+                    call_index,
+                    detail: None,
+                },
+                other => other,
+            })
+            .filter(|step| {
+                assistant
+                    && match step {
+                        HistoryStep::Elapsed { seconds } => (1..=86400).contains(seconds),
+                        HistoryStep::FileRead { file, .. } => {
+                            file.len() <= 180
+                                && !file.is_empty()
+                                && !file.contains(['/', '\\', ':'])
+                                && !file.chars().any(char::is_control)
+                        }
+                        HistoryStep::Thinking => true,
+                        HistoryStep::ToolCall { name, .. }
+                        | HistoryStep::ToolResult { name, .. } => {
+                            name.is_empty() || valid_tool_name(name)
+                        }
+                        HistoryStep::Progress { text } => {
+                            !text.trim().is_empty() && text.len() <= 65536
+                        }
+                    }
+            })
+            .take(2048)
+            .collect();
         messages.push(Message {
+            steps,
             role: message.role,
             text,
             images,
@@ -425,6 +463,16 @@ pub async fn read(
 mod tests {
     use super::*;
     #[test]
+    fn desktop_steps_require_assistant_and_valid_names() {
+        let page=project(json!({"outcome":"ok","messages":[
+            {"role":"user","text":"Question","images":0,"steps":[{"kind":"thinking"}]},
+            {"role":"assistant","text":"","images":0,"steps":[{"kind":"thinking"},{"kind":"toolCall","name":"Read"},{"kind":"toolCall","name":"/invalid/path"}]}
+        ],"complete":true,"preserved":true}),None).unwrap();
+        assert!(page.messages[0].steps.is_empty());
+        assert_eq!(page.messages[1].steps.len(), 2);
+    }
+
+    #[test]
     fn doubao_encoded_image_delimiters_preserve_text_and_image_counts() {
         let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAcAQMAAAAdoq6JAAAABlBMVEUQpqbma00S3bToAAAAEklEQVR42mNgYGD4//8/w1CmAIzrU61qu0xnAAAAAElFTkSuQmCC";
         let photo = format!("!&#91;swatch&#93;&#40;{png}&#41;");
@@ -522,6 +570,7 @@ mod tests {
         let page = |users: usize, complete: bool, preserved: bool| DesktopPage {
             messages: (0..users)
                 .map(|_| Message {
+                    steps: vec![],
                     role: "user".into(),
                     text: "Synthetic prompt".into(),
                     images: 0,

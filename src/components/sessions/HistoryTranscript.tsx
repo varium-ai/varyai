@@ -22,7 +22,20 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ChevronDown, Ellipsis, Wrench } from "lucide-react";
+import {
+  BookOpen,
+  Brain,
+  FilePenLine,
+  ImageIcon,
+  Search,
+  Terminal,
+  Check,
+  CircleAlert,
+  Clock,
+  ChevronDown,
+  Ellipsis,
+  Wrench,
+} from "lucide-react";
 import {
   HistoryResumePopover,
   type ResumeAction,
@@ -39,6 +52,7 @@ import {
   type HistoryAccess,
   type HistoryTargetAgent,
   type HistoryDetail,
+  type HistoryStep,
   type HistoryRow,
   type HistoryRoute,
 } from "@/lib/api/sessions";
@@ -51,6 +65,53 @@ import {
 } from "./historyDisplay";
 
 type Message = HistoryDetail["messages"][number];
+// A synchronized Doubao prompt may carry a count while only the local task
+// retains the clipboard bytes. Require a single matching prompt on both sides.
+function restoreLocalDetails(desktop: Message[], local: Message[]) {
+  const saved = local.filter((message) => message.role === "user");
+  const synced = desktop.filter((message) => message.role === "user");
+  if (saved.length !== 1 || synced.length !== 1) return desktop;
+  const [prompt] = synced;
+  if (!prompt.text.trim() || prompt.text.trim() !== saved[0].text.trim())
+    return desktop;
+  const answers = local.filter((m) => m.role === "assistant");
+  const restoreSteps =
+    answers.length === 1 &&
+    answers[0].steps?.length &&
+    desktop.filter((m) => m.role === "assistant").length === 1;
+  return desktop.map((message) => {
+    if (
+      message === prompt &&
+      prompt.images &&
+      !prompt.imageUrls?.length &&
+      saved[0].imageUrls?.length === prompt.images
+    )
+      return { ...prompt, imageUrls: saved[0].imageUrls };
+    if (
+      restoreSteps &&
+      message.role === "assistant" &&
+      !message.steps?.length &&
+      message.text.trim() &&
+      message.text.trim() === answers[0].text.trim()
+    )
+      return { ...message, steps: answers[0].steps };
+    return message;
+  });
+}
+
+function matchesTranscript(message: Message, query: string) {
+  if (message.text.toLowerCase().includes(query)) return true;
+  return message.steps?.some((step) => {
+    if (step.kind === "thinking" || step.kind === "elapsed") return false;
+    if (step.kind === "fileRead")
+      return step.file.toLowerCase().includes(query);
+    if (step.kind === "toolCall" && step.detail?.toLowerCase().includes(query))
+      return true;
+    const value = step.kind === "progress" ? step.text : step.name;
+    return value.toLowerCase().includes(query);
+  });
+}
+
 function timeline(messages: Message[]) {
   const turns: Message[][] = [];
   let hasUser = false;
@@ -61,7 +122,9 @@ function timeline(messages: Message[]) {
   }
   return turns;
 }
-function isTool(m: Message) {
+type TranscriptItem = Message & { step?: HistoryStep };
+function isTool(m: TranscriptItem) {
+  if (m.step) return true;
   return (
     m.role === "assistant" &&
     /^\[Historical tool (call|result|error): [^\n]*\]\n/.test(m.text)
@@ -92,23 +155,313 @@ function MessageImages({ message }: { message: Message }) {
   );
 }
 
+const activityKinds = {
+  command: {
+    icon: Terminal,
+    label: "sessionHistory.stepCommand",
+    summary: "sessionHistory.activityCommands",
+  },
+  read: {
+    icon: BookOpen,
+    label: "sessionHistory.stepRead",
+    summary: "sessionHistory.activityReads",
+  },
+  write: {
+    icon: FilePenLine,
+    label: "sessionHistory.activityWrite",
+    summary: "sessionHistory.activityWrites",
+  },
+  present: {
+    icon: BookOpen,
+    label: "sessionHistory.activityPresent",
+    summary: "sessionHistory.activityPresented",
+  },
+  preview: {
+    icon: ImageIcon,
+    label: "sessionHistory.activityPreview",
+    summary: "sessionHistory.activityPreviewed",
+  },
+  image: {
+    icon: ImageIcon,
+    label: "sessionHistory.activityImage",
+    summary: "sessionHistory.activityViewedImages",
+  },
+  edit: {
+    icon: FilePenLine,
+    label: "sessionHistory.activityEdit",
+    summary: "sessionHistory.activityEdited",
+  },
+  search: {
+    icon: Search,
+    label: "sessionHistory.activitySearch",
+    summary: "sessionHistory.activitySearches",
+  },
+  skill: {
+    icon: Wrench,
+    label: "sessionHistory.activitySkill",
+    summary: "sessionHistory.activitySkills",
+  },
+  plan: {
+    icon: FilePenLine,
+    label: "sessionHistory.activityPlan",
+    summary: "sessionHistory.activityPlans",
+  },
+} as const;
+
+function activityKind(name: string) {
+  switch (name.toLowerCase()) {
+    case "bash":
+    case "shell":
+    case "terminal":
+    case "exec_command":
+    case "run_command":
+    case "command_execution":
+      return activityKinds.command;
+    case "read":
+    case "read_file":
+    case "readfile":
+    case "readmediafile":
+      return activityKinds.read;
+    case "viewimage":
+    case "view_image":
+      return activityKinds.image;
+    case "mcp__cowork__screenshot_file_preview":
+      return activityKinds.preview;
+    case "present_files":
+    case "mcp__cowork__present_files":
+    case "mcp__workbuddy__present_files":
+    case "proxy__present_files":
+      return activityKinds.present;
+    case "write":
+    case "write_file":
+    case "writefile":
+      return activityKinds.write;
+    case "edit":
+    case "edit_file":
+    case "replace":
+    case "file_change":
+      return activityKinds.edit;
+    case "glob":
+    case "grep":
+    case "search":
+    case "web_search":
+      return activityKinds.search;
+    case "skill":
+      return activityKinds.skill;
+    case "update_plan":
+    case "todo_write":
+    case "todowrite":
+      return activityKinds.plan;
+    default:
+      return undefined;
+  }
+}
+
+function ActivityGroup({
+  items,
+  term,
+}: {
+  items: TranscriptItem[];
+  term?: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const elapsed = items.find((item) => item.step?.kind === "elapsed")?.step;
+  const entries: (TranscriptItem & { detail?: string })[] = [];
+  const pending = new Map<number, number>();
+  for (const item of items) {
+    const step = item.step;
+    if (step?.kind === "elapsed" && items.length > 1) continue;
+    if (step?.kind === "toolCall" && step.callIndex !== undefined) {
+      pending.set(step.callIndex, entries.length);
+    } else if (step?.kind === "toolResult") {
+      const slot =
+        step.callIndex === undefined
+          ? entries.length - 1
+          : pending.get(step.callIndex);
+      const call = slot === undefined ? undefined : entries[slot]?.step;
+      if (
+        slot !== undefined &&
+        call?.kind === "toolCall" &&
+        call.name === step.name &&
+        call.callIndex === step.callIndex
+      ) {
+        entries[slot] = { ...item, detail: call.detail };
+        if (step.callIndex !== undefined) pending.delete(step.callIndex);
+        continue;
+      }
+    }
+    entries.push({
+      ...item,
+      detail: step?.kind === "toolCall" ? step.detail : undefined,
+    });
+  }
+  const activity = new Set(
+    entries.flatMap(({ step }) => {
+      if (step?.kind === "fileRead" && !step.failed)
+        return [activityKinds.read.summary];
+      if (step?.kind !== "toolResult" || step.failed) return [];
+      const summary = activityKind(step.name)?.summary;
+      return summary ? [summary] : [];
+    }),
+  );
+  const heading = activity.size
+    ? new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language ?? "en", {
+        style: "long",
+        type: "conjunction",
+      }).format([...activity].map((key) => t(key)))
+    : undefined;
+  return (
+    <details className="history-steps">
+      <summary className="history-activity-summary">
+        {elapsed ? (
+          <Clock size={14} aria-hidden />
+        ) : (
+          <Wrench size={14} aria-hidden />
+        )}
+        {elapsed?.kind === "elapsed"
+          ? t("sessionHistory.stepElapsed", { seconds: elapsed.seconds })
+          : (heading ??
+            t(
+              items.some((v) => v.step)
+                ? "sessionHistory.stepRecords"
+                : "sessionHistory.toolRecords",
+              { count: entries.length },
+            ))}
+        <ChevronDown size={14} className="history-steps-chevron" aria-hidden />
+      </summary>
+      <div className="history-activity-list">
+        {entries.map(({ step, text, detail }, n) => {
+          if (!step)
+            return (
+              <pre key={n}>
+                <HistoryHighlight text={text} term={term} />
+              </pre>
+            );
+          const tool = step.kind === "toolCall" || step.kind === "toolResult";
+          const kind = tool ? activityKind(step.name) : undefined;
+          if (tool && detail) {
+            const Icon = kind?.icon ?? Wrench;
+            return (
+              <details
+                key={n}
+                className="history-step-entry history-operation"
+                data-outcome={
+                  step.kind === "toolResult" && step.failed
+                    ? "failed"
+                    : undefined
+                }
+              >
+                <summary>
+                  <Icon size={15} aria-hidden />
+                  <span className="history-operation-caption">
+                    <span>
+                      {kind
+                        ? t(kind.label)
+                        : step.name || t("sessionHistory.stepTool")}
+                    </span>
+                    <span className="history-operation-detail">
+                      <HistoryHighlight text={detail} term={term} />
+                    </span>
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    className="history-operation-chevron"
+                    aria-hidden
+                  />
+                </summary>
+                <div className="history-operation-body">
+                  <div className="history-operation-full-detail">
+                    <HistoryHighlight text={detail} term={term} />
+                  </div>
+                  <HistoryHighlight text={text} term={term} />
+                </div>
+              </details>
+            );
+          }
+          const result = step.kind === "fileRead" || step.kind === "toolResult";
+          const Icon = kind?.icon;
+          return (
+            <div className="history-step-entry" key={n}>
+              <div className="history-step-label">
+                {step.kind === "thinking" ? (
+                  <Brain size={15} aria-hidden />
+                ) : Icon ? (
+                  <Icon size={15} aria-hidden />
+                ) : step.kind === "fileRead" ? (
+                  <BookOpen size={15} aria-hidden />
+                ) : result ? (
+                  step.failed ? (
+                    <CircleAlert size={14} aria-hidden />
+                  ) : (
+                    <Check size={14} aria-hidden />
+                  )
+                ) : null}
+                <HistoryHighlight text={text} term={term} />
+              </div>
+              {step.kind === "fileRead" && (
+                <div className="history-file-read">
+                  <HistoryHighlight text={step.file} term={term} />
+                  <small>
+                    {t(
+                      step.failed
+                        ? "sessionHistory.stepReadFailed"
+                        : "sessionHistory.stepReadDone",
+                    )}
+                  </small>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 function Turn({
+  photoFirst,
   messages,
   index,
   model,
   term,
 }: {
+  photoFirst: boolean;
   messages: Message[];
   index: number;
   model: string;
   term?: string;
 }) {
   const { t } = useTranslation();
-  const groups: Message[][] = [];
-  for (const m of messages) {
+  function stepLabel(step: HistoryStep) {
+    if (step.kind === "thinking" || step.kind === "elapsed")
+      return t("sessionHistory.thinkingStep");
+    if (step.kind === "fileRead") return t("sessionHistory.stepRead");
+    if (step.kind === "progress") return step.text;
+    const name =
+      step.name === "command_execution"
+        ? t("sessionHistory.stepCommand")
+        : step.name || t("sessionHistory.stepTool");
+    if (step.kind === "toolCall") return t("sessionHistory.stepCall", { name });
+    return t(
+      step.failed
+        ? "sessionHistory.stepFailed"
+        : "sessionHistory.stepCompleted",
+      { name },
+    );
+  }
+  const groups: TranscriptItem[][] = [];
+  function append(m: TranscriptItem) {
     const last = groups.at(-1);
     if (isTool(m) && last && isTool(last[0])) last.push(m);
     else groups.push([m]);
+  }
+  for (const m of messages) {
+    if (m.role === "assistant" && m.steps?.length) {
+      for (const step of m.steps)
+        append({ role: "assistant", step, text: stepLabel(step), images: 0 });
+      if (!m.text.trim() && !m.images) continue;
+    }
+    append(m);
   }
   return (
     <>
@@ -124,25 +477,12 @@ function Turn({
           />
         ) : isTool(m) ? (
           <Fragment key={i}>
-            <details className="history-steps">
-              <summary>
-                <Wrench size={14} aria-hidden />
-                {t("sessionHistory.toolRecords", { count: g.length })}
-                <ChevronDown
-                  size={14}
-                  className="history-steps-chevron"
-                  aria-hidden
-                />
-              </summary>
-              {g.map((v, n) => (
-                <pre key={n}>
-                  <HistoryHighlight text={v.text} term={term} />
-                </pre>
+            <ActivityGroup items={g} term={term} />
+            {g
+              .filter((record) => record.images > 0)
+              .map((record, index) => (
+                <MessageImages key={index} message={record} />
               ))}
-            </details>
-            {g.map((record, index) => (
-              <MessageImages key={index} message={record} />
-            ))}
           </Fragment>
         ) : (
           <div
@@ -157,8 +497,11 @@ function Turn({
             <div
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
+              {photoFirst && m.role === "user" && <MessageImages message={m} />}
               <HistoryMarkdown text={m.text} term={term} assistant={allowSvg} />
-              <MessageImages message={m} />
+              {(!photoFirst || m.role !== "user") && (
+                <MessageImages message={m} />
+              )}
             </div>
           </div>
         );
@@ -394,9 +737,7 @@ function GrantedTranscript({
       !account.isFetching &&
       !account.isError &&
       desktopPages.length < 100 &&
-      !desktopMessages?.some((message) =>
-        message.text.toLowerCase().includes(query),
-      )
+      !desktopMessages?.some((message) => matchesTranscript(message, query))
     ) {
       void account.fetchNextPage();
     }
@@ -421,8 +762,13 @@ function GrantedTranscript({
         ".history-message mark, .history-steps mark",
       ) ?? article.current?.querySelector<HTMLElement>("h2 mark");
     if (hit) {
-      const disclosure = hit.closest("details");
-      if (disclosure) disclosure.open = true;
+      for (
+        let disclosure = hit.closest("details");
+        disclosure;
+        disclosure = disclosure.parentElement?.closest("details") ?? null
+      ) {
+        disclosure.open = true;
+      }
       hit.scrollIntoView?.({ block: "center" });
       located.current = query;
     }
@@ -438,9 +784,7 @@ function GrantedTranscript({
       text.toLowerCase().includes(query),
     ) &&
     !detail.data?.pages.some((page) =>
-      page.messages.some((message) =>
-        message.text.toLowerCase().includes(query),
-      ),
+      page.messages.some((message) => matchesTranscript(message, query)),
     );
   useEffect(() => {
     if (needsSearchPage && !isFetching) void fetchNextPage();
@@ -584,15 +928,21 @@ function GrantedTranscript({
   if (!first) return <HistoryTranscriptSkeleton row={row} term={term} />;
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
-  const messages =
-    (desktopMessages?.length ? desktopMessages : undefined) ??
+  const localMessages =
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
-      .flatMap((p) => p.messages) ??
-    [];
+      .flatMap((p) => p.messages) ?? [];
+  const messages = desktopMessages?.length
+    ? desktopComplete && !changed && !hasNextPage
+      ? restoreLocalDetails(desktopMessages, localMessages)
+      : desktopMessages
+    : localMessages;
   const turns = timeline(messages);
   const hasVisibleTranscript = messages.some(
-    (message) => message.text.trim().length > 0 || message.images > 0,
+    (message) =>
+      message.text.trim().length > 0 ||
+      message.images > 0 ||
+      (message.role === "assistant" && !!message.steps?.length),
   );
   const localTranscript = !account.data && hasVisibleTranscript;
   const emptyTranscript =
@@ -952,6 +1302,7 @@ function GrantedTranscript({
         {turns.slice(offset).map((msgs, i) => (
           <Turn
             key={i + offset}
+            photoFirst={agent === "doubaowork"}
             messages={msgs}
             term={term}
             index={i + offset}

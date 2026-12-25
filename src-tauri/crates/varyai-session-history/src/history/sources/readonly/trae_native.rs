@@ -25,6 +25,8 @@ struct Message {
     text: String,
     #[serde(default, rename = "imageUrls")]
     images: Vec<String>,
+    #[serde(default, rename = "pasteFiles")]
+    paste_files: Vec<String>,
     time: i64,
 }
 
@@ -198,7 +200,9 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
     hash.update(file.id.as_bytes());
     for message in snapshot.messages.into_iter().take(120) {
         if !matches!(message.role.as_str(), "user" | "assistant")
-            || (message.text.trim().is_empty() && message.images.is_empty())
+            || (message.text.trim().is_empty()
+                && message.images.is_empty()
+                && (message.role != "user" || message.paste_files.is_empty()))
         {
             continue;
         }
@@ -211,6 +215,13 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
             hash.update(part.as_bytes());
         }
         let mut turn = Turn::text(&message.role, &message.text, &at);
+        if message.role == "user" {
+            for file in message.paste_files.into_iter().take(32) {
+                hash.update((file.len() as u64).to_le_bytes());
+                hash.update(file.as_bytes());
+                turn.attachments.push(images::Attachment::TraePaste(file));
+            }
+        }
         for url in message.images {
             hash.update((url.len() as u64).to_le_bytes());
             hash.update(url.as_bytes());

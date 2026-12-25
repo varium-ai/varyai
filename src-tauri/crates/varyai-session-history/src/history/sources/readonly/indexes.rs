@@ -3,6 +3,7 @@ use crate::session_manager::providers::{workbuddy, zcode};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{Seek, SeekFrom};
 
+mod t3_steps;
 mod zcode_transcript;
 
 pub(in crate::history) fn zcode_usage<'a>(
@@ -1007,6 +1008,11 @@ pub(super) fn load(
     if agent == Agent::Openclaw {
         openclaw_messages(&db.conn, file, &mut parsed, &mut hash, None, MAX_BYTES)?;
     }
+    let mut activity = if agent == Agent::T3code {
+        t3_steps::Activity::read(&db.conn, &file.id)
+    } else {
+        None
+    };
     let hermes_query;
     let query = match agent {
         Agent::Hermes => {
@@ -1031,6 +1037,7 @@ pub(super) fn load(
                 WHERE session_id=?1 AND role IN ('user','assistant'){active} ORDER BY {time},rowid LIMIT 4096");
             Some(hermes_query.as_str())
         }
+        Agent::T3code if activity.is_some() => Some(t3_steps::MESSAGES),
         Agent::T3code if db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get(0)).unwrap_or(false) => Some(
             "SELECT role,substr(json_extract(payload_json,'$.text'),1,65536),CAST(created_at AS TEXT),
                CASE WHEN json_type(payload_json,'$.attachments')='array' AND length(payload_json)<=25165824
@@ -1101,20 +1108,74 @@ pub(super) fn load(
                 let mut turn = Turn::text(&role, &text, &at);
                 if let Some(raw) = attachments {
                     if let Ok(parts) = serde_json::from_str::<Value>(&raw) {
-                        turn.images = files::content_images(&parts);
-                        for url in &turn.images {
-                            hash.update((url.len() as u64).to_be_bytes());
-                            hash.update(url.as_bytes());
-                        }
+                        hash.update((raw.len() as u64).to_be_bytes());
+                        hash.update(raw.as_bytes());
+                        t3_images(&mut turn, &file.id, &parts);
                     }
                 }
-                if !turn.text.trim().is_empty() || !turn.images.is_empty() {
-                    parsed.turns.push(turn);
+                if !turn.text.trim().is_empty()
+                    || !turn.images.is_empty()
+                    || !turn.attachments.is_empty()
+                {
+                    if let Some(activity) = &mut activity {
+                        activity.project(&mut parsed, row, turn);
+                    } else {
+                        parsed.turns.push(turn);
+                    }
                 }
             }
         }
     }
+    if let Some(activity) = activity {
+        activity.finish(&mut parsed, &mut hash)?;
+    }
     Ok((parsed, format!("{:x}", hash.finalize())))
+}
+
+fn t3_images(turn: &mut Turn, thread: &str, parts: &Value) {
+    for part in parts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| native::is_image_block(p) && native::visible_visual_block(p))
+    {
+        let Some(id) = part["id"]
+            .as_str()
+            .filter(|_| turn.role == "user" && part["type"] == "image")
+        else {
+            turn.images.push(native::image_data_url(part));
+            continue;
+        };
+        let Some((owner, upload)) = id.split_at_checked(36) else {
+            turn.images.push(native::image_data_url(part));
+            continue;
+        };
+        if owner != thread
+            || !canonical_id(owner)
+            || !upload.strip_prefix('-').is_some_and(canonical_id)
+        {
+            turn.images.push(native::image_data_url(part));
+            continue;
+        }
+        if let Some(name) = part["name"]
+            .as_str()
+            .filter(|s| s.len() <= 255 && !s.contains(['[', ']', '\n', '\r']))
+        {
+            let prefix = format!("![{name}](t3-context://v1/image/image_");
+            if let Some((before, rest)) = turn.text.split_once(&prefix) {
+                if let Some((key, after)) = rest.split_once(')') {
+                    if canonical_id(key) {
+                        turn.text = format!("{before}{after}").trim().to_owned();
+                    }
+                }
+            }
+        }
+        turn.attachments.push(images::Attachment::T3 {
+            id: id.to_owned(),
+            mime: native::field(part, "mimeType").into(),
+            size: part["sizeBytes"].as_u64().unwrap_or_default(),
+        });
+    }
 }
 
 pub(super) fn openclaw_billing(

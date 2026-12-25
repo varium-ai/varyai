@@ -20,6 +20,24 @@ pub(super) enum Attachment {
     },
     Project(PathBuf),
     Cowork(PathBuf),
+    T3 {
+        id: String,
+        mime: String,
+        size: u64,
+    },
+    DeepSeek {
+        hash: String,
+        mime: String,
+        size: u64,
+    },
+    ZCode {
+        task: String,
+        artifact: String,
+        mime: String,
+        size: u64,
+    },
+    Doubao(PathBuf),
+    TraePaste(String),
     Delivery {
         path: PathBuf,
         hash: String,
@@ -88,12 +106,70 @@ fn kimi_raster(root: &Path, media: &Path, id: &str) -> Option<(PathBuf, &'static
     let key = meta["key"].as_str()?;
     let mime = match (key.strip_prefix(id)?, meta["mediaType"].as_str()?) {
         (".png", "image/png") => "image/png",
-        (".jpg" | ".jpeg", "image/jpeg") => "image/jpeg",
+        // ReadMediaFile can keep the source .png suffix on a JPEG preview.
+        // resolve() verifies the indexed MIME type against the file bytes.
+        (".jpg" | ".jpeg" | ".png", "image/jpeg") => "image/jpeg",
         (".gif", "image/gif") => "image/gif",
         (".webp", "image/webp") => "image/webp",
         _ => return None,
     };
     Some((media.join(key), mime))
+}
+
+fn raster_extension(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+// ZCode names uploads with a generated prefix. Only an unambiguous match in
+// the selected task's own artifact directory can supply its data URL.
+fn zcode_upload(
+    root: &Path,
+    task: &str,
+    artifact: &str,
+    mime: &str,
+    size: u64,
+    remaining: &mut usize,
+) -> Option<String> {
+    use super::sources::pi;
+    if !root.ends_with("v2") || size == 0 || size > MAX_IMAGE.min(*remaining) as u64 {
+        return None;
+    }
+    let mut dir = store(root.parent()?).ok()?;
+    for component in ["cli", "artifacts", task] {
+        dir = pi::child(&dir, Path::new(component)).ok()?;
+    }
+    let suffix = format!("-{artifact}.txt");
+    let mut found = None;
+    for (index, entry) in dir.entries().ok()?.enumerate() {
+        if index >= 4096 {
+            return None;
+        }
+        let name = entry.ok()?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("prompt-attachment-upload-") && name.ends_with(&suffix) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(name.to_owned());
+        }
+    }
+    let file = pi::regular(&dir, Path::new(&found?)).ok()?;
+    if file.metadata().ok()?.len() != size {
+        return None;
+    }
+    let mut url = String::new();
+    file.take(size + 1).read_to_string(&mut url).ok()?;
+    *remaining = remaining.checked_sub(url.len())?;
+    (url.len() as u64 == size
+        && url.starts_with(&format!("data:{mime};base64,"))
+        && native::valid_image(&url))
+    .then_some(url)
 }
 
 impl Attachment {
@@ -107,28 +183,74 @@ impl Attachment {
             return None;
         }
         let mut expected_mime = None;
+        let mut expected_size = None;
         let (base, relative, integrity) = match self {
+            Self::TraePaste(file) => {
+                let root = roots.first()?;
+                let (workspace, name) = file.split_once('/')?;
+                let (id, filename) = name.split_once('_')?;
+                if !root.ends_with("logs")
+                    || workspace.is_empty()
+                    || workspace.len() > 32
+                    || !workspace.bytes().all(|b| b.is_ascii_digit())
+                    || !super::canonical_id(id)
+                    || name.len() > 255
+                    || filename.contains(['/', '\\', ':', '\0'])
+                    || !is_raster_extension(Path::new(filename))
+                {
+                    return None;
+                }
+                let relative = Path::new("User/workspaceStorage")
+                    .join(workspace)
+                    .join("paste-files")
+                    .join(name);
+                (root.parent()?, relative, None)
+            }
+            Self::ZCode {
+                task,
+                artifact,
+                mime,
+                size,
+            } => return zcode_upload(roots.first()?, task, artifact, mime, *size, remaining),
+            Self::T3 { id, mime, size } => {
+                expected_mime = Some(mime.as_str());
+                expected_size = Some(*size);
+                let ext = raster_extension(mime)?;
+                (
+                    roots.first()?.as_path(),
+                    PathBuf::from("attachments").join(format!("{id}.{ext}")),
+                    None,
+                )
+            }
+            Self::Doubao(path) => {
+                let root = roots.first()?;
+                let relative = Path::new("ClipboardTemp").join(path.file_name()?);
+                if !is_raster_extension(&relative) {
+                    return None;
+                }
+                (root.as_path(), relative, None)
+            }
             Self::Kimi { media, id } => {
                 let root = roots.first()?.as_path();
                 let (relative, mime) = kimi_raster(root, media, id)?;
                 expected_mime = Some(mime);
                 (root, relative, None)
             }
-            Self::Clipboard { hash, mime, size } => {
+            Self::Clipboard { hash, mime, size } | Self::DeepSeek { hash, mime, size } => {
                 expected_mime = Some(mime.as_str());
                 if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return None;
                 }
-                let ext = match mime.as_str() {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => return None,
+                let ext = raster_extension(mime)?;
+                let path = if matches!(self, Self::DeepSeek { .. }) {
+                    PathBuf::from("attachments/v1/objects")
+                        .join(&hash[..2])
+                        .join(hash)
+                } else {
+                    PathBuf::from("blobs")
+                        .join(&hash[..2])
+                        .join(format!("{hash}.{ext}"))
                 };
-                let path = PathBuf::from("blobs")
-                    .join(&hash[..2])
-                    .join(format!("{hash}.{ext}"));
                 (roots.first()?.as_path(), path, Some((hash, *size)))
             }
             Self::Cowork(relative) => (roots.first()?.as_path(), relative.clone(), None),
@@ -150,13 +272,14 @@ impl Attachment {
                 )
             }
         };
-        if !image_path(&relative) {
+        if !image_path(&relative) && !matches!(self, Self::DeepSeek { .. }) {
             return None;
         }
         let mut file = scoped_file(base, &relative)?;
         let size = file.metadata().ok()?.len();
         if size == 0
             || size > MAX_IMAGE.min(*remaining) as u64
+            || expected_size.is_some_and(|n| n != size)
             || integrity.is_some_and(|(_, n)| n != size)
         {
             return None;
@@ -564,7 +687,8 @@ pub(super) fn resolve_markdown_images(
     let mut at_line_start = true;
     let mut fence: Option<(u8, usize)> = None;
     let mut inline_ticks = 0usize;
-    let mut references = std::collections::HashSet::new();
+    let mut references = Vec::new();
+    let mut inline_files = std::collections::HashSet::new();
 
     while i < bytes.len() {
         if at_line_start {
@@ -599,7 +723,7 @@ pub(super) fn resolve_markdown_images(
             let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
             if assistant && inline_ticks == 0 && run == 1 {
                 if let Some((name, _)) = text[i + 1..].split_once('`') {
-                    project_reference(name, cwd, remaining, &mut references, &mut urls);
+                    project_reference(name, cwd, &mut references, urls.len());
                 }
             }
             out.push_str(&text[i..i + run]);
@@ -615,7 +739,7 @@ pub(super) fn resolve_markdown_images(
 
         if assistant && inline_ticks == 0 && bytes[i..].starts_with(b"](") {
             if let Some((dest, _)) = text[i + 2..].split_once(')') {
-                project_reference(dest, cwd, remaining, &mut references, &mut urls);
+                project_reference(dest, cwd, &mut references, urls.len());
             }
         }
 
@@ -678,6 +802,11 @@ pub(super) fn resolve_markdown_images(
                                 .flatten()
                         });
                         if let Some(data_url) = resolved {
+                            if let Some(relative) =
+                                cwd.and_then(|base| project_relative(&path, base))
+                            {
+                                inline_files.insert(relative.to_owned());
+                            }
                             urls.push(data_url);
                             i = dest_end_rel + 1;
                             at_line_start = false;
@@ -693,18 +822,29 @@ pub(super) fn resolve_markdown_images(
         i += ch.len_utf8();
         at_line_start = ch == '\n';
     }
+    // Links and filenames are fallbacks. Wait for explicit images anywhere in
+    // the reply before spending the page budget, then restore reference order.
+    let mut inserted = 0;
+    for (relative, index) in references {
+        if inline_files.contains(&relative) {
+            continue;
+        }
+        if let Some(url) = Attachment::Project(relative).resolve(&[], cwd, remaining) {
+            urls.insert(index + inserted, url);
+            inserted += 1;
+        }
+    }
     (out, urls)
 }
 
 fn project_reference(
     raw: &str,
     cwd: Option<&Path>,
-    remaining: &mut usize,
-    seen: &mut std::collections::HashSet<PathBuf>,
-    urls: &mut Vec<String>,
+    references: &mut Vec<(PathBuf, usize)>,
+    index: usize,
 ) {
     let Some(cwd) = cwd else { return };
-    if seen.len() >= 16 || raw.len() > 4096 || raw.contains(['\n', '\r']) {
+    if references.len() >= 16 || raw.len() > 4096 || raw.contains(['\n', '\r']) {
         return;
     }
     let Some(path) = markdown_local_path(raw) else {
@@ -713,10 +853,8 @@ fn project_reference(
     let Some(relative) = project_relative(&path, cwd) else {
         return;
     };
-    if seen.insert(relative.to_owned()) {
-        if let Some(url) = Attachment::Project(path).resolve(&[], Some(cwd), remaining) {
-            urls.push(url);
-        }
+    if !references.iter().any(|(seen, _)| seen == relative) {
+        references.push((relative.to_owned(), index));
     }
 }
 
@@ -813,6 +951,7 @@ pub(super) fn messages_with_assistant_roots(
                 presented.is_empty() || !presented.contains(&super::digest(url.as_bytes()))
             }));
             Message {
+                steps: turn.steps,
                 role: turn.role,
                 text: text.chars().take(65536).collect(),
                 images: urls.len() + missing,

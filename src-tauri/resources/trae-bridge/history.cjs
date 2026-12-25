@@ -11,12 +11,12 @@ function createHistory(manager) {
       ? ms
       : 0;
   };
-  const request = async (method, data) => {
+  const request = async (method, data, service = "lite") => {
     const client = await manager?.getClient();
     const command = {
-      service: "lite",
+      service,
       method,
-      data: { ...data, env: "local" },
+      data: service === "lite" ? { ...data, env: "local" } : data,
     };
     const result = await client?.request(
       manager.wrapRequestWithCredential?.(command) ?? command,
@@ -28,19 +28,103 @@ function createHistory(manager) {
     if (payload.code !== 0) throw Error("history_unavailable");
     return payload.data;
   };
+  // Only native image IDs can request a signed URL. Never load a URL from chat text.
+  const download = async (key, budget, signal) => {
+    const data = await request(
+      "get_resource_url",
+      { uri_list: [key] },
+      "multimodal",
+    );
+    const url = new URL(data?.url_map?.[key]);
+    if (
+      url.protocol !== "https:" ||
+      url.port ||
+      url.username ||
+      url.password ||
+      !/^p\d+-copilot-sign-[a-z]+\.traecdn\.ai$/.test(url.hostname)
+    )
+      return "";
+    const response = await fetch(url.href, {
+      signal,
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    const mime = response.headers.get("content-type")?.split(";")[0];
+    const size = Number(response.headers.get("content-length"));
+    if (
+      !response.ok ||
+      !/^image\/(png|jpeg|webp|gif)$/.test(mime) ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      (size * 4) / 3 > budget
+    ) {
+      await response.body?.cancel();
+      return "";
+    }
+    const reader = response.body.getReader();
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      await reader.cancel();
+    }
+    if (offset !== size) return "";
+    let binary = "";
+    for (let i = 0; i < size; i += 8192)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return "data:" + mime + ";base64," + btoa(binary);
+  };
+  const pasteFile = (part) => {
+    const uri = part.data?.uri;
+    if (typeof uri !== "string" || uri.length > 4096) return;
+    const match =
+      /\/User\/workspaceStorage\/(\d{1,32})\/paste-files\/([a-f0-9-]{36}_([^/\\:]+\.(?:png|jpe?g|webp|gif)))$/i.exec(
+        uri.replaceAll("\\", "/"),
+      );
+    if (match && match[3] === part.data.filename && match[2].length <= 255)
+      return match[1] + "/" + match[2];
+  };
   const textParts = (value, images) => {
     const parts = Array.isArray(value) ? value : [value];
-    if (images) {
-      for (const part of parts.slice(0,100)) {
-        if (part?.thought || part?.hide || !["image","image_url","input_image","output_image"].includes(part?.type)) continue;
-        const url = part.image_url?.url ?? part.image_url ?? part.image_content?.url ?? part.url;
-        images.push(typeof url === "string" && url.startsWith("data:image/") ? url : "");
+    for (const part of parts.slice(0, 100)) {
+      if (part?.thought || part?.hide || !images) continue;
+      if (part?.type === "attachment") {
+        const file = pasteFile(part);
+        if (file) images.push({ file });
+        continue;
       }
+      if (
+        !["image", "image_url", "input_image", "output_image"].includes(
+          part?.type,
+        )
+      )
+        continue;
+      const url =
+        part.image_url?.url ??
+        part.image_url ??
+        part.image_content?.url ??
+        part.url;
+      const key = part.image_id ?? part.data?.image_id;
+      if (typeof url === "string" && url.startsWith("data:image/"))
+        images.push({ url });
+      else if (
+        typeof key === "string" &&
+        /^tos-[a-z0-9-]+\/i18n\/[a-zA-Z0-9_/-]{1,512}$/.test(key)
+      )
+        images.push({ key });
+      else images.push({ url: "" });
     }
     return text(
       parts
         .slice(0, 100)
-        .filter((part) => part?.type === "text")
+        .filter((part) => part?.type === "text" && !part.hide && !part.thought)
         .map((part) =>
           text(part.text_content ?? part.data?.content ?? part.text, 16_384),
         )
@@ -65,6 +149,8 @@ function createHistory(manager) {
         value.messages
           .slice(0, 100)
           .map((item) => {
+            if (item?.hide || item?.thought || item?.text_message?.hide)
+              return "";
             if (item?.type === "text_message")
               return typeof item.text_message?.content === "string"
                 ? text(item.text_message.content, 16_384)
@@ -270,6 +356,9 @@ function createHistory(manager) {
       let remaining = 256 * 1024;
       // Stay inside the existing two MiB bridge response ceiling.
       let imageBudget = 512 * 1024;
+      let downloads = 8;
+      // Share a deadline across all uploads so a slow CDN cannot stall the transcript.
+      let mediaSignal;
       for (let page = 0; page < 6; page++) {
         const data = await request("get_messages", {
           chat_session_id: id,
@@ -277,28 +366,89 @@ function createHistory(manager) {
           ...(pageToken ? { page_token: pageToken } : {}),
         });
         if (!Array.isArray(data?.items)) throw Error("history_unavailable");
-        const items = data.items.slice(0, 20).flatMap((row) => {
+        const items = [];
+        for (const row of data.items.slice(0, 20)) {
           if (
             (row?.chat_session_id && row.chat_session_id !== id) ||
             !["user", "assistant"].includes(row?.role) ||
-            row.status === "pending"
+            row.status === "pending" ||
+            row.hide ||
+            row.thought
           )
-            return [];
+            continue;
           const images = [];
-          const body =
-            visibleText(row.content, row.agent_type === "chat", images) ||
-            (row.role === "user" && !images.length ? visibleText(row.query, false, images) : "");
-          const imageUrls = images.slice(0,32).map((url) => {
-            if (url.length > imageBudget || !/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(url)) return "";
-            imageBudget -= url.length;
-            return url;
-          });
+          let body = visibleText(
+            row.content,
+            row.agent_type === "chat",
+            images,
+          );
+          if (row.role === "user") {
+            const queryImages = [];
+            const query = visibleText(row.query, false, queryImages);
+            body ||= query;
+            // The query repeats international images but can also hold separate local uploads.
+            if (!images.length) images.push(...queryImages);
+            else
+              for (const image of queryImages) {
+                if (
+                  image.file &&
+                  !images.some((other) => other.file === image.file)
+                )
+                  images.push(image);
+              }
+          }
           remaining -= body.length;
-          if (remaining < 0) return [];
-          return body || imageUrls.length
-            ? [{ role: row.role, text: body, time: millis(row.created_at), ...(imageUrls.length ? { imageUrls } : {}) }]
-            : [];
-        });
+          if (remaining < 0) break;
+          const pasteFiles = [],
+            imageUrls = [];
+          for (const image of images.slice(0, 32)) {
+            if (image.file) {
+              if (row.role === "user") pasteFiles.push(image.file);
+              continue;
+            }
+            let url = image.url || "";
+            if (
+              image.key &&
+              row.role === "user" &&
+              imageBudget &&
+              downloads > 0
+            ) {
+              downloads--;
+              const signal = (mediaSignal ??= AbortSignal.timeout(3500));
+              if (signal.aborted) {
+                imageUrls.push("");
+                continue;
+              }
+              const timeout = new Promise((resolve) =>
+                signal.addEventListener("abort", () => resolve(""), {
+                  once: true,
+                }),
+              );
+              url = await Promise.race([
+                download(image.key, imageBudget, signal).catch(() => ""),
+                timeout,
+              ]);
+              if (signal.aborted) downloads = 0;
+            }
+            if (
+              url.length > imageBudget ||
+              !/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(
+                url,
+              )
+            )
+              url = "";
+            imageBudget -= url.length;
+            imageUrls.push(url);
+          }
+          if (body || imageUrls.length || pasteFiles.length)
+            items.push({
+              role: row.role,
+              text: body,
+              time: millis(row.created_at),
+              ...(imageUrls.length ? { imageUrls } : {}),
+              ...(pasteFiles.length ? { pasteFiles } : {}),
+            });
+        }
         messages.unshift(...items);
         if (remaining < 0) break;
         const next = text(data.next_page_token, 512);

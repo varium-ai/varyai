@@ -107,6 +107,47 @@ test("desktop history extracts only visible block text and orders native indexes
   );
   assert.equal(JSON.stringify(result).includes("Synthetic tool input"), false);
 });
+test("desktop steps retain public progress and omit private payloads", async () => {
+  const blocks = [
+    { thinking_block: {text:"private"} },
+    { text_block: { text:"Checking"} },
+    { generic_tool_block: { name:"Read", arguments:"private"} },
+    { markdown_block: {text:"Answer"} },
+  ];
+  const f = fixture({response:{code:0,data:{messages:[{...row(2,1,""),content_block:blocks.map(content=>({content}))}],has_more:false}}});
+  const {messages} = await f.read(input);
+  assert.equal(messages[0].text,"Answer");
+  assert.deepEqual(JSON.parse(JSON.stringify(messages[0].steps)),[
+    {kind:"thinking"},{kind:"progress",text:"Checking"},{kind:"toolCall",name:"Read"},
+  ]);
+});
+test("one desktop send groups its photo and text and projects a timed read", async () => {
+  const ext = { reply_unique_key: "same-request" };
+  const file_name = "12345678-1234-4567-8901-123456789abc.png";
+  const messages = [
+    { ...row(1,1,""),ext,content_block:[{content:{attachment_block:{attachments:[{type:8}]}}}] },
+    { ...row(1,2,"Question"),ext },
+    { ...row(2,3,""),content_block:[
+      {content:{elapsed_block:{visible:true,start_time_s:10,end_time_s:21}}},
+      {block_id:"thinking",content:{thinking_block:{}}},
+      {parent_id:"thinking",content:{text_block:{text:"private"}}},
+      {parent_id:"thinking",is_finish:true,content:{file_operation_block:{operation_type:1,file_name,path:"/private/"+file_name,content:"private"}}},
+      {content:{text_block:{text:"Answer"}}},
+    ]},
+  ];
+  const read = async () => (await fixture({response:{code:0,data:{messages,has_more:false}}}).read(input)).messages;
+  const result=await read();
+  assert.equal(result.length,2);
+  assert.equal(result[0].text,"Question");
+  assert.equal(result[0].images,1);
+  assert.equal(result[1].text,"Answer");
+  assert.deepEqual(JSON.parse(JSON.stringify(result[1].steps)),[
+    {kind:"elapsed",seconds:11}, {kind:"fileRead",file:file_name,failed:false},
+  ]);
+  assert.equal(JSON.stringify(result).includes("private"),false);
+  messages[1].ext={reply_unique_key:"different"};
+  assert.equal((await read()).length,3);
+});
 test("account mismatch and a switch during reading never return message text", async () => {
   const wrong = fixture({ account: "other-owner" });
   assert.equal((await wrong.read(input)).outcome, "unavailable");

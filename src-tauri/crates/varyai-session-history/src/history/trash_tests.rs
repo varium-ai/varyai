@@ -1061,7 +1061,13 @@ pub fn trae_editions_select_confirmed_native_short_sessions_with_disposable_gran
             .collect();
         sources::readonly::trae_fixtures::with(agent, inventory, transcripts, || {
             assert!(matches!(list(agent, 0, None), Err("sessionHistory.denied")));
-            let scope = digest(home.canonicalize().unwrap().to_str().unwrap().as_bytes());
+            let root = home.canonicalize().unwrap();
+            let media = root.parent().unwrap().join("User/workspaceStorage");
+            let mut identity = Sha256::new();
+            identity.update(root.to_str().unwrap());
+            identity.update([0]);
+            identity.update(media.to_str().unwrap());
+            let scope = format!("{:x}", identity.finalize());
             super::super::access::update(agent, Some(&scope)).unwrap();
             let rows = list(agent, 0, None).unwrap().rows;
             assert_eq!(rows.len(), ids.len());

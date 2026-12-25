@@ -27,6 +27,40 @@ fn grants_are_explicit_device_local_and_do_not_follow_an_agent_to_another_home()
 }
 
 #[test]
+fn image_stores_require_a_current_grant() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for (agent, name, extra) in [
+        (Agent::Trae, "logs", "User/workspaceStorage"),
+        (Agent::TraeIntl, "logs", "User/workspaceStorage"),
+        (Agent::Zcode, "v2", "cli/artifacts"),
+    ] {
+        let root = base.join(name);
+        fs::create_dir_all(&root).unwrap();
+        let mut settings = Settings::default();
+        let mut old = Sha256::new();
+        old.update(root.to_str().unwrap());
+        if agent == Agent::Zcode {
+            old.update([0]);
+            old.update(base.join("cli/db/db.sqlite").to_str().unwrap());
+        }
+        settings
+            .grants
+            .insert(agent, format!("{:x}", old.finalize()));
+        let state = probe(agent, &root, &settings);
+        assert!(!state.granted);
+        assert!(state
+            .home
+            .unwrap()
+            .contains(base.join(extra).to_str().unwrap()));
+        settings.grants.insert(agent, state.scope.unwrap());
+        assert!(probe(agent, &root, &settings).granted);
+        settings.disabled.insert(agent);
+        assert!(!probe(agent, &root, &settings).granted);
+    }
+}
+
+#[test]
 fn zcode_requires_permission_for_the_companion_message_database() {
     let dir = tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap().join(".zcode");

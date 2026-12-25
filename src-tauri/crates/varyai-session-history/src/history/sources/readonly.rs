@@ -25,6 +25,7 @@ pub(in crate::history) use indexes::{
 mod indexes;
 mod openclaw_usage;
 mod standard_usage;
+mod steps;
 pub(in crate::history) use openclaw_usage::card as openclaw_card_usage;
 pub(in crate::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
@@ -567,7 +568,7 @@ pub(super) fn load(
         return indexes::load(agent, root, home, file);
     }
     if agent == Agent::DoubaoWork {
-        return doubao::load(home, file);
+        return doubao::load(root, home, file);
     }
     if agent == Agent::ClaudeDesktop && desktop_index::is_index(&file.path) {
         return desktop_index::load(home, file);

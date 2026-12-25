@@ -44,6 +44,40 @@ pub(super) fn sanitize_visualize_svg(raw: &str) -> Option<String> {
     (encoded.len() <= MAX_SVG_DATA_LEN).then_some(encoded)
 }
 
+/// A visualization may put a heading before the drawing and controls after it.
+/// Only the SVG goes through to the image renderer. Never search arbitrary HTML
+/// for drawings inside scripts, templates or hidden containers.
+pub(super) fn claude_widget_svg(raw: &str) -> Option<String> {
+    if raw.len() > MAX_SVG_BYTES {
+        return None;
+    }
+    let drawing = strip_widget_label(raw.trim(), "h2")?;
+    let Some(end) = drawing.rfind("</svg>") else {
+        return sanitize_visualize_svg(drawing);
+    };
+    let (svg, tail) = drawing.split_at(end + "</svg>".len());
+    let tail = strip_widget_label(tail.trim(), "button")?;
+    if !tail.is_empty() {
+        let (_, rest) = tail.strip_prefix("<script>")?.split_once("</script>")?;
+        if !rest.is_empty() {
+            return None;
+        }
+    }
+    sanitize_visualize_svg(svg)
+}
+
+fn strip_widget_label<'a>(raw: &'a str, tag: &str) -> Option<&'a str> {
+    if !raw.starts_with(&format!("<{tag}")) {
+        return Some(raw);
+    }
+    let end = find_tag_end(raw.as_bytes(), 1)?;
+    if split_tag_name(&raw[1..end])?.0 != tag {
+        return None;
+    }
+    let (label, rest) = raw[end + 1..].split_once(&format!("</{tag}>"))?;
+    (!label.contains('<')).then_some(rest.trim_start())
+}
+
 /// Never trust a data URL's declared SVG MIME type. Decode and sanitize it
 /// before it can reach an assistant preview, even for native image blocks.
 pub(super) fn sanitize_data_url(url: &str) -> Option<String> {
@@ -575,6 +609,23 @@ mod tests {
         assert!(clean.contains(r##"href="#local""##));
         assert!(clean.contains(r##"style="fill:red""##));
         assert!(clean.contains("fill: url(#grad)"));
+    }
+
+    #[test]
+    fn visual_results_widget_rejects_ambiguous_or_hidden_drawings() {
+        for raw in [
+            "<script>const x = '<svg></svg>';</script>",
+            "<template><svg></svg></template>",
+            "<h2>Title</h2><svg></svg><svg></svg>",
+            "<h2>Title</h2><svg><g></svg><button>Pause</button>",
+            "<div hidden><svg></svg></div>",
+            "<svg></svg><script></script><svg></svg><script></script>",
+        ] {
+            assert!(claude_widget_svg(raw).is_none());
+        }
+        let oversized = format!("{}<svg></svg>", " ".repeat(MAX_SVG_BYTES));
+        assert!(claude_widget_svg(&oversized).is_none());
+        assert!(sanitize_visualize_svg("<h2>Title</h2><svg></svg>").is_none());
     }
 
     #[test]
