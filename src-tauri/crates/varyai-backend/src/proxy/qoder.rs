@@ -368,7 +368,14 @@ pub async fn handle_custom(
         )
         .await;
     }
-    send(target.into(), parts, bytes, job).await
+    send(
+        target.into(),
+        parts,
+        bytes,
+        job,
+        is_model.then_some(payload),
+    )
+    .await
 }
 pub async fn handle_official(
     State(state): State<OfficialState>,
@@ -390,17 +397,18 @@ pub async fn handle_official(
         .await
         .map_err(|_| invalid())?;
     if !is_model {
-        return send(target, parts, bytes.to_vec(), None).await;
+        return send(target, parts, bytes.to_vec(), None, None).await;
     }
     let wire = super::handlers::decode_codex_request_body(&mut parts.headers, bytes)?;
-    let decoded =
+    let mut decoded =
         super::qoder_codec::call(json!({"operation":"decode","body":STANDARD.encode(&wire)}))
             .await?;
-    let mut payload = decoded
-        .get("body")
-        .cloned()
+    let original = decoded
+        .get_mut("body")
+        .map(Value::take)
         .filter(Value::is_object)
         .ok_or_else(invalid)?;
+    let mut payload = original.clone();
     if !payload["messages"].is_array() || !payload["chat_context"].is_object() {
         return Err(invalid());
     }
@@ -447,7 +455,7 @@ pub async fn handle_official(
     state
         .traces
         .observe_direct_history("qoder", &parts.headers, &payload);
-    let bytes = if decoded["body"] != payload {
+    let bytes = if original != payload {
         let headers = parts
             .headers
             .iter()
@@ -490,7 +498,7 @@ pub async fn handle_official(
         status: 0,
         streaming: true,
     };
-    let response = send(target, parts, bytes, Some(job)).await?;
+    let response = send(target, parts, bytes, Some(job), Some(original)).await?;
     Ok(match gateway_grant {
         Some(grant) => super::gateway::meter_response(response, gateway_db, grant, true),
         None => response,
@@ -501,8 +509,9 @@ pub async fn send(
     parts: http::request::Parts,
     bytes: Vec<u8>,
     job: Option<Job>,
+    payload: Option<Value>,
 ) -> Result<Response, ProxyError> {
-    send_with_dlp(target, parts, bytes, job, None, None, None, None).await
+    send_with_dlp(target, parts, bytes, job, None, None, None, payload).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -537,9 +546,12 @@ pub async fn send_with_dlp(
     );
     let mut dlp_attempt = None;
     let mut _input_owner = None;
-    let bytes = if let (Some(request), Some(protocol), Some(provider_id), Some(mut body)) =
-        (dlp_request.as_ref(), protocol, provider_id, payload.take())
-    {
+    let bytes = if let (Some(request), Some(protocol), Some(provider_id), Some(body)) = (
+        dlp_request.as_ref(),
+        protocol,
+        provider_id,
+        payload.as_mut(),
+    ) {
         let auth_principal = super::forwarder::dlp_auth_principal(&parts.headers);
         let endpoint_path = uri
             .path_and_query()
@@ -558,7 +570,7 @@ pub async fn send_with_dlp(
             protocol.format(),
             &target,
             auth_principal.as_deref(),
-            &mut body,
+            body,
             |b, _ctx| Ok((b, None)),
         )?;
         _input_owner = Some(owner);
@@ -580,15 +592,15 @@ pub async fn send_with_dlp(
             )
             .map_err(ProxyError::DlpForward)?;
         attempt
-            .validate_final_send_history(&body)
+            .validate_final_send_history(body)
             .map_err(ProxyError::DlpForward)?;
         attempt.record_permitted_attempt(provider_id, None);
         let encoded = match attempt
-            .encode_outbound_body(&body)
+            .encode_outbound_body(body)
             .map_err(ProxyError::DlpForward)?
         {
             Some(encoded) => encoded.to_vec(),
-            None => serde_json::to_vec(&body).map_err(|_| invalid())?,
+            None => serde_json::to_vec(body).map_err(|_| invalid())?,
         };
         dlp_attempt = Some(attempt);
         encoded
@@ -646,6 +658,49 @@ pub async fn send_with_dlp(
         }
         break response;
     };
+    if response.status().is_client_error() || response.status().is_server_error() {
+        let error = if let Some(request) = dlp_request.as_ref() {
+            let credentials = request.capture_error_credentials(&parts.headers);
+            request
+                .read_upstream_error(
+                    response,
+                    &serde_json::Value::Null,
+                    &[],
+                    credentials.as_ref(),
+                    Duration::from_secs(5),
+                )
+                .await
+        } else {
+            super::security::upstream_error::relay_http_error(
+                response,
+                payload.as_ref().unwrap_or(&serde_json::Value::Null),
+                &serde_json::Value::Null,
+                &parts.headers,
+                &[],
+            )
+            .await
+        };
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "upstream_rejected",
+                "upstream_error",
+                Some(error.reason()),
+                Some(error.status().as_u16()),
+                error.hints(),
+            );
+        }
+        if let Some(trace) = &provider_trace {
+            trace
+                .0
+                .finish(error.status().as_u16(), super::intent::trace::State::Failed);
+        }
+        if let Some(mut item) = job {
+            item.status = error.status().as_u16();
+            item.latency_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            super::qoder_usage::emit(item);
+        }
+        return Ok(error.to_response());
+    }
     let response = if let Some(attempt) = dlp_attempt.as_mut() {
         attempt
             .guard_upstream_response(response)
@@ -837,6 +892,69 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+    #[tokio::test]
+    async fn qoder_relay_keeps_http_error_and_withholds_tool_input_echo(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
+        let private = "fixture-private-qoder-tool-path";
+        let safe = b"{\"error\":\"Capacity exceeded\"}\n";
+        let app = Router::new().route(
+            "/:mode",
+            post(
+                move |axum::extract::Path(mode): axum::extract::Path<String>| async move {
+                    let body = if mode == "echo" {
+                        json!({"error": private}).to_string().into_bytes()
+                    } else {
+                        safe.to_vec()
+                    };
+                    (
+                        http::StatusCode::TOO_MANY_REQUESTS,
+                        [
+                            (header::CONTENT_TYPE, "application/json"),
+                            (header::RETRY_AFTER, "17"),
+                        ],
+                        body,
+                    )
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let payload = json!({"messages":[{"role":"assistant","tool_calls":[{"function":{"arguments":{"path":private}}}]}]});
+        for mode in ["safe", "echo"] {
+            let parts = http::Request::builder()
+                .method("POST")
+                .body(())?
+                .into_parts()
+                .0;
+            let response = send_with_dlp(
+                format!("http://{address}/{mode}"),
+                parts,
+                b"opaque native wire".to_vec(),
+                None,
+                None,
+                None,
+                None,
+                Some(payload.clone()),
+            )
+            .await?;
+            assert_eq!(response.status(), http::StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], "17");
+            let body = axum::body::to_bytes(response.into_body(), 1024).await?;
+            if mode == "echo" {
+                let error: Value = serde_json::from_slice(&body)?;
+                assert_eq!(error["error"]["code"], "upstream_error_body_unavailable");
+            } else {
+                assert_eq!(&body[..], safe);
+            }
+        }
+        task.abort();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn qoder_custom_models_use_saved_keys_and_keep_protocol_fields() {
         crate::proxy::security::runtime::ensure_security_runtime_for_test();

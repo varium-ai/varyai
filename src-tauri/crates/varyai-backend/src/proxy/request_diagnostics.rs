@@ -664,7 +664,7 @@ impl RequestDiagnosticHandle {
                 "upstream_error",
                 Some(safe.reason()),
                 Some(safe.status().as_u16()),
-                Vec::new(),
+                safe.hints(),
             ),
             ProxyError::DlpForward(dlp) => {
                 (dlp.code(), Some(dlp.failure_class()), None, Vec::new())

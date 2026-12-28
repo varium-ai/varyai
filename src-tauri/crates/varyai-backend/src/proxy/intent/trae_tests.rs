@@ -118,33 +118,35 @@ async fn trae_chat_falls_back_after_upstream_http_520() -> Result<(), Box<dyn st
 
 #[tokio::test]
 #[serial_test::serial]
-async fn trae_stream_opens_before_slow_upstream_headers_and_keeps_wire_chunks(
+async fn trae_waits_for_upstream_http_status_on_both_editions(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    struct RestoreSecurity(crate::proxy::security::SecurityRuntimeConfig);
-    impl Drop for RestoreSecurity {
-        fn drop(&mut self) {
-            crate::proxy::security::runtime::set_security_runtime_for_test(self.0.clone());
-        }
-    }
-    let _security = RestoreSecurity((*crate::proxy::security::get_security_runtime()).clone());
-    crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let release = Arc::new(tokio::sync::Notify::new());
-    let gate = release.clone();
-    let task = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/v1/chat/completions", post(move || {
-            let gate = gate.clone();
-            async move {
-                gate.notified().await;
-                ([(header::CONTENT_TYPE, "text/event-stream")], "data: {\"id\":\"synthetic-slow\",\"choices\":[{\"delta\":{\"content\":\"synthetic answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-            }
-        }))).await
+    let upstream = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/v1/chat/completions",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [
+                            (header::CONTENT_TYPE, "text/plain"),
+                            (header::RETRY_AFTER, "20"),
+                        ],
+                        "Provider capacity limit\n",
+                    )
+                }),
+            ),
+        )
+        .await
     });
     let runtime = Arc::new(Runtime::default());
     runtime.set_global(catalog(address)?, 0)?;
-    let connection = receipt("trae");
-    runtime.connections.install(&connection)?;
+    for agent in ["trae", "trae-intl"] {
+        runtime.connections.install(&receipt(agent))?;
+    }
     let server = ProxyServer::new(
         ProxyConfig {
             listen_port: 0,
@@ -153,89 +155,20 @@ async fn trae_stream_opens_before_slow_upstream_headers_and_keeps_wire_chunks(
         Arc::new(Database::memory()?),
         None,
     )
-    .with_intent_runtime(runtime.clone());
+    .with_intent_runtime(runtime);
     let info = server.start().await?;
     let client = reqwest::Client::builder().no_proxy().build()?;
-    let request = client.post(format!("http://127.0.0.1:{}/connections/trae/v1/chat/completions", info.port))
-        .bearer_auth("synthetic-trae")
-        .json(&json!({"model":super::global_tests::group().alias(),"stream":true,"metadata":{"session_id":"synthetic-chat"},"messages":[{"role":"user","content":"synthetic slow fixture"}]}))
-        .send();
-    let response = tokio::time::timeout(Duration::from_secs(8), request).await;
-    if response.is_err() {
-        release.notify_one();
-        server.stop().await?;
-        task.abort();
-        return Err("TRAE stream did not open while upstream headers were pending".into());
+    for agent in ["trae", "trae-intl"] {
+        let response = client.post(format!("http://127.0.0.1:{}/connections/{agent}/v1/chat/completions", info.port))
+            .bearer_auth(format!("synthetic-{agent}"))
+            .json(&json!({"model":super::global_tests::group().alias(),"stream":true,"messages":[{"role":"user","content":"Synthetic request"}]}))
+            .send().await?;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "20");
+        assert_eq!(response.text().await?, "Provider capacity limit\n");
     }
-    let mut response = response??;
-    assert_eq!(response.status(), StatusCode::OK);
-    let heartbeat = tokio::time::timeout(Duration::from_secs(2), response.chunk())
-        .await??
-        .ok_or("missing heartbeat")?;
-    assert_eq!(heartbeat.as_ref(), b": varyai-waiting\n\n");
-    let live = runtime
-        .traces
-        .live_requests(runtime.traces.snapshot(), |agent| {
-            assert_eq!(agent, "trae");
-            vec![("synthetic-chat".into(), "Synthetic title".into())]
-        });
-    assert_eq!(
-        serde_json::to_value(live)?[0]["sessionTitle"],
-        "Synthetic title"
-    );
-    release.notify_one();
-    let remaining = response.bytes().await?;
-    assert_eq!(remaining.as_ref(), b"data: {\"id\":\"synthetic-slow\",\"choices\":[{\"delta\":{\"content\":\"synthetic answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
     server.stop().await?;
-    task.abort();
-    Ok(())
-}
-
-#[tokio::test]
-async fn trae_waiting_stream_preserves_fast_errors_sanitizes_late_errors_and_cancels(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let immediate = trae::waiting_response(async {
-        error(StatusCode::CONFLICT, "routing_unknown_continuation")
-    })
-    .await;
-    assert_eq!(immediate.status(), StatusCode::CONFLICT);
-    let (release, blocked) = tokio::sync::oneshot::channel();
-    let response = trae::waiting_response(async move {
-        let _ = blocked.await;
-        (StatusCode::BAD_GATEWAY, "synthetic private upstream detail").into_response()
-    })
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    assert_eq!(
-        stream.next().await.ok_or("missing heartbeat")??.as_ref(),
-        b": varyai-waiting\n\n"
-    );
-    release
-        .send(())
-        .map_err(|_| "waiting response was dropped")?;
-    let late = stream.next().await.ok_or("missing terminal error")??;
-    let late = std::str::from_utf8(&late)?;
-    assert!(late.contains("routing_request_failed"));
-    assert!(!late.contains("synthetic private upstream detail"));
-    assert!(stream.next().await.is_none());
-
-    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for Dropped {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let guard = Dropped(dropped.clone());
-    let response = trae::waiting_response(async move {
-        let _guard = guard;
-        std::future::pending::<Response>().await
-    })
-    .await;
-    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
-    drop(response);
-    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+    upstream.abort();
     Ok(())
 }
 

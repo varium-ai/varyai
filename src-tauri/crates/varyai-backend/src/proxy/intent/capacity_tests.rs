@@ -48,7 +48,7 @@ impl Fixture {
                     return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"context_length_exceeded","message":"synthetic"}}))).into_response();
                 }
                 if mode == "invalid" {
-                    return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"invalid_request_error","message":"synthetic"}}))).into_response();
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":"malformed_parameter","message":"Provider refused a parameter"}}))).into_response();
                 }
                 if mode == "byte" && model == "balanced-model" {
                     return StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -217,11 +217,8 @@ async fn overflow_advances_only_to_members_with_room_and_rate_errors_are_not_ove
     let rate = fixture
         .send(json!({"input":"short","instructions":"rate"}), "rate")
         .await;
-    assert_eq!(rate.status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        rate.json::<Value>().await?["error"]["code"],
-        "routing_candidates_unavailable"
-    );
+    assert_eq!(rate.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(rate.json::<Value>().await?["error"]["code"], "unavailable");
     let before = fixture.models().len();
     let too_long = fixture
         .send(
@@ -252,7 +249,7 @@ async fn overflow_advances_only_to_members_with_room_and_rate_errors_are_not_ove
         .await;
     assert_eq!(
         invalid.json::<Value>().await?["error"]["code"],
-        "routing_upstream_rejected"
+        "malformed_parameter"
     );
     fixture.server.stop().await?;
     Ok(())

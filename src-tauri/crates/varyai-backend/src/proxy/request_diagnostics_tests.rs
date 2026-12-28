@@ -511,7 +511,7 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
         .json(&json!({"model": group_alias, "input": "synthetic-private-prompt-body"}))
         .send()
         .await?;
-    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
     let res = client
         .post(format!(
@@ -550,10 +550,10 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
             .iter()
             .any(|l| l.contains("[AgentDiag] HTTP_ERROR")
                 && l.contains("agent=codex")
-                && l.contains("status=502")
+                && l.contains("status=500")
                 && l.contains("upstream_status=500")
-                && l.contains("code=routing_candidates_unavailable")),
-        "missing codex 500->502 diag: {codex_lines:?}"
+                && l.contains("code=upstream_error")),
+        "missing upstream HTTP 500 diagnostic: {codex_lines:?}"
     );
     assert!(codex_lines.iter().any(|l| l.contains("agent=codex")
         && l.contains("status=400")

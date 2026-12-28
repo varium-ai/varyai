@@ -3086,6 +3086,13 @@ fn build_codex_proxy_error_response(
     if let ProxyError::DlpForward(error) = error {
         return Ok(error.into_codex_response());
     }
+    if matches!(
+        error,
+        ProxyError::ForwardFailed(_) | ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_)
+    ) {
+        let (status, code) = super::error::upstream_transport_failure(error);
+        return Ok(super::intent::error(status, code));
+    }
     let status = axum::http::StatusCode::from_u16(map_proxy_error_to_status(error))
         .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     let body = codex_proxy_error_json(&ctx.provider.name, &ctx.request_model, endpoint, error);
@@ -5627,20 +5634,47 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert!(responses_sse_to_response_value(sse).is_err());
     }
 
-    #[test]
-    fn codex_proxy_forward_error_includes_context_and_cause() {
-        let error = ProxyError::ForwardFailed("连接失败: dns lookup failed".to_string());
-        let body = codex_proxy_error_json("DeepSeek", "deepseek-chat", "/responses", &error);
+    #[tokio::test]
+    async fn codex_proxy_forward_error_uses_safe_transport_detail(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::{build_codex_proxy_error_response, AppType, RequestContext};
+        use serde_json::{json, Value};
 
-        let message = body["error"]["message"].as_str().unwrap();
-        assert!(message.contains("Vary AI local proxy failed"));
-        assert!(message.contains("DeepSeek"));
-        assert!(message.contains("deepseek-chat"));
-        assert!(message.contains("/responses"));
-        assert!(message.contains("dns lookup failed"));
-        assert_eq!(body["error"]["code"], "cc_switch_forward_failed");
-        assert_eq!(body["error"]["provider"], "DeepSeek");
-        assert_eq!(body["error"]["model"], "deepseek-chat");
+        let provider = crate::provider::Provider::with_id(
+            "fixture".into(),
+            "Fixture".into(),
+            Value::Null,
+            None,
+        );
+        let ctx = RequestContext::for_routed_target(
+            provider,
+            AppType::Codex,
+            "codex",
+            &json!({"model":"synthetic"}),
+            None,
+        );
+        for (error, status, code) in [
+            (
+                ProxyError::ForwardFailed("fixture-private-transport-detail".into()),
+                503,
+                "routing_upstream_connection_failed",
+            ),
+            (
+                ProxyError::Timeout("fixture-private-transport-detail".into()),
+                504,
+                "routing_upstream_timeout",
+            ),
+        ] {
+            let response = build_codex_proxy_error_response(&ctx, "/responses", &error)?;
+            assert_eq!(response.status().as_u16(), status);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            let body: Value = serde_json::from_slice(&body)?;
+            assert_eq!(body["error"]["code"], code);
+            assert!(!body
+                .to_string()
+                .contains("fixture-private-transport-detail"));
+        }
+        Ok(())
     }
 
     #[test]

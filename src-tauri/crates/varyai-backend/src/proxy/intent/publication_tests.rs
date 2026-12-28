@@ -1502,7 +1502,7 @@ async fn intent_routing_and_native_passthrough_record_sanitized_failures_in_prox
         .json(&json!({"model":failover_alias,"input":"hi","stream":false}))
         .send()
         .await?;
-    assert_eq!(resp_401.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(resp_401.status(), StatusCode::UNAUTHORIZED);
 
     // 2. Failover-then-succeed: candidate 1 returns 401, candidate 2 returns 200 -> only 1 200 row logged.
     second_rejects.store(false, Ordering::SeqCst);

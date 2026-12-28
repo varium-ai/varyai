@@ -53,10 +53,15 @@ async fn magpie_native_relay_uses_each_requests_credentials_without_a_binding() 
             } else {
                 StatusCode::UNAUTHORIZED
             };
+            let response_body = if status.is_success() {
+                body
+            } else {
+                Bytes::from_static(b"{ \"error\": \"Authentication required\" }\n")
+            };
             Response::builder()
                 .status(status)
                 .header("x-upstream-fixture", "preserved")
-                .body(Body::from(body))
+                .body(Body::from(response_body))
                 .expect("synthetic response")
         }
     });
@@ -108,7 +113,10 @@ async fn magpie_native_relay_uses_each_requests_credentials_without_a_binding() 
         .await?;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(response.headers()["x-upstream-fixture"], "preserved");
-    assert_eq!(response.bytes().await?, raw);
+    assert_eq!(
+        response.bytes().await?.as_ref(),
+        b"{ \"error\": \"Authentication required\" }\n"
+    );
     {
         let seen = seen.lock().expect("synthetic observations");
         assert_eq!(seen.len(), 4);

@@ -994,11 +994,10 @@ async fn desktop_electron_probe_keeps_authentication_and_real_upstream_failures(
         .json(&unavailable_probe)
         .send()
         .await?;
-    // The shared router sanitizes upstream rejection into its existing 502 response.
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        response.json::<Value>().await?["error"]["code"],
-        "routing_candidates_unavailable"
+        response.json::<Value>().await?["error"]["type"],
+        "permission_error"
     );
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())

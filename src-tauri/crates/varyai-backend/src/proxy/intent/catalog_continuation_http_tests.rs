@@ -16,6 +16,7 @@ use std::{
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+const REJECTION_BODY: &str = "{\"error\":{\"message\":\"Fixture request refused\"}}\n";
 
 struct Security(crate::proxy::security::SecurityRuntimeConfig);
 impl Drop for Security {
@@ -358,6 +359,17 @@ async fn exercise(protocol: Protocol, use_expiry: bool) -> TestResult {
                             let tx = tx.clone();
                             let count = count.clone();
                             async move {
+                                if body["metadata"]["reject_fixture"] == true {
+                                    return (
+                                        StatusCode::IM_A_TEAPOT,
+                                        [
+                                            (header::CONTENT_TYPE, "application/json"),
+                                            (header::RETRY_AFTER, "27"),
+                                        ],
+                                        REJECTION_BODY,
+                                    )
+                                        .into_response();
+                                }
                                 let call = format!(
                                     "synthetic-call-{}",
                                     count.fetch_add(1, Ordering::SeqCst)
@@ -582,6 +594,26 @@ async fn exercise(protocol: Protocol, use_expiry: bool) -> TestResult {
                 assert_eq!(sent["temperature"], case.body["temperature"]);
             }
             case.advance(protocol, &call)?;
+            if phase == 2 && !use_expiry {
+                let mut rejected_body = case.body.clone();
+                rejected_body["metadata"]["reject_fixture"] = json!(true);
+                let rejected = case
+                    .request(&client, port, protocol)
+                    .json(&rejected_body)
+                    .send()
+                    .await?;
+                assert_eq!(rejected.status(), StatusCode::IM_A_TEAPOT, "{}", case.app);
+                assert_eq!(
+                    rejected
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok()),
+                    Some("27"),
+                    "{}",
+                    case.app
+                );
+                assert_eq!(rejected.text().await?, REJECTION_BODY, "{}", case.app);
+            }
             if phase == 2 && !case.app.starts_with("codex-") {
                 let before = sends.load(Ordering::SeqCst);
                 let malformed = case

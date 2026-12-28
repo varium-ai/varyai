@@ -782,7 +782,7 @@ async fn m3_anthropic_local_finalizer_failure_uses_native_error_and_never_edits_
     // signed block, so it cannot be delivered: the status is server-class and the client
     // projection stays the generic processing failure with no fabricated DLP cause.
     assert!(
-        status == StatusCode::BAD_GATEWAY && !failed,
+        status == StatusCode::INTERNAL_SERVER_ERROR && !failed,
         "m3_immutable_output_was_not_safely_rejected: {status}"
     );
     let error: Value = serde_json::from_slice(&wire)?;

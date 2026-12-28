@@ -68,6 +68,141 @@ pub(super) fn menu(url: &str) -> Menu {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn deepseek_single_model_returns_final_protocol_rejection(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_deepseek_protocol_rejection(false).await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn deepseek_single_model_keeps_rejection_after_protocol_disconnect(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_deepseek_protocol_rejection(true).await
+}
+
+async fn assert_deepseek_protocol_rejection(
+    disconnect: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::{direct_id, prepare},
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    let _security = RoutingOnlySecurity::install();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let disconnect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let alternate_address = if disconnect {
+        disconnect_listener.local_addr()?
+    } else {
+        address
+    };
+    let (disconnect_sent, mut disconnect_seen) = tokio::sync::mpsc::unbounded_channel();
+    let broken = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut socket, _)) = disconnect_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            if socket.read(&mut buf).await.is_ok_and(|size| size > 0) {
+                let _ = disconnect_sent.send(());
+            }
+            let _ = socket.shutdown().await;
+        }
+    });
+    let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let upstream = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/*path",
+            post(move |uri: http::Uri, Json(body): Json<Value>| {
+                let sent = sent.clone();
+                async move {
+                    let path = uri.path().to_owned();
+                    let _ = sent.send((path.clone(), body["model"].clone()));
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [
+                            (header::CONTENT_TYPE, "text/plain"),
+                            (header::RETRY_AFTER, "29"),
+                        ],
+                        format!("Capacity limit at {path}\n"),
+                    )
+                }
+            }),
+        );
+        axum::serve(listener, app).await
+    });
+    let upstream_config: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1, "id": "one-model", "name": "Fixture", "revision": 1, "hasApiKey": false,
+        "source": {"kind": "api", "baseUrl": format!("http://{address}/v1"), "apiFormat": "openai_chat", "apiKey": "synthetic-key", "mode": "picked", "models": [{"model":"only-model"}], "catalog": [{"model":"only-model"}]},
+        "transport": {"endpoints": {"openai_chat":format!("http://{address}/v1"), "openai_responses":format!("http://{alternate_address}/v1"), "anthropic":format!("http://{alternate_address}")}, "fullUrl":false}
+    }))?;
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let menu = prepare(
+        manager,
+        vec![resolve_provider(&upstream_config)?],
+        vec![],
+        None,
+    )
+    .await?;
+    let alias = format!("vary-provider/{}", direct_id("one-model", "only-model"));
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "deepseek-harness".into(),
+        token: "synthetic-harness".into(),
+        model: alias.clone(),
+        model_map: Default::default(),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    runtime.set_global(menu, 0)?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        Arc::new(Database::memory()?),
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let response = reqwest::Client::builder().no_proxy().build()?
+        .post(format!("http://127.0.0.1:{}/connections/deepseek-harness/v1/chat/completions", info.port))
+        .bearer_auth("synthetic-harness")
+        .json(&json!({"model":alias,"messages":[{"role":"user","content":"Write a short reply"}],"stream":true}))
+        .send().await?;
+    if disconnect {
+        disconnect_seen.try_recv()?;
+    }
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "29");
+    let mut tried = Vec::new();
+    while let Ok((path, model)) = seen.try_recv() {
+        assert_eq!(model, "only-model");
+        tried.push(path);
+    }
+    assert_eq!(tried.len(), if disconnect { 1 } else { 3 });
+    assert_eq!(tried[0], "/v1/chat/completions");
+    if !disconnect {
+        assert!(tried.iter().any(|path| path == "/v1/responses"));
+        assert!(tried.iter().any(|path| path == "/v1/messages"));
+    }
+    let last = tried.last().ok_or("missing upstream request")?;
+    assert_eq!(
+        response.text().await?,
+        format!("Capacity limit at {last}\n")
+    );
+    server.stop().await?;
+    upstream.abort();
+    broken.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::services::{agent_connections::Receipt, intent_routing::menu::direct_id};
@@ -391,9 +526,11 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
     assert_eq!(denied_requests.load(Ordering::SeqCst), 0);
 
     fail_permitted.store(true, Ordering::SeqCst);
+    let agent_fail = send("deepseek-harness", &alias).await?;
+    assert_eq!(agent_fail.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
-        send("deepseek-harness", &alias).await?.status(),
-        StatusCode::BAD_GATEWAY
+        agent_fail.bytes().await?.as_ref(),
+        br#"{"error":{"message":"Synthetic failure"}}"#
     );
     assert_eq!(denied_requests.load(Ordering::SeqCst), 0);
     assert!(permitted_requests.load(Ordering::SeqCst) >= 3);
@@ -408,6 +545,10 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
         .send()
         .await?;
     assert_eq!(external_fail.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        external_fail.bytes().await?.as_ref(),
+        br#"{"error":{"message":"Synthetic failure"}}"#
+    );
     assert_eq!(denied_requests.load(Ordering::SeqCst), 0);
     policy.token_limit = Some(0);
     db.update_gateway_key(&key.key.id, policy.clone())?;
@@ -3359,7 +3500,7 @@ async fn codex_grok_chat_normalizes_tool_schema_patterns() -> Result<(), Box<dyn
 
 #[tokio::test]
 #[serial_test::serial]
-async fn codex_grok_chat_preserves_rejection_status_without_private_body(
+async fn codex_grok_chat_preserves_rejection_status_and_checks_private_body(
 ) -> Result<(), Box<dyn std::error::Error>> {
     codex_grok_chat_fixture(true, false).await
 }
@@ -3397,7 +3538,7 @@ async fn codex_grok_chat_fixture(
                 }
                 let _ = tx.send(body.clone()).await;
                 if reject {
-                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":{"message":"synthetic-private-upstream-echo"}})));
+                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error":{"message":"echoed fixture key synthetic-private-upstream-echo"}})));
                 }
                 if failover && body["model"] == "synthetic-rejected" {
                     return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":"synthetic-private-upstream-echo"}})));
@@ -3421,7 +3562,7 @@ async fn codex_grok_chat_fixture(
     let mut provider = Provider::with_id(
         "fixture".into(),
         "Synthetic Grok".into(),
-        json!({"env":{"ANTHROPIC_BASE_URL":format!("http://{address}"),"ANTHROPIC_API_KEY":"synthetic-upstream"}}),
+        json!({"env":{"ANTHROPIC_BASE_URL":format!("http://{address}"),"ANTHROPIC_API_KEY":"synthetic-private-upstream-echo"}}),
         None,
     );
     provider.meta = Some(ProviderMeta {
@@ -3486,7 +3627,7 @@ async fn codex_grok_chat_fixture(
             .ok_or("missing upstream request")?;
         if reject {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert!(text.contains("routing_upstream_rejected"));
+            assert!(text.contains("upstream_error_body_unavailable"));
             assert!(!text.contains("synthetic-private-upstream-echo"));
             assert!(!text.contains("routing_upstream_connection_failed"));
         } else {
@@ -5678,7 +5819,9 @@ async fn unreachable_converted_and_native_candidates_fail_over_in_order_without_
             .await?;
         let status = resp.status();
         let text = resp.text().await?;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "body={text}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "body={text}");
+        let body: Value = serde_json::from_str(&text)?;
+        assert_eq!(body["error"]["code"], "routing_upstream_connection_failed");
     }
 
     let rows = runtime.traces.snapshot();

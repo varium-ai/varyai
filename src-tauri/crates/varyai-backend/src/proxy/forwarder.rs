@@ -178,6 +178,23 @@ pub struct ForwardError {
     pub provider: Option<Provider>,
 }
 
+fn remember_forward_error(
+    previous: &mut Option<ProxyError>,
+    previous_provider: &mut Option<Provider>,
+    error: ProxyError,
+    provider: &Provider,
+) {
+    if !super::error::is_upstream_http_failure(&error)
+        && previous
+            .as_ref()
+            .is_some_and(super::error::is_upstream_http_failure)
+    {
+        return;
+    }
+    *previous = Some(error);
+    *previous_provider = Some(provider.clone());
+}
+
 /// 活跃连接 RAII guard
 ///
 /// 构造时把 `ProxyStatus.active_connections` +1；Drop 时在 tokio runtime 上调度
@@ -422,6 +439,9 @@ impl RequestForwarder {
         let is_provider_error = match &retry_err {
             ProxyError::Timeout(_) | ProxyError::ForwardFailed(_) => true,
             ProxyError::UpstreamError { status, .. } => *status >= 500,
+            ProxyError::SafeUpstream(error) => {
+                error.is_relayed_http() && error.status().is_server_error()
+            }
             _ => false,
         };
 
@@ -443,8 +463,7 @@ impl RequestForwarder {
                     provider.name, retry_err
                 ));
             }
-            *last_error = Some(retry_err);
-            *last_provider = Some(provider.clone());
+            remember_forward_error(last_error, last_provider, retry_err, provider);
             return None;
         }
 
@@ -1241,8 +1260,12 @@ impl RequestForwarder {
                             );
                             log::warn!("[{app_type_str}] [{log_code}] {log_message}");
 
-                            last_error = Some(e);
-                            last_provider = Some(provider.clone());
+                            remember_forward_error(
+                                &mut last_error,
+                                &mut last_provider,
+                                e,
+                                provider,
+                            );
                             // 继续尝试下一个供应商
                             continue;
                         }
@@ -3772,29 +3795,16 @@ impl RequestForwarder {
                 dlp_attempt,
             ))
         } else {
-            let status_code = status.as_u16();
-            // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
-            // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
-            // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
-            let encoding = get_content_encoding(response.headers());
-            let raw = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES).await?;
-            let decoded = match encoding {
-                Some(encoding) => {
-                    match decompress_body_with_limit(&encoding, &raw, MAX_RESPONSE_BODY_BYTES) {
-                        Ok(Some(decompressed)) => decompressed,
-                        // 不支持的编码 / 解压失败 / 解压后超限：退回（已有上限的）
-                        // 原始字节，尽量保留可读信息
-                        _ => raw.to_vec(),
-                    }
-                }
-                None => raw.to_vec(),
-            };
-            let body_text = String::from_utf8(decoded).ok();
-
-            Err(ProxyError::UpstreamError {
-                status: status_code,
-                body: body_text,
-            })
+            Err(ProxyError::SafeUpstream(
+                super::security::upstream_error::relay_http_error(
+                    response,
+                    &filtered_body,
+                    &provider.settings_config,
+                    &ordered_headers,
+                    &log_secrets,
+                )
+                .await,
+            ))
         }
     }
 
@@ -4157,6 +4167,12 @@ impl RequestForwarder {
                 400 | 405 | 406 | 413 | 414 | 415 | 422 | 501 => ErrorCategory::NonRetryable,
                 _ => ErrorCategory::Retryable,
             },
+            ProxyError::SafeUpstream(error) if error.is_relayed_http() => {
+                match error.status().as_u16() {
+                    400 | 405 | 406 | 413 | 414 | 415 | 422 | 501 => ErrorCategory::NonRetryable,
+                    _ => ErrorCategory::Retryable,
+                }
+            }
             // Provider 级配置/转换问题：换一个 Provider 可能就能成功
             ProxyError::ConfigError(_) => ErrorCategory::Retryable,
             ProxyError::TransformError(_) => ErrorCategory::Retryable,
@@ -4174,6 +4190,9 @@ impl RequestForwarder {
 fn extract_error_message(error: &ProxyError) -> Option<String> {
     match error {
         ProxyError::UpstreamError { body, .. } => body.clone(),
+        ProxyError::SafeUpstream(error) if error.is_relayed_http() => {
+            error.body_text().map(str::to_owned)
+        }
         _ => Some(error.to_string()),
     }
 }

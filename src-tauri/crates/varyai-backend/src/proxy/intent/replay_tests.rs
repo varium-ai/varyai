@@ -352,7 +352,7 @@ async fn codex_new_conversations_forward_optional_and_unobserved_state_intact(
         }
     }
     let unrelated = client.post(&url).bearer_auth(&token).json(&json!({"model":"vary-auto/synthetic-replay","synthetic_unrelated_error":true,"input":[{"type":"reasoning","encrypted_content":"synthetic-other-seal"}]})).send().await?;
-    assert_eq!(unrelated.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(unrelated.status(), StatusCode::CONFLICT);
     assert_eq!(
         seen.lock().map_err(|_| "synthetic capture poisoned")?.len(),
         before + 4,
@@ -949,7 +949,7 @@ async fn smart_group_pinned_continuations_keep_all_candidates_and_classification
         }))
         .send()
         .await?;
-    assert_eq!(codex_t3.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(codex_t3.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(easy_hits.load(Ordering::SeqCst), 0);
     assert_eq!(fallback_hits.load(Ordering::SeqCst), 0);
     assert!(hard_hits.load(Ordering::SeqCst) >= 7);
@@ -1524,7 +1524,7 @@ async fn unnamed_derived_conversations_do_not_poison_binding_on_ambiguous_failur
     let info = server.start().await?;
     let base = format!("http://127.0.0.1:{}", info.port);
 
-    // 1. Kimi (unnamed derived conversation): first request hits ambiguous TCP drop -> 502.
+    // 1. Kimi (unnamed derived conversation): first request hits ambiguous TCP drop -> 503.
     let kimi_r1 = client
         .post(format!("{base}/connections/kimi/v1/chat/completions"))
         .bearer_auth("synthetic-agent-token")
@@ -1534,7 +1534,7 @@ async fn unnamed_derived_conversations_do_not_poison_binding_on_ambiguous_failur
         }))
         .send()
         .await?;
-    assert_eq!(kimi_r1.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(kimi_r1.status(), StatusCode::SERVICE_UNAVAILABLE);
     runtime.flush_continuations().await;
 
     // Second Kimi request with the identical opening message must NOT be pinned to Target 0;
@@ -1562,7 +1562,7 @@ async fn unnamed_derived_conversations_do_not_poison_binding_on_ambiguous_failur
         .any(|s| s.kind == trace::Kind::Pinned));
 
     // 2. Claude (unnamed derived conversation): reset ambiguous drop counter so
-    // Request 1 hits an ambiguous TCP drop (-> 502), then Request 2 with the same
+    // Request 1 hits an ambiguous TCP drop (-> 503), then Request 2 with the same
     // opening prompt is NOT pinned and fails over cleanly to Target 1 (-> 200 OK).
     bad_calls.store(0, Ordering::SeqCst);
     let claude_r1 = client
@@ -1575,7 +1575,7 @@ async fn unnamed_derived_conversations_do_not_poison_binding_on_ambiguous_failur
         }))
         .send()
         .await?;
-    assert_eq!(claude_r1.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(claude_r1.status(), StatusCode::SERVICE_UNAVAILABLE);
     runtime.flush_continuations().await;
 
     let claude_r2 = client

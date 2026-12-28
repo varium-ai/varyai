@@ -236,7 +236,7 @@ pub(super) async fn handle(
     };
     let request = match request {
         Ok(req) => req,
-        Err(code) => return fail(StatusCode::BAD_GATEWAY, code),
+        Err(code) => return fail(StatusCode::SERVICE_UNAVAILABLE, code),
     };
     if menu
         .as_ref()
@@ -295,7 +295,15 @@ async fn send(
         header::ACCEPT_ENCODING,
         HeaderValue::from_static("identity"),
     );
+    let original = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     let request = request.headers(headers).body(bytes);
+    let (client, built) = request.build_split();
+    let built = match built {
+        Ok(built) => built,
+        Err(_) => return super::error(StatusCode::BAD_REQUEST, "routing_invalid_target"),
+    };
+    let outbound_headers = built.headers().clone();
+    let request = reqwest::RequestBuilder::from_parts(client, built);
     if let Some(diag) = diag {
         diag.record_attempt();
         diag.set_stage("upstream_send");
@@ -327,11 +335,15 @@ async fn send(
             ctx.latency_ms(),
             streaming,
         );
-        let mut response = super::error(status, "routing_upstream_rejected");
-        let mut headers = super::public_response_headers(upstream.headers());
-        headers.remove(header::CONTENT_TYPE);
-        response.headers_mut().extend(headers);
-        return response;
+        return super::super::security::upstream_error::relay_http_error(
+            ProxyResponse::Reqwest(upstream),
+            &original,
+            &ctx.provider.settings_config,
+            &outbound_headers,
+            &[],
+        )
+        .await
+        .to_response();
     }
     match process_response(
         ProxyResponse::Reqwest(upstream),
@@ -357,9 +369,9 @@ fn proxy_error(diag: Option<&RequestDiagnosticHandle>, err: ProxyError) -> Respo
     match err {
         ProxyError::DlpForward(error) => error.into_codex_response(),
         ProxyError::SafeUpstream(error) => error.to_response(),
-        _ => super::error(
-            StatusCode::BAD_GATEWAY,
-            "routing_upstream_connection_failed",
-        ),
+        _ => {
+            let (status, code) = super::super::error::upstream_transport_failure(&err);
+            super::error(status, code)
+        }
     }
 }

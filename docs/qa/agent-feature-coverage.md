@@ -1,5 +1,45 @@
 # Agent feature coverage
 
+## Initial upstream HTTP error forwarding (2026-12-28)
+
+The frontend app IDs, backend connection registries, proxy route table, and history-only Pi variant define this inventory. Managed inference routes use the same HTTP error handling on macOS and Windows. The client receives the final upstream HTTP rejection after routing finishes. Ordinary errors carry checked body bytes and safe headers. If the body cannot be checked, the client receives a fixed detail with the original status. Prepared reversible DLP requests keep their protected response projection. Vary AI surfaces the HTTP status and fixed diagnostic categories in its request records.
+
+| Agent | Entry points and adapters | Local synthetic verification on macOS ARM64 |
+| --- | --- | --- |
+| Claude Code CLI | Direct and routed Messages, native subscription | Shared Messages and reversible DLP HTTP error fixtures. Live subscription pending. |
+| Claude Desktop Code and Cowork | Desktop connection Messages | Desktop connection fixture preserves authentication failures and upstream status. Shared Messages response fixture. |
+| Codex CLI and Desktop | Responses, compact, official relay, standalone images and search | Direct error, routed Chat, official Responses and compact loopback fixtures. Standalone image/search routing exercised. Dedicated rejection fixtures for image/search remain pending. |
+| Gemini CLI and ACP | Direct and routed Gemini, native subscription | Shared Gemini HTTP error and protocol fallback fixtures. Separate ACP and live subscription validation pending. |
+| Grok Build CLI | Direct Chat and Responses, OAuth | Shared Chat/Responses and protected HTTP error fixtures. Live OAuth inference and renewal pending. |
+| OpenCode CLI and Desktop | Connected Chat and Responses | Shared routed protocol fixtures. Separate error fixture per client variant pending. |
+| OpenClaw CLI and Desktop | Connected Chat | Shared routed Chat fixtures. Separate error fixture per client variant pending. |
+| Hermes CLI and Desktop | Connected Chat and Messages | Shared routed Chat/Messages fixtures. Separate error fixture per client variant pending. |
+| Pi CLI | Scoped native Chat, Responses, Messages and Gemini | Dedicated relay tests cover four protocol paths, local policy errors and failure diagnostics. Dedicated ordinary error body checks across all four endpoints remain pending. |
+| WorkBuddy China Desktop and CLI | Connected Chat, native proxy and subscription | Dedicated routed 429 and Retry-After fixture plus WorkBuddy regional transport tests. Separate live and CLI validation pending. |
+| WorkBuddy international Desktop and CLI | Connected Chat, native proxy and subscription | Shared WorkBuddy route and regional transport tests. Dedicated international HTTP rejection and live subscription validation pending. |
+| Qoder Desktop and CLI | Custom provider, official native relay and shared routing | Custom gateway and dedicated relay fixtures cover safe 429 bytes and suppression of echoed tool input on an opaque native request. Installed native codec and live official relay pending. |
+| Doubao Work Desktop | Native inspection transport over CDP | Dedicated CDP fixture confirms a non-200 quota response continues in Chromium. Native account and desktop UI pending. |
+| TRAE China Desktop | Connection and provider relay | Dedicated delayed upstream HTTP rejection fixture exercises this edition. |
+| TRAE international Desktop | Connection and provider relay | Dedicated delayed upstream HTTP rejection fixture exercises this edition. |
+| Kimi Code CLI and Desktop | Connected Chat and Messages | Shared routed Chat/Messages fixtures. Separate error fixture per client variant pending. |
+| Qwen Code CLI | Connected Chat | Shared routed Chat fixture. Qwen CLI-specific validation pending. |
+| ZCode and companion CLI | Connected Responses and Chat | Shared routed Responses/Chat fixtures. Separate error fixture per client variant pending. |
+| DeepSeek Harness CLI and Desktop | Connected Chat with protocol fallback | Dedicated loopback fixture uses one model, one provider and three protocols. The final 429, Retry-After and body bytes reach the client. |
+| T3 Code Desktop | Connected Responses | Shared routed Responses fixture. T3 Desktop-specific validation pending. |
+| BosAgent legacy, China and international | Connected Chat | Shared routed Chat fixture. Edition-specific error fixtures pending. |
+| GLM legacy | Gateway route | Shared routed protocol fixtures. Legacy entry-point error fixture pending. |
+| oh-my-pi CLI | History only | No managed inference endpoint. |
+
+The connection-registry loopback matrix passed for Chat Completions, Responses, Messages and Gemini. It checks exact error bytes, status, and Retry-After for both streaming and nonstreaming requests. It also checks malformed requests and disabled connections. Other shared fixtures cover compressed bytes, oversized and sensitive bodies, and reversible DLP error handling. Installed-client validation is pending for every applicable row. Native subscriptions, Windows, Linux, Windows-to-WSL2 and remote CI remain unverified.
+
+Follow-up coverage uses the Agent inventory above. Shared routed entry points, including attached native adapters, use the same terminal transport handling for native and converted attempts on macOS and Windows. The client and request records use the last upstream HTTP rejection when one was received. Standalone relays and the Doubao Work CDP adapter handle a single upstream response. The macOS follow-up regressions reproduced the local 502 after a converted attempt and a same-protocol attempt disconnected before sending HTTP headers. Both now preserve the earlier HTTP rejection. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed again on the same toolchain. The final workspace run passed 4,814 backend tests with one ignored and 137 integration tests.
+
+Local checks ran on the working tree based on `d39fc89a2` with macOS 27.3.1 ARM64, Rust and Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed. The workspace run passed 4,813 backend tests with one ignored and 137 integration tests. Frontend type checking, formatting, the renderer build and 5,415 unit tests passed. The development helper checks and production dependency audit also passed.
+
+The Agent inventory above also covers local inference failures. Routed and direct inference preserve an actual upstream 502. When the proxy has no upstream HTTP rejection, the client receives 503 for a connection failure, 504 for a timeout, or 500 for local response processing. The request log records the returned status. Verification covers shared connections, generic forwarding, native Codex and Pi, and native DLP response projection. Doubao Work uses Chromium response handling. Installed-client and cross-platform checks are pending.
+
+On macOS ARM64, the working tree based on `d39fc89a2` passed Rust formatting, Cargo check, workspace Clippy, and the workspace test run with two test threads. That run passed 4,814 backend tests and 137 integration tests, with the installed Qoder SDK test ignored. Two native history-binding tests failed in the initial parallel run and passed both in isolation and in the two-thread workspace run. The routing tests verified preservation of an actual upstream 502 and of an earlier 429 after a transport disconnect.
+
 ## Source-by-source activity acceptance (2026-12-25)
 
 Compare each selected native conversation's tool names, order, safe display details, outcomes, media, and closing reply through the history renderer. The platform and edition inventory below applies to the shared display.

@@ -29,6 +29,7 @@
   "routing_upstream_channel_restricted": "The upstream subscription endpoint rejected this request because its channel policy only accepts approved clients.",
   "routing_upstream_invalid_parameters_rejected": "The upstream endpoint rejected the request parameters. Check that the conversation's tools use supported names and schemas.",
   "routing_upstream_connection_failed": "Failed to connect to the upstream provider. Check your network, local proxy settings, or provider endpoint.",
+  "routing_upstream_timeout": "The upstream provider did not respond in time.",
   "routing_upstream_rejected": "The upstream provider rejected this request. Check the provider status, quota, or logs in VaryAI.",
   "routing_upstream_response_invalid": "The upstream provider returned an invalid or unsupported response.",
   "routing_candidates_unavailable": "All candidate providers in this routing group failed or are unavailable.",

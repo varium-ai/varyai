@@ -4131,7 +4131,10 @@ fn reversible_restore_diagnostic_http_keeps_error_contract() {
     let ProxyError::DlpForward(error) = error else {
         panic!("expected isolated DLP error")
     };
-    assert_eq!(error.status_code(), axum::http::StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        error.status_code(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
     assert_eq!(error.error_type(), "server_error");
     assert_eq!(error.code(), "dlp_restore_failed");
     assert_eq!(

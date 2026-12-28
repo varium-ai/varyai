@@ -305,7 +305,7 @@ async fn codex_images_takeover_routes_standalone_requests() -> Result<(), Box<dy
             .send()
             .await?
             .status(),
-        StatusCode::BAD_GATEWAY
+        StatusCode::SERVICE_UNAVAILABLE
     );
     runtime.revoke(&temporary);
     assert_eq!(

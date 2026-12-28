@@ -191,12 +191,15 @@ through a generic Chat gateway. Native Chat passthrough and native Responses
 keep their existing strict behavior; use those supported native capabilities when
 strict enforcement is required.
 
-Intent routing preserves an explicit upstream rejection's HTTP status instead of
-labeling it a connection failure. Raw upstream error bodies remain private; only
-fixed rejection categories are returned for legacy errors (null required lists,
-regex/schema validation and tool-history pairing); no upstream text is included.
-Existing sanitized upstream errors retain their safe response path. Transport failures
-remain distinct, and ambiguous sends are not replayed at another account.
+When routing exhausts its configured attempts, the client receives the last
+upstream HTTP rejection, even if a later attempt disconnects or times out
+before receiving HTTP headers. Ordinary HTTP errors retain their status, checked body
+bytes, and safe end-to-end headers, including `Retry-After`. Diagnostics record
+fixed categories without the body. If the body cannot be checked or contains
+private data, the proxy keeps the status and returns a fixed error detail.
+Prepared DLP requests use their existing protected response projection. A local
+transport error uses HTTP 503 for connection failures and HTTP 504 for timeouts when no upstream HTTP rejection was received.
+Local policy failures retain their own error responses.
 
 Converted and forwarded call rejection logs, as well as request conversion
 failures (`Conversion rejected: ... reason=<fixed-snake-case-label>`), emit

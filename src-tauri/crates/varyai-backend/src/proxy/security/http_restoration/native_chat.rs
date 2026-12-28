@@ -1395,7 +1395,7 @@ impl DlpPreparedAttempt {
     /// because the upstream already answered; the client projection stays generic, with
     /// no fabricated DLP cause.
     fn native_restore_error_response(protocol: Option<Protocol>) -> Response {
-        let mut response = if protocol == Some(Protocol::Anthropic) {
+        if protocol == Some(Protocol::Anthropic) {
             DlpForwardError::RestoreFailedAt(RestoreStage::ResponseProcessing)
                 .into_app_response(&AppType::Claude)
         } else if protocol == Some(Protocol::Gemini) {
@@ -1406,11 +1406,7 @@ impl DlpPreparedAttempt {
                 RestoreError::RestoreFailed,
                 RestoreStage::ResponseProcessing,
             )
-        };
-        if matches!(protocol, Some(Protocol::Anthropic) | Some(Protocol::Gemini)) {
-            *response.status_mut() = StatusCode::BAD_GATEWAY;
         }
-        response
     }
 
     fn record_failed_verification(&self, stage: RestoreStage) {
