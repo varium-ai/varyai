@@ -534,6 +534,7 @@ pub(in crate::history) fn gemini_card(
             .extension()
             .is_some_and(|e| e == "jsonl"),
         &mut parsed,
+        false,
     )
     .ok()?;
     Some((parsed.title, model))

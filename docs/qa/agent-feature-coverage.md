@@ -52,6 +52,41 @@ The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) cov
 
 The replay kept the existing filename in the reply, omitted its preview, and resolved one preview from the matching Kimi write. The regression also covers failed and mismatched receipts, traversal, a later mention, and a file that changed after the write. The local history suite and transcript regressions passed. The workspace run encountered a separate gateway status assertion (502 received, 401 expected) while proxy changes were in progress.
 
+## Conversation activity disclosures (2026-12-28)
+
+On macOS and Windows, the shared transcript provides a disclosure for every structured tool entry. Thinking markers explain when details are unavailable. Gemini adds activity from its persisted message records. Existing history grants govern access.
+
+| Agent ID | Entry points and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Claude Code CLI JSONL | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `claude-desktop` | Desktop Code and Cowork journals and indexes | Structured steps | Renderer fixture passed. Native UI pending. |
+| `codex` | CLI and Desktop rollout JSONL | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `gemini` | Gemini CLI and ACP journals, legacy JSON and current JSONL | Structured calls, outcomes, and thinking markers | JSON and JSONL fixtures passed. Native UI pending. |
+| `grokbuild` | Grok Build CLI journal | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `opencode` | CLI and Desktop SQLite/file branches | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `openclaw` | CLI/Desktop JSONL and SQLite | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `hermes` | CLI/Desktop JSONL, exports and SQLite | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `pi` | CLI branch journal | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `workbuddy` | China Desktop/CLI journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `workbuddy-ai` | International Desktop/CLI journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `qoder` | Desktop and CLI transcripts, China and international | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `doubaowork` | Desktop local trajectory and account bridge | Structured steps and file reads | Renderer fixture passed. Native UI pending. |
+| `trae` | China Desktop native bridge | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `trae-intl` | International Desktop native bridge | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `kimi` | CLI/Desktop main wire journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `qwen` | CLI active-branch journals | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `zcode` | Desktop and companion CLI SQLite activity | Structured steps | Renderer fixture passed. Native UI pending. |
+| `deepseek-harness` | Desktop/CLI versioned and compressed journals | Structured steps | Renderer fixture passed. Native UI pending. |
+| `t3code` | Desktop SQLite messages and run activity | Structured steps | Renderer fixture passed. Native UI pending. |
+| `bosagent` | Legacy, China and international journals | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `glm` | Gateway-only legacy identity | Gateway history | Inventory only |
+
+The history-only oh-my-pi CLI uses the Pi-style journal adapter and passed the renderer fixture. Native UI comparison is pending. The shared disclosure uses validated metadata and preserves recorded outcomes.
+
+On macOS 27.3.1 ARM64, Computer Use verified the Chinese Gemini and WorkBuddy renderer examples in Chrome with synthetic data. The activity list and tool details expanded, and the final reply stayed visible when the list collapsed. Read-only inspection of the local Gemini journals confirmed persisted tool calls and thought records. Comparison with each original client and native Windows acceptance remain pending. Raw reasoning is represented by a presence marker.
+
+The working tree based on d39fc89a2 passed type checking, the renderer build, formatting, 5,415 frontend tests, Cargo check, workspace Clippy, and workspace tests with Node 24.11.0, pnpm 10.12.3, and Cargo 1.98.1. The workspace run passed 451 session-history tests with six opt-in tests skipped.
+
 ## Source-by-source activity acceptance (2026-12-25)
 
 Compare each selected native conversation's tool names, order, safe display details, outcomes, media, and closing reply through the history renderer. The platform and edition inventory below applies to the shared display.

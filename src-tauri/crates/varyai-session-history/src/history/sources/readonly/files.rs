@@ -245,10 +245,11 @@ pub(super) fn gemini_metadata(
     id: &str,
     journal: bool,
     parsed: &mut native::Parsed,
+    include_activity: bool,
 ) -> Result<Option<String>> {
     if journal {
         let rows = gemini::read_journal(buf, id, parsed)?;
-        Ok(gemini::messages(rows.values(), parsed))
+        Ok(gemini::messages(rows.values(), parsed, include_activity))
     } else {
         let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
         if field(&doc, "sessionId") != Some(id) {
@@ -257,7 +258,7 @@ pub(super) fn gemini_metadata(
         parsed.title = label(field(&doc, "summary"));
         let rows = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
         parsed.countable_history &= rows.len() <= MAX_RECORDS;
-        Ok(gemini::messages(rows.iter(), parsed))
+        Ok(gemini::messages(rows.iter(), parsed, include_activity))
     }
 }
 
@@ -349,7 +350,7 @@ pub(super) fn summary(
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
         let mut parsed = native::Parsed::empty(false, None);
         let model = if whole {
-            gemini_metadata(&buf, &id, journal, &mut parsed)?
+            gemini_metadata(&buf, &id, journal, &mut parsed, false)?
         } else {
             None
         };
@@ -1485,7 +1486,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             .extension()
             .is_some_and(|ext| ext == "jsonl");
         if whole {
-            gemini_metadata(&buf, &file.id, journal, &mut parsed)?;
+            gemini_metadata(&buf, &file.id, journal, &mut parsed, true)?;
         } else {
             let id = if journal {
                 gemini::journal_id(&buf, false)?

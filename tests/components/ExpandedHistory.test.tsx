@@ -147,8 +147,18 @@ it.each(inventory)(
     fireEvent.click(summary);
     expect(groups[0].open).toBe(true);
     expect(groups[0]).toHaveTextContent("Thinking");
+    expect(groups[0]).toHaveTextContent("No thinking details available");
     expect(groups[0]).toHaveTextContent("Read");
     expect(groups[0]).toHaveTextContent("failed");
+    const operation = groups[0].querySelector<HTMLDetailsElement>(
+      "details.history-operation",
+    )!;
+    expect(operation.open).toBe(false);
+    fireEvent.click(operation.querySelector("summary")!);
+    expect(operation.open).toBe(true);
+    expect(
+      operation.querySelector(".history-operation-body"),
+    ).toHaveTextContent("No additional details available");
     expect(groups[1].open).toBe(false);
     fireEvent.click(summary);
     expect(groups[0].open).toBe(false);
