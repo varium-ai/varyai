@@ -1985,6 +1985,92 @@ fn kimi_session_images_keep_upload_and_successful_media_results_in_order() {
 }
 
 #[test]
+fn kimi_previews_the_confirmed_write_and_leaves_existing_files_as_text() {
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let cwd = root.join("project");
+    let svg = r#"<svg><circle r="4"/></svg>"#;
+    let other = r#"<svg><rect width="2" height="2"/></svg>"#;
+    for name in ["owned.svg", "failed.svg", "unmatched.svg", "unrelated.svg"] {
+        fixture(&cwd, name, svg);
+    }
+    fixture(&cwd, "existing.svg", other);
+    fixture(&root, "outside.svg", svg);
+    fixture(
+        &root,
+        "sessions/w/s/state.json",
+        json!({"sessionId":"s","workDir":cwd}).to_string(),
+    );
+    let event = |event| json!({"type":"context.append_loop_event","agentId":"main","event":event});
+    let call = |id, name, path| {
+        event(
+            json!({"type":"tool.call","name":name,"uuid":id,"toolCallId":id,"args":{"path":path,"content":svg}}),
+        )
+    };
+    let result = |id, parent, path, failed: Option<bool>| {
+        let mut outcome = json!({"output":format!("Wrote {} bytes to {path}",svg.len())});
+        if let Some(failed) = failed {
+            outcome["isError"] = json!(failed);
+        }
+        event(json!({"type":"tool.result","toolCallId":id,"parentUuid":parent,"result":outcome}))
+    };
+    let reply = "Created `owned.svg`. Left `existing.svg` unchanged. Also mentioned `failed.svg` and `unmatched.svg`.";
+    let rows = [
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":"Create an image"}),
+        call("read", "Read", "existing.svg"),
+        result("read", "read", "existing.svg", Some(false)),
+        call("ok", "Write", "owned.svg"),
+        result("ok", "ok", "owned.svg", None),
+        call("failed", "Write", "failed.svg"),
+        result("failed", "failed", "failed.svg", Some(true)),
+        call("unmatched", "Write", "unmatched.svg"),
+        result("unmatched", "other", "unmatched.svg", Some(false)),
+        call("mismatch", "Write", "unrelated.svg"),
+        result("mismatch", "mismatch", "other.svg", Some(false)),
+        call("outside", "Write", "../outside.svg"),
+        result("outside", "outside", "../outside.svg", Some(false)),
+        event(json!({"type":"content.part","part":{"type":"text","text":reply}})),
+        json!({"type":"turn.steer","origin":{"kind":"user"},"input":"Describe the previous file"}),
+        event(
+            json!({"type":"content.part","part":{"type":"text","text":"The file was `owned.svg`."}}),
+        ),
+    ];
+    fixture(
+        &root,
+        "sessions/w/s/agents/main/wire.jsonl",
+        rows.map(|row| row.to_string()).join("\n"),
+    );
+    let rows = entries(Agent::Kimi, &root, &home).unwrap().0;
+    let (parsed, _) = load(Agent::Kimi, &root, &home, &rows[0], None).unwrap();
+    let project = || {
+        images::messages_with_assistant_roots(
+            parsed.turns.iter().cloned(),
+            std::slice::from_ref(&root),
+            Some(&cwd),
+            std::slice::from_ref(&cwd),
+        )
+    };
+    let messages = project();
+    let preview = svg::sanitize_visualize_svg(svg).unwrap();
+    assert_eq!(messages.iter().map(|m| m.images).sum::<usize>(), 1);
+    assert_eq!(
+        messages
+            .iter()
+            .find(|m| m.text == reply)
+            .unwrap()
+            .image_urls,
+        [preview]
+    );
+    assert_eq!(messages.last().unwrap().images, 0);
+
+    fixture(&cwd, "owned.svg", other);
+    assert!(project().iter().all(|m| m.image_urls.is_empty()));
+}
+
+#[test]
 fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

@@ -91,6 +91,15 @@ fn push_files(parsed: &mut native::Parsed, files: Vec<Attachment>, row: &Value) 
 pub(super) struct Kimi {
     media: PathBuf,
     reads: HashMap<String, (String, usize)>,
+    writes: HashMap<String, KimiWrite>,
+    delivered: Vec<Attachment>,
+    turn_start: usize,
+}
+
+struct KimiWrite {
+    parent: String,
+    receipt: String,
+    attachment: Attachment,
 }
 
 impl Kimi {
@@ -103,7 +112,58 @@ impl Kimi {
         Ok(Self {
             media: session.join("media"),
             reads: HashMap::new(),
+            writes: HashMap::new(),
+            delivered: Vec::new(),
+            turn_start: 0,
         })
+    }
+
+    fn record_write(&mut self, parsed: &native::Parsed, event: &Value, id: &str) {
+        let Some((path, content)) =
+            field(&event["args"], "path").zip(field(&event["args"], "content"))
+        else {
+            return;
+        };
+        let Some(parent) = field(event, "uuid").filter(|s| !s.is_empty() && s.len() <= 256) else {
+            return;
+        };
+        let Some(attachment) = parsed
+            .cwd
+            .as_deref()
+            .and_then(|cwd| images::project_svg_write(Path::new(cwd), path, content))
+        else {
+            return;
+        };
+        self.writes.insert(
+            id.to_owned(),
+            KimiWrite {
+                parent: parent.to_owned(),
+                receipt: format!("Wrote {} bytes to {path}", content.len()),
+                attachment,
+            },
+        );
+    }
+
+    fn flush_writes(&mut self, parsed: &mut native::Parsed) {
+        self.writes.clear();
+        if self.delivered.is_empty() {
+            return;
+        }
+        let reply = parsed
+            .turns
+            .get_mut(self.turn_start..)
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|turn| turn.role == "assistant" && !turn.text.trim().is_empty());
+        if let Some(reply) = reply {
+            reply.attachments.append(&mut self.delivered);
+        } else {
+            let mut turn = Turn::text("assistant", "", "");
+            turn.attachments = std::mem::take(&mut self.delivered);
+            parsed.turns.push(turn);
+        }
+        parsed.complete = false;
     }
 
     pub(super) fn message(
@@ -115,11 +175,15 @@ impl Kimi {
     ) {
         if role == "user" {
             self.reads.clear();
+            self.flush_writes(parsed);
         }
         if let Some(parts) = content.as_array() {
             self.parts(parsed, role, parts, at, None);
         } else {
             message(parsed, Some(role), content, at);
+        }
+        if role == "user" {
+            self.turn_start = parsed.turns.len();
         }
     }
 
@@ -186,11 +250,16 @@ impl Kimi {
             );
             return;
         }
-        let Some(id) = field(event, "toolCallId").filter(|id| !id.is_empty()) else {
+        let Some(id) = field(event, "toolCallId").filter(|id| !id.is_empty() && id.len() <= 256)
+        else {
             return;
         };
         if event["type"] == "tool.call" {
             self.reads.remove(id);
+            self.writes.remove(id);
+            if event["name"] == "Write" && self.writes.len() + self.delivered.len() < 16 {
+                self.record_write(parsed, event, id);
+            }
             if event["name"] == "ReadMediaFile" {
                 if let Some(uuid) = field(event, "uuid").filter(|s| !s.is_empty()) {
                     // Concurrent reads can complete in reverse order. Kimi displays
@@ -201,10 +270,20 @@ impl Kimi {
                 }
             }
         } else if event["type"] == "tool.result" {
+            let result = &event["result"];
+            if let Some(write) = self.writes.remove(id) {
+                if event["parentUuid"] == write.parent
+                    && visible(result)
+                    && (result["isError"].is_null() || result["isError"] == false)
+                    && field(result, "output") == Some(write.receipt.as_str())
+                {
+                    self.delivered.push(write.attachment);
+                }
+                return;
+            }
             let Some((parent, slot)) = self.reads.remove(id) else {
                 return;
             };
-            let result = &event["result"];
             if event["parentUuid"] != parent || !visible(result) || result["isError"] != false {
                 return;
             }
@@ -214,7 +293,8 @@ impl Kimi {
         }
     }
 
-    pub(super) fn finish(self, parsed: &mut native::Parsed) {
+    pub(super) fn finish(mut self, parsed: &mut native::Parsed) {
+        self.flush_writes(parsed);
         // Remove unfilled slots only after all result indices have been consumed.
         parsed.turns.retain(|turn| {
             !turn.steps.is_empty()

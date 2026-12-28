@@ -40,6 +40,18 @@ The Agent inventory above also covers local inference failures. Routed and direc
 
 On macOS ARM64, the working tree based on `d39fc89a2` passed Rust formatting, Cargo check, workspace Clippy, and the workspace test run with two test threads. That run passed 4,814 backend tests and 137 integration tests, with the installed Qoder SDK test ignored. Two native history-binding tests failed in the initial parallel run and passed both in isolation and in the two-thread workspace run. The routing tests verified preservation of an actual upstream 502 and of an earlier 429 after a transport disconnect.
 
+## Project image mentions and Kimi write receipts (2026-12-28)
+
+The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers the frontend and backend Agent inventories, both desktop and CLI variants, and edition-specific native readers on macOS and Windows. Each native reader uses the shared rule that a filename in inline code stays text. Explicit Markdown images, image links, and native attachments retain their projection rules. GLM uses gateway history.
+
+| Entry points | Projection | Verification |
+| --- | --- | --- |
+| Kimi Code Desktop and CLI | The main journal supplies a matching write receipt for a workspace SVG. The preview resolves the recorded path and checks the file against the recorded bytes. | Read-only replay of the reported macOS journal passed. Installed build and Windows acceptance pending. |
+| Claude Code, Claude Desktop Code and Cowork, Codex CLI and Desktop, Gemini CLI and ACP, Grok Build, OpenCode CLI and Desktop, OpenClaw, Hermes, Pi, oh-my-pi | Shared Markdown projection and source-specific native attachments | Shared projection regression passed. Native comparisons pending. |
+| WorkBuddy China and International, Qoder Desktop and CLI, Doubao Work, both TRAE editions, Qwen, ZCode, DeepSeek Harness, T3 Code, and all BosAgent editions | Shared Markdown projection and source-specific native attachments. Doubao account history also uses the shared parser. | Shared projection regression passed. Native comparisons pending. |
+
+The replay kept the existing filename in the reply, omitted its preview, and resolved one preview from the matching Kimi write. The regression also covers failed and mismatched receipts, traversal, a later mention, and a file that changed after the write. The local history suite and transcript regressions passed. The workspace run encountered a separate gateway status assertion (502 received, 401 expected) while proxy changes were in progress.
+
 ## Source-by-source activity acceptance (2026-12-25)
 
 Compare each selected native conversation's tool names, order, safe display details, outcomes, media, and closing reply through the history renderer. The platform and edition inventory below applies to the shared display.
