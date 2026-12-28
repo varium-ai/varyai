@@ -4756,6 +4756,8 @@ Local verification covered the working tree over `6558a8c2a` on macOS 27.3.1 ARM
 
 The CI helper suites and production dependency audit passed before submission. The installed Qoder codec test is opt-in and was skipped.
 
+Linux and Windows CI on `50855c6cb` reported Rust 1.101's collapsible-match lint in the click dispatcher. The follow-up uses the existing warning as the error fallback. Formatting, Cargo check, workspace Clippy, Windows-target Clippy and all six tray-related unit tests passed locally after this change.
+
 ## Tray Usage (macOS and Windows)
 
 For every Agent and ledger adapter in the table below, the tray header refresh

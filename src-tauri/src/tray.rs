@@ -94,11 +94,8 @@ fn click_action(event: &TrayIconEvent) -> Option<ClickAction> {
 
 pub(crate) fn handle_tray_icon_event(tray: &TrayIcon, event: TrayIconEvent) {
     match click_action(&event) {
-        Some(ClickAction::TogglePanel) => {
-            if crate::tray_panel::toggle(tray.app_handle()).is_err() {
-                log::warn!("Unable to open tray panel");
-            }
-        }
+        Some(ClickAction::TogglePanel) => crate::tray_panel::toggle(tray.app_handle())
+            .unwrap_or_else(|_| log::warn!("Unable to open tray panel")),
         #[cfg(target_os = "macos")]
         Some(ClickAction::ShowMenu) => {
             let tray = tray.clone();
