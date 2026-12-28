@@ -4742,6 +4742,20 @@ gateway menu fixture exercised its four protocol examples. See the
 [UI visual consistency verification](ui-visual-consistency.md) for computed
 styles, color measurements and browser coverage.
 
+## Tray mouse buttons (2026-12-28)
+
+Pre-implementation inventory checked against frontend APP_IDS and both backend connection registries. The Vary AI tray icon opens one shared panel for all entries. macOS uses an AppKit status item and nonactivating panel. Windows uses the notification-area icon and tray window. Agent adapters and requests are outside the tray input path.
+
+| Agent entries | Panel entry and adapter | Runtime, UI and planned verification |
+| --- | --- | --- |
+| Claude Code CLI and Claude Desktop Code/Cowork; Codex CLI/Desktop; Gemini CLI/ACP; Grok Build CLI; OpenCode CLI/Desktop; OpenClaw; Hermes CLI/Desktop; Pi CLI; external oh-my-pi | Shared native tray icon, then Agent tab | Verify left-click panel and right-click native menu with the shared button regression. Retain the selected tab and existing Agent rows. |
+| WorkBuddy China Desktop/CLI and WorkBuddy AI international Desktop/CLI; Qoder Desktop/CLI; Doubao Work; TRAE China and international; Kimi Code Desktop/CLI; Qwen Code CLI; ZCode Desktop/CLI; DeepSeek Harness; T3 Code; BosAgent legacy/China/international | Same icon and Agent tab with each registered edition's existing UI | Exercise the same click contract on macOS and Windows, including menu refresh and repeated left clicks. |
+| GLM | Gateway-only usage visible in applicable tray views | Verify the shared menu and viewer entry without a native Agent row. |
+
+Local verification covered the working tree over `6558a8c2a` on macOS 27.3.1 ARM64 with Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. The click dispatch regression, isolated macOS webview activation fixture, Windows MSVC cross-check, renderer type check, build, formatting and 5,417 unit tests passed. Rust formatting, check, strict workspace Clippy, library tests and the full workspace retry passed, including 137 integration tests. The first workspace run reported a Codex CLI WSL fixture exit mismatch. The fixture passed in isolation and the workspace retry passed. Live tray clicks in the installed macOS and Windows clients remain pending.
+
+The CI helper suites and production dependency audit passed before submission. The installed Qoder codec test is opt-in and was skipped.
+
 ## Tray Usage (macOS and Windows)
 
 For every Agent and ledger adapter in the table below, the tray header refresh

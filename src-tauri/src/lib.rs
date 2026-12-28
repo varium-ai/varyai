@@ -79,7 +79,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::tray::{TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
 use tauri::RunEvent;
 use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
@@ -237,24 +237,8 @@ fn handle_deeplink_url(
 
 /// 更新托盘菜单的Tauri命令
 #[tauri::command]
-async fn update_tray_menu(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<bool, String> {
-    match tray::create_tray_menu(&app, state.inner()) {
-        Ok(new_menu) => {
-            if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
-                tray.set_menu(Some(new_menu))
-                    .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        Err(err) => {
-            log::error!("创建托盘菜单失败: {err}");
-            Ok(false)
-        }
-    }
+async fn update_tray_menu(app: tauri::AppHandle) -> Result<bool, String> {
+    tray::update_native_menu(&app).map_err(|error| error.to_string())
 }
 
 macro_rules! invoke_command_name {
@@ -1467,29 +1451,19 @@ pub fn run() {
 
             // 创建动态托盘菜单
             app.manage(tray_panel::PanelState::default());
-            let menu = tray::create_tray_menu(app.handle(), &app_state)?;
 
             // 构建托盘
             let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
                 .tooltip("Vary AI") // 鼠标悬停提示
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(
-                        event,
-                        TrayIconEvent::Click {
-                            button: tauri::tray::MouseButton::Left,
-                            button_state: tauri::tray::MouseButtonState::Up,
-                            ..
-                        }
-                    ) && tray_panel::toggle(tray.app_handle()).is_err()
-                    {
-                        log::warn!("Unable to open tray panel");
-                    }
-                })
-                .menu(&menu)
+                .on_tray_icon_event(tray::handle_tray_icon_event)
                 .on_menu_event(|app, event| {
                     tray::handle_tray_menu_event(app, &event.id.0);
                 })
                 .show_menu_on_left_click(false);
+            #[cfg(not(target_os = "macos"))]
+            {
+                tray_builder = tray_builder.menu(&tray::create_tray_menu(app.handle())?);
+            }
 
             #[cfg(target_os = "macos")]
             {
@@ -1642,13 +1616,9 @@ pub fn run() {
                 varyai_session_history::history::redactions::settle,
             );
             varyai_backend::tray_hooks::register_tray_hooks(
-                |app, app_state| {
-                    if let Ok(new_menu) = crate::tray::create_tray_menu(app, app_state) {
-                        if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
-                            if let Err(e) = tray.set_menu(Some(new_menu)) {
-                                log::error!("[Failover] 更新托盘菜单失败: {e}");
-                            }
-                        }
+                |app, _| {
+                    if crate::tray::update_native_menu(app).is_err() {
+                        log::warn!("Unable to refresh tray menu after failover");
                     }
                 },
                 crate::tray::update_security_audit_icon,

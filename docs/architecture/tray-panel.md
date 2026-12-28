@@ -137,9 +137,12 @@ every candidate is unsupported, show the normal empty state. Closing the active
 quota tab stops its polling. These changes align discovery and list presentation;
 they do not add Magpie's configurable Balance URL or Auto-detect editor controls.
 
-The native context menu contains Open quick panel, Open main window, Official
-website and Quit, with one separator before Quit. It does not expose a
-lightweight-mode toggle in any supported language.
+Left-click the Vary AI icon in the macOS menu bar or Windows notification area
+to open the quick panel. A second left click on the icon closes the panel.
+Right-click the icon for the native menu, with Open quick panel, Open main
+window, Official website and Quit. On macOS, the menu is attached to the status
+item only while it is being displayed. On Windows, the notification area opens
+the menu directly.
 
 Treat this surface as a quick panel: use a compact segmented tab control and
 uniform Agent rows with an icon, name, current model and disclosure button.

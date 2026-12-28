@@ -2,6 +2,7 @@
 use crate::{error::AppError, store::AppState};
 use tauri::{
     menu::{Menu, MenuBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent},
     Emitter, Manager,
 };
 use tauri_plugin_opener::OpenerExt;
@@ -15,10 +16,7 @@ fn language() -> String {
         .unwrap_or_else(|| "en".into())
 }
 
-pub fn create_tray_menu(
-    app: &tauri::AppHandle,
-    _state: &AppState,
-) -> Result<Menu<tauri::Wry>, AppError> {
+pub(crate) fn create_tray_menu(app: &tauri::AppHandle) -> Result<Menu<tauri::Wry>, AppError> {
     let lang = language().to_lowercase();
     let labels = if lang.starts_with("zh-tw") || lang.starts_with("zh-hk") || lang.contains("hant")
     {
@@ -51,17 +49,100 @@ pub fn create_tray_menu(
 }
 
 pub fn refresh_tray_menu(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        if let (Ok(menu), Some(tray)) = (
-            create_tray_menu(app, state.inner()),
-            app.tray_by_id(TRAY_ID),
-        ) {
-            if tray.set_menu(Some(menu)).is_err() {
-                log::warn!("Unable to refresh tray menu");
-            }
-        }
+    if app.try_state::<AppState>().is_some() && update_native_menu(app).is_err() {
+        log::warn!("Unable to refresh tray menu");
     }
     schedule_tray_refresh(app);
+}
+
+pub(crate) fn update_native_menu(app: &tauri::AppHandle) -> Result<bool, AppError> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(false);
+    };
+    // macOS builds the menu on demand in the current language.
+    #[cfg(not(target_os = "macos"))]
+    tray.set_menu(Some(create_tray_menu(app)?))
+        .map_err(|_| AppError::Message("Unable to refresh tray menu".into()))?;
+    #[cfg(target_os = "macos")]
+    let _ = tray;
+    Ok(true)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClickAction {
+    TogglePanel,
+    #[cfg(target_os = "macos")]
+    ShowMenu,
+}
+
+fn click_action(event: &TrayIconEvent) -> Option<ClickAction> {
+    match event {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Some(ClickAction::TogglePanel),
+        #[cfg(target_os = "macos")]
+        TrayIconEvent::Click {
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Down,
+            ..
+        } => Some(ClickAction::ShowMenu),
+        _ => None,
+    }
+}
+
+pub(crate) fn handle_tray_icon_event(tray: &TrayIcon, event: TrayIconEvent) {
+    match click_action(&event) {
+        Some(ClickAction::TogglePanel) => {
+            if crate::tray_panel::toggle(tray.app_handle()).is_err() {
+                log::warn!("Unable to open tray panel");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Some(ClickAction::ShowMenu) => {
+            let tray = tray.clone();
+            let app = tray.app_handle().clone();
+            // Leave Tauri's tray event callback before tracking a native menu.
+            tauri::async_runtime::spawn(async move {
+                if app
+                    .run_on_main_thread(move || {
+                        if show_native_menu(&tray).is_err() {
+                            log::warn!("Unable to open tray menu");
+                        }
+                    })
+                    .is_err()
+                {
+                    log::warn!("Unable to schedule tray menu");
+                }
+            });
+        }
+        None => {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_native_menu(tray: &TrayIcon) -> Result<(), AppError> {
+    tray.set_menu(Some(create_tray_menu(tray.app_handle())?))
+        .map_err(|_| AppError::Message("Unable to prepare tray menu".into()))?;
+    let shown = tray.with_inner_tray_icon(|inner| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(button) = inner.ns_status_item().and_then(|item| item.button(mtm)) else {
+            return false;
+        };
+        // SAFETY: The status button is retained and is used on the AppKit thread.
+        unsafe { button.performClick(None) };
+        true
+    });
+    // Leaving a menu attached lets AppKit handle a subsequent primary click.
+    tray.set_menu(None::<Menu<tauri::Wry>>)
+        .map_err(|_| AppError::Message("Unable to detach tray menu".into()))?;
+    match shown {
+        Ok(true) => Ok(()),
+        _ => Err(AppError::Message("Unable to show tray menu".into())),
+    }
 }
 
 pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
@@ -166,5 +247,46 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
         }) {
             log::warn!("恢复 Dock 图标失败: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::{PhysicalPosition, PhysicalSize, Rect};
+
+    #[test]
+    fn tray_clicks_select_the_panel_or_the_native_menu_once() {
+        let click = |button, button_state| TrayIconEvent::Click {
+            id: TRAY_ID.into(),
+            position: PhysicalPosition::new(10.0, 10.0),
+            rect: Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(20, 20).into(),
+            },
+            button,
+            button_state,
+        };
+        assert_eq!(
+            click_action(&click(MouseButton::Left, MouseButtonState::Up)),
+            Some(ClickAction::TogglePanel)
+        );
+        assert_eq!(
+            click_action(&click(MouseButton::Left, MouseButtonState::Down)),
+            None
+        );
+        assert_eq!(
+            click_action(&click(MouseButton::Right, MouseButtonState::Up)),
+            None
+        );
+        assert_eq!(
+            click_action(&click(MouseButton::Middle, MouseButtonState::Up)),
+            None
+        );
+        let right = click(MouseButton::Right, MouseButtonState::Down);
+        #[cfg(target_os = "macos")]
+        assert_eq!(click_action(&right), Some(ClickAction::ShowMenu));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(click_action(&right), None);
     }
 }
