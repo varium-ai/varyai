@@ -1326,7 +1326,7 @@ async fn repair_chat(
             );
         }
     }
-    response.map_or_else(|| rejected, Ok)
+    response.map_or(rejected, Ok)
 }
 
 #[allow(clippy::too_many_arguments)]
