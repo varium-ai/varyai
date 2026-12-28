@@ -3,7 +3,6 @@ import { Code2, Eye } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { TranscriptImages } from "./TranscriptImages";
 
-const MAX_SVG_BYTES = 512 * 1024;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const SVG_DATA_PREFIX = "data:image/svg+xml;base64,";
 
@@ -137,7 +136,7 @@ export function parseSvgPreview(
   raw: string,
 ): { dataUrl: string; aspectRatio?: string } | null {
   let trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_SVG_BYTES) return null;
+  if (!trimmed) return null;
   trimmed = trimmed.replace(/^<\?xml\s+[^?]*\?>\s*/, "");
   const lower = trimmed.toLowerCase();
   if (!/^<svg(?:\s|>|\/)/.test(lower) || !lower.endsWith("</svg>")) {
@@ -253,7 +252,6 @@ export function parseSvgPreview(
   }
 
   const serialized = new XMLSerializer().serializeToString(root);
-  if (serialized.length > MAX_SVG_BYTES) return null;
   const serializedLower = serialized.toLowerCase();
   if (
     serializedLower.includes("<script") ||

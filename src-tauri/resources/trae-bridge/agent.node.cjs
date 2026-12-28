@@ -180,6 +180,21 @@ test("bootstrap uses the common bridge and text audit binding", () => {
   assert.match(source, /__varyaiTraeSoloRequire/);
   new Function("return " + source);
 });
+test("large DevTools responses are accepted for history only", async () => {
+  const data = "a".repeat(17 * 1024 * 1024);
+  for (const history of [true, false]) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const pipe = new PipeClient(input, output, () => {});
+    const response = pipe.call("Runtime.evaluate", {}, "session", 8000, history);
+    const check = history
+      ? response.then((result) => assert.equal(result.length, data.length))
+      : assert.rejects(response, /native_pipe_closed/);
+    output.write('{"id":1,"result":"' + data + '"}\0');
+    await check;
+    pipe.close();
+  }
+});
 test("Agent hooks its default connection client rather than the IDE client manager", () => {
   assert.match(bootstrapSource(), /IICubeAiChatConnectionService/);
   assert.match(bootstrapSource(), /getDefaultClient/);
@@ -532,7 +547,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
       legacyAudits++;
       throw Error("older helper is disabled");
     },
-    __varyaiTraeAuditV34(payload) {
+    __varyaiTraeAuditV35(payload) {
       audits++;
       const { id, value } = JSON.parse(payload);
       value.body.messages[0].content[0].text = "[REDACTED]";
@@ -545,7 +560,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
   assert.equal(released, 1);
   assert.equal(context.__varyaiTraeNativeBridge.revision, 2);
   assert.equal(context.__varyaiTraeNativeBridge.modelVerification, 1);
-  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 34);
+  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 35);
   assert.equal(context.__varyaiTraeNativeBridge.startingModel, 1);
   const current = context.__varyaiTraeNativeBridge;
   assert.equal(typeof current.bridge.replace, "function");

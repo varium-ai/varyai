@@ -226,6 +226,42 @@ The history access page requires renewed consent for ZCode's companion artifacts
 
 Local checks covered the working tree based on 87881df34 with macOS ARM64, Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1. Renderer type checking, production build, unit tests, formatting, CI helper suites, production audit, Rust formatting, check, workspace Clippy, library tests and workspace tests passed. Opt-in tests remained skipped. Cross-platform CI is pending.
 
+## Conversation image preview size (2026-12-28)
+
+Pre-implementation inventory checked against APP_IDS, both backend connection registries and the native history inventory. On macOS and Windows, all native entries use the consent-gated transcript and the same image viewer. Verify images above the former per-image and page thresholds, text and image order, denied access, malformed data, and missing or foreign files.
+
+| Agent | Entry and native adapter | Planned verification |
+| --- | --- | --- |
+| Claude Code | CLI JSONL and inline images | Shared projection |
+| Claude Desktop | Desktop Code and Cowork, inline images, widgets and delivered files | Shared projection and SVG sanitizer |
+| Codex | CLI and Desktop rollouts, inline images and local links | Shared projection and native rollout fixture |
+| Gemini | CLI and ACP journals and inline images | Shared projection |
+| Grok Build | CLI journals and native images | Shared projection |
+| OpenCode | CLI and Desktop files and SQLite image parts | Shared projection |
+| OpenClaw | Gateway and local files or databases | Shared projection |
+| Hermes | CLI and Desktop image records | Shared projection |
+| Pi | CLI and inline or tool images | Shared projection |
+| oh-my-pi | Standalone CLI and bundled runtime journals | Shared projection |
+| WorkBuddy China | Desktop and CLI journals, clipboard and delivered files | Large PNG delivery and scoped clipboard fixture |
+| WorkBuddy AI international | Separate Desktop and CLI store, clipboard and delivered files | Large PNG delivery and scoped clipboard fixture |
+| Qoder | Desktop and CLI journals | Shared projection |
+| Doubao Work | Desktop local history, signed media and account bridge | Large embedded and downloaded raster fixtures |
+| TRAE China | Desktop bridge and scoped paste files | Bridge response and shared projection |
+| TRAE international | Desktop bridge and signed CDN for image IDs | Large downloaded raster and bridge response fixtures |
+| Kimi Code | Desktop and CLI wire journals, indexed media and project files | Shared attachment projection |
+| Qwen Code | CLI message branch and inline images | Shared projection |
+| ZCode | Desktop and companion CLI task journals and upload artifacts | Artifact resolver and shared projection |
+| DeepSeek Harness | CLI journals and content-addressed uploads | Shared attachment projection |
+| T3 Code | Desktop SQLite threads, attachments and worktree outputs | Shared attachment projection |
+| BosAgent | Legacy, China and international Pi journals and edition-owned blobs | Large blob fixture and identity checks |
+| GLM | Gateway-only history | Inventory, no native image source |
+
+The shared viewer regression supplies a large raster to each of the 22 native history identities and checks the thumbnail, enlarged preview, zoom, text and consent. Rust fixtures exercise two WorkBuddy journals, three BosAgent runtime layouts, four inline images whose total exceeds the former page limit, and large SVG in assistant messages and widgets. Bridge fixtures exercise TRAE's signed image download and large DevTools and Unix socket replies, and Doubao Work's embedded and downloaded raster sources. Existing image-source consent, path, format and integrity checks still apply.
+
+Native macOS and Windows client verification is pending per entry. A read-only copy of the reported WorkBuddy China journal and its original 6.63 MiB PNG were replayed through the changed history list and detail APIs in a disposable macOS home. The assistant message returned a PNG preview with 9,270,828 encoded bytes. The screenshot session was not reopened in an installed build. Native record, document and pagination limits can still affect whether an embedded image reaches the preview layer.
+
+Local checks cover the working tree over `b0f12edde` on macOS 27.3.1 ARM64, with Rust and Cargo 1.98.1, Node 24.11.0, and pnpm 10.12.3. Renderer type checking, build, formatting and unit tests passed (5,417 tests), as did the CI helper checks and production dependency audit. The opt-in installed Qoder codec test was skipped. Cargo check, workspace formatting, strict workspace Clippy, library and workspace tests passed, including 459 history tests and 137 integration tests. History had six ignored tests. Remote CI and Windows-to-WSL2 verification were not run.
+
 ## Images in native conversation results (2026-12-24)
 
 Pre-implementation review covers APP_IDS, both connection and client APPS lists,

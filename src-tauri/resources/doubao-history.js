@@ -242,9 +242,6 @@ async function varyaiDoubaoHistory(input) {
     let skippedRole = 0;
     let skippedEmpty = 0;
     let jsonParseErrors = 0;
-    const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-    const MAX_IMAGE_DATA_LEN = 6 * 1024 * 1024;
-    let remainingImageBytes = 24 * 1024 * 1024;
     let totalTextBytes = 0;
     const skippedShapes = [];
     const imageAttachmentKeys = [];
@@ -296,7 +293,6 @@ async function varyaiDoubaoHistory(input) {
       value?.type === "image" || value?.type === 8 || value?.type === "8";
     const safeRasterDataUrl = (url) =>
       typeof url === "string" &&
-      url.length <= MAX_IMAGE_DATA_LEN &&
       /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
     const sniffRasterMime = (bytes) => {
       if (
@@ -597,7 +593,7 @@ async function varyaiDoubaoHistory(input) {
       return out;
     };
     const inlineSvg = (value) => typeof value === "string" &&
-      value.length <= 768 * 1024 && value.startsWith("data:image/svg+xml;base64,");
+      value.startsWith("data:image/svg+xml;base64,");
     const imageSources = (attachment) => {
       const candidates = [
         attachment?.src,
@@ -639,11 +635,6 @@ async function varyaiDoubaoHistory(input) {
       }
       // SVG data is sanitized by the Rust projector before reaching the UI.
       if (safeRasterDataUrl(source) || (assistant && inlineSvg(source))) {
-        if (source.length > remainingImageBytes) {
-          countFailure("page_budget");
-          return null;
-        }
-        remainingImageBytes -= source.length;
         resolvedImages += 1;
         return source;
       }
@@ -653,10 +644,6 @@ async function varyaiDoubaoHistory(input) {
       }
       if (typeof fetch !== "function") {
         countFailure("no_fetch");
-        return null;
-      }
-      if (remainingImageBytes <= 0) {
-        countFailure("page_budget");
         return null;
       }
       let timer;
@@ -676,7 +663,7 @@ async function varyaiDoubaoHistory(input) {
         }
         const buffer = await response.arrayBuffer();
         const bytes = new Uint8Array(buffer);
-        if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+        if (bytes.length === 0) {
           countFailure("image_size");
           return null;
         }
@@ -691,14 +678,6 @@ async function varyaiDoubaoHistory(input) {
           return null;
         }
         const dataUrl = `data:${mime};base64,${base64}`;
-        if (
-          dataUrl.length > MAX_IMAGE_DATA_LEN ||
-          dataUrl.length > remainingImageBytes
-        ) {
-          countFailure("page_budget");
-          return null;
-        }
-        remainingImageBytes -= dataUrl.length;
         resolvedImages += 1;
         return dataUrl;
       } catch (err) {
@@ -832,7 +811,7 @@ async function varyaiDoubaoHistory(input) {
             const code = block?.content?.code_block;
             const svg = block?.content?.svg_block?.svg ??
               (typeof code?.language === "string" && code.language.toLowerCase() === "svg" ? code.code ?? code.text : null);
-            if (typeof svg === "string" && svg.length <= 512 * 1024 &&
+            if (typeof svg === "string" &&
                 /^<svg[\s>]/i.test(svg.trim()) && svg.trim().endsWith("</svg>")) {
               hasSvg = true;
               texts.push(svg.trim());

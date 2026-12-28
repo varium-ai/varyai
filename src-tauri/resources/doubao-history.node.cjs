@@ -467,7 +467,9 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
   const pngBytes = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02,
   ]);
-  const pngDataUrl = `data:image/png;base64,${pngBytes.toString("base64")}`;
+  const largePng = Buffer.alloc(7 * 1024 * 1024);
+  pngBytes.copy(largePng);
+  const largeUrl = "data:image/png;base64," + largePng.toString("base64");
   const notRaster = Buffer.from("<html>not an image</html>");
   const fetchedUrls = [];
   const f = fixture({
@@ -478,9 +480,9 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
           ok: true,
           headers: { get: () => "image/png" },
           arrayBuffer: async () =>
-            pngBytes.buffer.slice(
-              pngBytes.byteOffset,
-              pngBytes.byteOffset + pngBytes.byteLength,
+            largePng.buffer.slice(
+              largePng.byteOffset,
+              largePng.byteOffset + largePng.byteLength,
             ),
         };
       }
@@ -513,7 +515,7 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
                   attachment_block: {
                     attachments: [
                       { type: 8, src: "https://cdn.invalid/good.png?sig=secret" },
-                      { type: 8, src: { url: pngDataUrl } },
+                      { type: 8, src: { url: largeUrl } },
                       { type: 8, src: "https://cdn.invalid/bad-mime?sig=secret" },
                       { type: 8, src: "https://cdn.invalid/missing?sig=secret" },
                       { type: 8, src: "http://insecure.invalid/nope.png" },
@@ -549,10 +551,8 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
   assert.equal(result.outcome, "ok");
   assert.equal(result.messages.length, 1);
   assert.equal(result.messages[0].images, 7);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(result.messages[0].imageUrls)),
-    [pngDataUrl, pngDataUrl, pngDataUrl],
-  );
+  assert.equal(result.messages[0].imageUrls.length, 3);
+  assert.ok(result.messages[0].imageUrls.every((url) => url === largeUrl));
   assert.deepEqual(
     JSON.parse(JSON.stringify(result.messages[0].localImagePaths)),
     ["/private/tmp/shot.png"],

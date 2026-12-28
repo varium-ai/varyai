@@ -1165,12 +1165,7 @@ pub async fn detail_with_doubao_previews(
     use futures::{stream, StreamExt};
     let downloads = stream::iter(previews.into_iter().map(|(index, url)| {
         let client = client.clone();
-        async move {
-            (
-                index,
-                doubao_account::media::download(client, url, 6 * 1024 * 1024).await,
-            )
-        }
+        async move { (index, doubao_account::media::download(client, url).await) }
     }))
     .buffered(4)
     .collect::<Vec<_>>()
@@ -1233,19 +1228,11 @@ fn generated_doubao_previews_only_fill_existing_assistant_image_slots() {
 }
 
 fn apply_doubao_previews(messages: &mut [Message], downloads: Vec<(usize, Option<String>)>) {
-    let used: usize = messages
-        .iter()
-        .flat_map(|m| &m.image_urls)
-        .map(String::len)
-        .sum();
-    let mut remaining = (24usize * 1024 * 1024).saturating_sub(used);
     for (index, downloaded) in downloads {
         let Some(message) = messages.get_mut(index).filter(|m| m.role == "assistant") else {
             continue;
         };
-        if let Some(url) =
-            downloaded.and_then(|url| images::preview_url(&url, false, &mut remaining))
-        {
+        if let Some(url) = downloaded.and_then(|url| images::preview_url(&url, false)) {
             if message.image_urls.len() < message.images && !message.image_urls.contains(&url) {
                 message.image_urls.push(url);
             }

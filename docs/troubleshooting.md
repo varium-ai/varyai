@@ -280,7 +280,8 @@ separate issue, not evidence of a missing history preview.
 The desktop reader can use an embedded preview,
 an alternate image source or a surviving local copy in the allowed directories.
 An expired link without a copy, a missing file, a disallowed path, unsupported
-content or an exhausted image budget may still produce an unavailable count.
+content may still produce an unavailable count. Conversation previews have no
+Vary AI per-image or per-page byte limit.
 The reader does not scan the rest of the computer for a replacement. Report the
 Agent edition, OS, message role and whether the image was sent or generated;
 omit private file paths, signed image URLs and raw conversation data.

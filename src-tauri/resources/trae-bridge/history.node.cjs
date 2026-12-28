@@ -481,19 +481,20 @@ test("resolve only a visible user TOS image once through the native signed map",
       },
     }),
   });
+  const largePng = Buffer.alloc(7 * 1024 * 1024);
+  Buffer.from("iVBORw0KGgo=", "base64").copy(largePng);
   const download = t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(String(url), signed);
     assert.equal(init.redirect, "error");
     assert.equal(init.credentials, "omit");
-    return new Response(Buffer.from("iVBORw0KGgo=", "base64"), {
-      headers: { "content-type": "image/png", "content-length": "8" },
+    return new Response(largePng, {
+      headers: { "content-type": "image/png" },
     });
   });
   const rows = (await history.messages(id)).messages;
-  assert.deepEqual(
-    rows.map((x) => x.imageUrls),
-    [["data:image/png;base64,iVBORw0KGgo="], [""], [""]],
-  );
+  assert.equal(rows[0].imageUrls.length, 1);
+  assert.ok(rows[0].imageUrls[0] === "data:image/png;base64," + largePng.toString("base64"));
+  assert.deepEqual(rows.slice(1).map((x) => x.imageUrls), [[""], [""]]);
   assert.equal(calls, 1);
   signed = "https://p16-copilot-sign-sg.traecdn.ai.invalid.example/bad";
   assert.deepEqual((await history.messages(id)).messages[0].imageUrls, [""]);

@@ -334,8 +334,6 @@ impl Parsed {
     }
 }
 
-const MAX_IMAGE_DATA_LEN: usize = 6 * 1024 * 1024;
-
 pub(super) fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -413,9 +411,6 @@ pub(super) fn image_data_url(block: &Value) -> String {
 fn generated_image_url(payload: &Value) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let data = payload["result"].as_str().filter(|s| !s.is_empty())?;
-    if data.len() > MAX_IMAGE_DATA_LEN {
-        return Some(String::new());
-    }
     let Ok(bytes) = STANDARD.decode(data) else {
         return Some(String::new());
     };
@@ -430,9 +425,6 @@ pub(super) fn valid_image(url: &str) -> bool {
     let Some((mime, data)) = url.split_once(";base64,") else {
         return false;
     };
-    if data.len() > MAX_IMAGE_DATA_LEN {
-        return false;
-    }
     let Ok(b) = STANDARD.decode(data) else {
         return false;
     };

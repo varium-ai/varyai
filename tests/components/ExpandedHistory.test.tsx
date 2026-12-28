@@ -3040,7 +3040,8 @@ it("shows gateway-only token consumption in details while keeping its card compa
 it.each(inventory)(
   "shows available original raster attachments for %s",
   async (agent) => {
-    const source = "data:image/png;base64,iVBORw0KGgo=";
+    const source =
+      "data:image/png;base64,iVBORw0KGgoA" + "A".repeat(6 * 1024 * 1024);
     vi.mocked(nativeHistoryApi.read).mockResolvedValue({
       ...detail,
       messages: [

@@ -10,10 +10,11 @@ const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 34;
+const REVISION = 35;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;
+const DEVTOOLS_MESSAGE_LIMIT = 16 * 1024 * 1024;
 function safeConnectionFailure(error) {
   const codes = { ECONNREFUSED: "connection_refused", EACCES: "access_denied", EPERM: "access_denied", EADDRINUSE: "address_in_use" };
   if (typeof error?.code === "string" && Object.hasOwn(codes, error.code)) return codes[error.code];
@@ -84,18 +85,22 @@ class PipeClient {
     output.setEncoding("utf8");
     output.on("data", (chunk) => {
       buffer += chunk;
-      if (buffer.length > 16 * 1024 * 1024) {
-        buffer = "";
-        this.close();
-        return;
-      }
       let end;
       while ((end = buffer.indexOf("\0")) >= 0) {
         const line = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
         try {
+          const oversized = line.length > DEVTOOLS_MESSAGE_LIMIT;
+          if (oversized && !this.allowsLargeResponse()) {
+            this.close();
+            return;
+          }
           const value = JSON.parse(line),
             task = this.pending.get(value.id);
+          if (oversized && !task?.allowLargeResponse) {
+            this.close();
+            return;
+          }
           if (task) {
             clearTimeout(task.timer);
             this.pending.delete(value.id);
@@ -105,19 +110,29 @@ class PipeClient {
           } else onEvent(value);
         } catch {}
       }
+      if (buffer.length > DEVTOOLS_MESSAGE_LIMIT && !this.allowsLargeResponse()) {
+        buffer = "";
+        this.close();
+      }
     });
     output.on("end", () => this.close());
     output.on("error", () => this.close());
     input.on("error", () => this.close());
   }
-  call(method, params = {}, sessionId, timeoutMs = 8000) {
+  allowsLargeResponse() {
+    for (const task of this.pending.values()) {
+      if (task.allowLargeResponse) return true;
+    }
+    return false;
+  }
+  call(method, params = {}, sessionId, timeoutMs = 8000, allowLargeResponse = false) {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(Error("native_command_timeout"));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, allowLargeResponse });
       this.input.write(
         JSON.stringify({
           id,
@@ -414,12 +429,13 @@ async function run(endpoint, directory) {
     expected = 0;
   const sessions = new Map(),
     targets = new Map();
-  const evaluate = async (sessionId, expression, timeoutMs = 8000) => {
+  const evaluate = async (sessionId, expression, timeoutMs = 8000, allowLargeResponse = false) => {
     const value = await pipe.call(
       "Runtime.evaluate",
       { expression, awaitPromise: true, returnByValue: true },
       sessionId,
       timeoutMs,
+      allowLargeResponse,
     );
     if (value.exceptionDetails)
       throw Error(
@@ -438,6 +454,7 @@ async function run(endpoint, directory) {
       ["apply", "replace", "remove", "removeForeign", "listForeign", "select", "matches"].includes(op)
         ? MODEL_OPERATION_TIMEOUT
         : 8000,
+      op === "historyMessages",
     );
   async function disable() {
     config = undefined;

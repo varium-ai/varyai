@@ -2564,9 +2564,13 @@ fn visual_results_workbuddy_clipboard_and_presented_files_stay_scoped() {
     fixture(&root, &blob, png);
     let svg = r#"<svg viewBox="0 0 40 20"><circle r="5"/><script>bad()</script></svg>"#;
     fixture(&cwd, "result.svg", svg);
+    let mut large_png = png.to_vec();
+    large_png.resize(7 * 1024 * 1024, 0);
+    fixture(&cwd, "result.png", &large_png);
     fixture(&root, "outside.svg", svg);
     let paths = json!([
         cwd.join("result.svg"),
+        cwd.join("result.png"),
         cwd.join("missing.png"),
         root.join("outside.svg"),
         cwd.join("../outside.svg"),
@@ -2609,8 +2613,9 @@ fn visual_results_workbuddy_clipboard_and_presented_files_stay_scoped() {
         assert_eq!(msgs[1].images, 0);
         assert_eq!(msgs[3].images, 0);
         for index in [2, 4] {
-            assert_eq!(msgs[index].image_urls.len(), 1);
+            assert_eq!(msgs[index].image_urls.len(), 2);
             assert!(svg::valid_svg_data_url(&msgs[index].image_urls[0]));
+            assert!(native::valid_image(&msgs[index].image_urls[1]));
             assert!(msgs[index].images >= 2);
         }
         fixture(&root, &blob, b"\x89PNG\r\n\x1a\nchanged");
