@@ -592,7 +592,6 @@ fn visual_results_project_links_and_filenames_preserve_text_and_reject_outside_f
     std::fs::write(cwd.join("other.svg"), svg).unwrap();
     std::fs::write(cwd.parent().unwrap().join("outside.svg"), svg).unwrap();
     for caption in [
-        "`bird.svg`".to_string(),
         "[result](./bird.svg)".to_string(),
         format!("[result]({})", cwd.join("bird.svg").display()),
     ] {
@@ -621,6 +620,32 @@ fn visual_results_project_links_and_filenames_preserve_text_and_reject_outside_f
         assert_eq!(loaded[2].text, text);
         assert_eq!(loaded[2].image_urls.len(), 1);
     }
+}
+
+#[test]
+fn inline_code_image_names_stay_text_in_shared_projection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    for name in ["old.svg", "old.png"] {
+        std::fs::write(
+            cwd.join(name),
+            if name.ends_with("svg") {
+                b"<svg><circle/></svg>".as_slice()
+            } else {
+                b"\x89PNG\r\n\x1a\nfixture".as_slice()
+            },
+        )
+        .unwrap();
+    }
+    let text = "Existing files `old.svg` and `old.png` were unchanged.";
+    let projected = messages_with_assistant_roots(
+        [Turn::text("assistant", text, "")].into_iter(),
+        &[],
+        Some(&cwd),
+        std::slice::from_ref(&cwd),
+    );
+    assert_eq!(projected[0].text, text);
+    assert_eq!(projected[0].images, 0);
 }
 
 #[test]

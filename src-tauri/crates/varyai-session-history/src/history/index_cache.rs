@@ -6,7 +6,7 @@ use super::*;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const MAX_CACHE_ENTRIES: usize = 50_000;
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 
@@ -67,7 +67,13 @@ pub(super) enum SubagentStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CachedActivity {
     fingerprint: ActivityFingerprint,
-    updated: Option<u64>,
+    activity: Activity,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Activity {
+    pub updated: Option<u64>,
+    pub metadata_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,21 +140,21 @@ impl CacheStore {
         &self,
         key: &str,
         fingerprint: &ActivityFingerprint,
-    ) -> Option<Option<u64>> {
+    ) -> Option<Activity> {
         self.activity
             .get(key)
             .filter(|entry| &entry.fingerprint == fingerprint)
-            .map(|entry| entry.updated)
+            .map(|entry| entry.activity)
     }
 
     pub(super) fn put_activity(
         &mut self,
         key: String,
         fingerprint: ActivityFingerprint,
-        updated: Option<u64>,
+        activity: Activity,
     ) {
         if let Some(existing) = self.activity.get(&key) {
-            if existing.fingerprint == fingerprint && existing.updated == updated {
+            if existing.fingerprint == fingerprint && existing.activity == activity {
                 return;
             }
         }
@@ -159,7 +165,7 @@ impl CacheStore {
             key,
             CachedActivity {
                 fingerprint,
-                updated,
+                activity,
             },
         );
         self.dirty = true;

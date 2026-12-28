@@ -311,7 +311,7 @@ async fn forward_trae_responses(
     );
     let bytes = serde_json::to_vec(&payload).map_err(|_| invalid())?;
     // Native bridge observations already account for TRAE usage.
-    super::qoder::send(target.into(), parts, bytes, None).await
+    super::qoder::send(target.into(), parts, bytes, None, Some(payload)).await
 }
 
 pub(super) fn needs_conversion(provider: &Provider, uri: &Uri) -> Result<bool, ProxyError> {

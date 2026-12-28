@@ -1,5 +1,114 @@
 # Agent feature coverage
 
+## Doubao Work history recovery
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers all supported Agent identities and their desktop and CLI variants on macOS and Windows. This follow-up changes the Doubao Work desktop row's local task journal, signed raster previews, and desktop SDK history. The shared transcript displays a partial-history notice and offers the saved transcript when both sources are available. Other Agent readers do not use the Doubao journal or SDK. Synthetic coverage includes unavailable debugger endpoints, unsupported desktop answer content, and matching or unrelated local tool results. Installed-client acceptance is pending on both platforms.
+
+On macOS ARM64, the working tree based on d39fc89a2 passed Rust formatting, Cargo check, workspace Clippy, and the library and workspace suites using two test threads. The workspace run passed 456 history tests and 137 integration tests, with six opt-in history tests ignored. Frontend typecheck, formatting, renderer build and 5,416 unit tests passed. The desktop SDK helper passed 20 tests. Read-only inspection confirmed recorded generation receipts and a disconnected local debugger. Preview downloads from actual saved conversations and full-history retrieval from the installed desktop client were not verified.
+
+## Initial upstream HTTP error forwarding (2026-12-28)
+
+The frontend app IDs, backend connection registries, proxy route table, and history-only Pi variant define this inventory. Managed inference routes use the same HTTP error handling on macOS and Windows. The client receives the final upstream HTTP rejection after routing finishes. Ordinary errors carry checked body bytes and safe headers. If the body cannot be checked, the client receives a fixed detail with the original status. Prepared reversible DLP requests keep their protected response projection. Vary AI surfaces the HTTP status and fixed diagnostic categories in its request records.
+
+| Agent | Entry points and adapters | Local synthetic verification on macOS ARM64 |
+| --- | --- | --- |
+| Claude Code CLI | Direct and routed Messages, native subscription | Shared Messages and reversible DLP HTTP error fixtures. Live subscription pending. |
+| Claude Desktop Code and Cowork | Desktop connection Messages | Desktop connection fixture preserves authentication failures and upstream status. Shared Messages response fixture. |
+| Codex CLI and Desktop | Responses, compact, official relay, standalone images and search | Direct error, routed Chat, official Responses and compact loopback fixtures. Standalone image/search routing exercised. Dedicated rejection fixtures for image/search remain pending. |
+| Gemini CLI and ACP | Direct and routed Gemini, native subscription | Shared Gemini HTTP error and protocol fallback fixtures. Separate ACP and live subscription validation pending. |
+| Grok Build CLI | Direct Chat and Responses, OAuth | Shared Chat/Responses and protected HTTP error fixtures. Live OAuth inference and renewal pending. |
+| OpenCode CLI and Desktop | Connected Chat and Responses | Shared routed protocol fixtures. Separate error fixture per client variant pending. |
+| OpenClaw CLI and Desktop | Connected Chat | Shared routed Chat fixtures. Separate error fixture per client variant pending. |
+| Hermes CLI and Desktop | Connected Chat and Messages | Shared routed Chat/Messages fixtures. Separate error fixture per client variant pending. |
+| Pi CLI | Scoped native Chat, Responses, Messages and Gemini | Dedicated relay tests cover four protocol paths, local policy errors and failure diagnostics. Dedicated ordinary error body checks across all four endpoints remain pending. |
+| WorkBuddy China Desktop and CLI | Connected Chat, native proxy and subscription | Dedicated routed 429 and Retry-After fixture plus WorkBuddy regional transport tests. Separate live and CLI validation pending. |
+| WorkBuddy international Desktop and CLI | Connected Chat, native proxy and subscription | Shared WorkBuddy route and regional transport tests. Dedicated international HTTP rejection and live subscription validation pending. |
+| Qoder Desktop and CLI | Custom provider, official native relay and shared routing | Custom gateway and dedicated relay fixtures cover safe 429 bytes and suppression of echoed tool input on an opaque native request. Installed native codec and live official relay pending. |
+| Doubao Work Desktop | Native inspection transport over CDP | Dedicated CDP fixture confirms a non-200 quota response continues in Chromium. Native account and desktop UI pending. |
+| TRAE China Desktop | Connection and provider relay | Dedicated delayed upstream HTTP rejection fixture exercises this edition. |
+| TRAE international Desktop | Connection and provider relay | Dedicated delayed upstream HTTP rejection fixture exercises this edition. |
+| Kimi Code CLI and Desktop | Connected Chat and Messages | Shared routed Chat/Messages fixtures. Separate error fixture per client variant pending. |
+| Qwen Code CLI | Connected Chat | Shared routed Chat fixture. Qwen CLI-specific validation pending. |
+| ZCode and companion CLI | Connected Responses and Chat | Shared routed Responses/Chat fixtures. Separate error fixture per client variant pending. |
+| DeepSeek Harness CLI and Desktop | Connected Chat with protocol fallback | Dedicated loopback fixture uses one model, one provider and three protocols. The final 429, Retry-After and body bytes reach the client. |
+| T3 Code Desktop | Connected Responses | Shared routed Responses fixture. T3 Desktop-specific validation pending. |
+| BosAgent legacy, China and international | Connected Chat | Shared routed Chat fixture. Edition-specific error fixtures pending. |
+| GLM legacy | Gateway route | Shared routed protocol fixtures. Legacy entry-point error fixture pending. |
+| oh-my-pi CLI | History only | No managed inference endpoint. |
+
+The connection-registry loopback matrix passed for Chat Completions, Responses, Messages and Gemini. It checks exact error bytes, status, and Retry-After for both streaming and nonstreaming requests. It also checks malformed requests and disabled connections. Other shared fixtures cover compressed bytes, oversized and sensitive bodies, and reversible DLP error handling. Installed-client validation is pending for every applicable row. Native subscriptions, Windows, Linux, Windows-to-WSL2 and remote CI remain unverified.
+
+Follow-up coverage uses the Agent inventory above. Shared routed entry points, including attached native adapters, use the same terminal transport handling for native and converted attempts on macOS and Windows. The client and request records use the last upstream HTTP rejection when one was received. Standalone relays and the Doubao Work CDP adapter handle a single upstream response. The macOS follow-up regressions reproduced the local 502 after a converted attempt and a same-protocol attempt disconnected before sending HTTP headers. Both now preserve the earlier HTTP rejection. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed again on the same toolchain. The final workspace run passed 4,814 backend tests with one ignored and 137 integration tests.
+
+Local checks ran on the working tree based on `d39fc89a2` with macOS 27.3.1 ARM64, Rust and Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed. The workspace run passed 4,813 backend tests with one ignored and 137 integration tests. Frontend type checking, formatting, the renderer build and 5,415 unit tests passed. The development helper checks and production dependency audit also passed.
+
+The Agent inventory above also covers local inference failures. Routed and direct inference preserve an actual upstream 502. When the proxy has no upstream HTTP rejection, the client receives 503 for a connection failure, 504 for a timeout, or 500 for local response processing. The request log records the returned status. Verification covers shared connections, generic forwarding, native Codex and Pi, and native DLP response projection. Doubao Work uses Chromium response handling. Installed-client and cross-platform checks are pending.
+
+On macOS ARM64, the working tree based on `d39fc89a2` passed Rust formatting, Cargo check, workspace Clippy, and the workspace test run with two test threads. That run passed 4,814 backend tests and 137 integration tests, with the installed Qoder SDK test ignored. Two native history-binding tests failed in the initial parallel run and passed both in isolation and in the two-thread workspace run. The routing tests verified preservation of an actual upstream 502 and of an earlier 429 after a transport disconnect.
+
+## Project image mentions and Kimi write receipts (2026-12-28)
+
+The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers the frontend and backend Agent inventories, both desktop and CLI variants, and edition-specific native readers on macOS and Windows. Each native reader uses the shared rule that a filename in inline code stays text. Explicit Markdown images, image links, and native attachments retain their projection rules. GLM uses gateway history.
+
+| Entry points | Projection | Verification |
+| --- | --- | --- |
+| Kimi Code Desktop and CLI | The main journal supplies a matching write receipt for a workspace SVG. The preview resolves the recorded path and checks the file against the recorded bytes. | Read-only replay of the reported macOS journal passed. Installed build and Windows acceptance pending. |
+| Claude Code, Claude Desktop Code and Cowork, Codex CLI and Desktop, Gemini CLI and ACP, Grok Build, OpenCode CLI and Desktop, OpenClaw, Hermes, Pi, oh-my-pi | Shared Markdown projection and source-specific native attachments | Shared projection regression passed. Native comparisons pending. |
+| WorkBuddy China and International, Qoder Desktop and CLI, Doubao Work, both TRAE editions, Qwen, ZCode, DeepSeek Harness, T3 Code, and all BosAgent editions | Shared Markdown projection and source-specific native attachments. Doubao account history also uses the shared parser. | Shared projection regression passed. Native comparisons pending. |
+
+The replay kept the existing filename in the reply, omitted its preview, and resolved one preview from the matching Kimi write. The regression also covers failed and mismatched receipts, traversal, a later mention, and a file that changed after the write. The local history suite and transcript regressions passed. The workspace run encountered a separate gateway status assertion (502 received, 401 expected) while proxy changes were in progress.
+
+## Doubao Work local-path image fallback (2026-12-28)
+
+The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) lists the desktop and CLI variants and editions from the frontend, connection registries and native history registry. This correction targets a source-specific attachment format. The existing per-entry preview and consent tests apply to the shared renderer on macOS and Windows.
+
+| Entry | Changed adapter and runtime | UI and verification |
+| --- | --- | --- |
+| Doubao Work macOS Desktop | Signed-in history attachment and the same task's matched native Read receipt | Regression fixtures cover a clipboard image and an out-of-scope upload in separate messages. Read-only inspection of the reported session confirmed both native receipts and raster bytes from the signed media response. Installed-app verification is pending. |
+| Doubao Work Windows Desktop | Windows profile paths feed the same attachment and receipt fallback | The Windows fixture covers drive path spellings and rejects network and traversal paths. Running this fixture on Windows and native client verification are pending. |
+| Claude Code, Claude Desktop, Codex, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, OMP | Their own native readers from the linked matrix | Existing transcript preview and consent. No Doubao account reader entry point. |
+| WorkBuddy China, WorkBuddy AI international, Qoder, TRAE China, TRAE international, Kimi, Qwen, ZCode, DeepSeek Harness, T3 Code, BosAgent legacy, China and international | Their own desktop or CLI adapters from the linked matrix | Existing transcript preview and consent. No Doubao account reader entry point. |
+| GLM | Gateway history | The gateway has no Doubao attachment reader. |
+
+The fallback runs when a signed-in account history page is opened. It uses the same task journal, matches the original attachment path and accepts only successful, unambiguous Read receipts from the supported Doubao image host. The synthetic tests cover missing receipts, unavailable links, redirects, excessive payloads, non-raster responses and retention of text and attachment counts. The existing history consent and account checks still govern access. Short-conversation counting skips the additional download.
+
+Local verification covered the working tree based on `d39fc89a2` on macOS 27.3.1 ARM64 with Node 24.11.0, pnpm 10.12.3 and Rust/Cargo 1.98.1. The renderer build, type check, formatting, 5,415 frontend tests, helper suites and production dependency audit passed. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed. The history library passed 451 tests with six opt-in tests skipped. Installed-app verification and remote CI are pending.
+
+## Conversation activity disclosures (2026-12-28)
+
+On macOS and Windows, the shared transcript provides a disclosure for every structured tool entry. Thinking markers explain when details are unavailable. Gemini adds activity from its persisted message records. Existing history grants govern access.
+
+| Agent ID | Entry points and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Claude Code CLI JSONL | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `claude-desktop` | Desktop Code and Cowork journals and indexes | Structured steps | Renderer fixture passed. Native UI pending. |
+| `codex` | CLI and Desktop rollout JSONL | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `gemini` | Gemini CLI and ACP journals, legacy JSON and current JSONL | Structured calls, outcomes, and thinking markers | JSON and JSONL fixtures passed. Native UI pending. |
+| `grokbuild` | Grok Build CLI journal | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `opencode` | CLI and Desktop SQLite/file branches | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `openclaw` | CLI/Desktop JSONL and SQLite | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `hermes` | CLI/Desktop JSONL, exports and SQLite | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `pi` | CLI branch journal | Legacy tool records | Renderer fixture passed. Native UI pending. |
+| `workbuddy` | China Desktop/CLI journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `workbuddy-ai` | International Desktop/CLI journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `qoder` | Desktop and CLI transcripts, China and international | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `doubaowork` | Desktop local trajectory and account bridge | Structured steps and file reads | Renderer fixture passed. Native UI pending. |
+| `trae` | China Desktop native bridge | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `trae-intl` | International Desktop native bridge | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `kimi` | CLI/Desktop main wire journal | Structured steps | Renderer fixture passed. Native UI pending. |
+| `qwen` | CLI active-branch journals | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `zcode` | Desktop and companion CLI SQLite activity | Structured steps | Renderer fixture passed. Native UI pending. |
+| `deepseek-harness` | Desktop/CLI versioned and compressed journals | Structured steps | Renderer fixture passed. Native UI pending. |
+| `t3code` | Desktop SQLite messages and run activity | Structured steps | Renderer fixture passed. Native UI pending. |
+| `bosagent` | Legacy, China and international journals | Reader-specific transcript | Renderer fixture passed. Native UI pending. |
+| `glm` | Gateway-only legacy identity | Gateway history | Inventory only |
+
+The history-only oh-my-pi CLI uses the Pi-style journal adapter and passed the renderer fixture. Native UI comparison is pending. The shared disclosure uses validated metadata and preserves recorded outcomes.
+
+On macOS 27.3.1 ARM64, Computer Use verified the Chinese Gemini and WorkBuddy renderer examples in Chrome with synthetic data. The activity list and tool details expanded, and the final reply stayed visible when the list collapsed. Read-only inspection of the local Gemini journals confirmed persisted tool calls and thought records. Comparison with each original client and native Windows acceptance remain pending. Raw reasoning is represented by a presence marker.
+
+The working tree based on d39fc89a2 passed type checking, the renderer build, formatting, 5,415 frontend tests, Cargo check, workspace Clippy, and workspace tests with Node 24.11.0, pnpm 10.12.3, and Cargo 1.98.1. The workspace run passed 451 session-history tests with six opt-in tests skipped.
+
 ## Source-by-source activity acceptance (2026-12-25)
 
 Compare each selected native conversation's tool names, order, safe display details, outcomes, media, and closing reply through the history renderer. The platform and edition inventory below applies to the shared display.
@@ -1787,6 +1896,10 @@ integrations 164 passed / three profile-bundle failures. Native platform and
 remote CI acceptance remain unverified.
 
 ## Empty conversation visibility (2026-12-14)
+
+The WorkBuddy follow-up uses the Agent inventory below. WorkBuddy China and WorkBuddy AI desktop and CLI use their own native SQLite and project journals through one reader on macOS and Windows. List and search skip zero-byte and complete metadata-only journals, including compressed journals. An indexed empty journal suppresses its matching index card. Populated journals use the latest visible message time, and index-only cards use the per-session activity or creation date. Rows with no trustworthy timestamp display no relative time. The other listed native adapters and gateway-only history use their existing activity sources.
+
+The working tree based on d39fc89a2 passed both editions' synthetic fixtures on macOS ARM64 with Rust 1.98.1, Node 24.11.0, and pnpm 10.12.3. The fixtures cover zero-byte journals, compressed blanks, metadata-only journals, incomplete records, image-only messages, SQL timestamp fallback, and the first-message transition. Rust formatting, Cargo check, workspace Clippy and the library and workspace suites passed. The workspace run passed 454 history tests and 137 integration tests, with six opt-in history tests ignored. Frontend typecheck, formatting, and renderer build passed. One app-shell test failed during the first frontend run and passed in isolation and in the complete rerun of 5,415 tests. Installed-client and Windows acceptance remain pending.
 
 Verification on Darwin arm64 over `66120588` (Rust 1.98.1, Node 24.11.0, pnpm 10.12.3): `pnpm typecheck` passed. `pnpm test:unit tests/components/ExpandedHistory.test.tsx tests/components/NativeHistoryBrowser.test.tsx` passed 616 tests, including shared empty and image-only fixtures for all 22 active history identities. `cargo test --lib --manifest-path src-tauri/Cargo.toml session_manager::history::` passed 207 tests, 27 ignored. Claude Code temporary journal fixtures verify the metadata-only, incomplete write and first message transitions. Readers returning only card metadata defer filtering until detail is available. Pending entries below refer to native client verification. Full CI was not run.
 

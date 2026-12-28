@@ -520,7 +520,7 @@ async fn magpie_allowed_tools_route_and_report_the_conversion_stage(
             let mut request = original;
             request["input"] = json!("Synthetic bad reply");
             let response = send(&request).await?;
-            assert_eq!(response.status(), http::StatusCode::BAD_GATEWAY);
+            assert_eq!(response.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
             let error: Value = response.json().await?;
             assert_eq!(error["error"]["code"], "routing_response_conversion_failed");
             assert!(!error.to_string().contains(SENSITIVE));

@@ -168,7 +168,7 @@ pub async fn workbuddy_classifier_request(
         .and_then(|rows| rows.iter().find(|row| row["model"] == payload["model"]))
         .and_then(|row| row["displayName"].as_str());
     on_dispatch();
-    let (response, _) = workbuddy::send(
+    let (response, _, _) = workbuddy::send(
         client,
         &account,
         protocol,
@@ -219,6 +219,14 @@ async fn workbuddy_classifier_reply(
     protocol: Protocol,
     max_bytes: usize,
 ) -> Result<Value, ClassifierRequestError> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(ClassifierRequestError {
+            outcome: "request_failed",
+            status: status.as_u16(),
+            detail: format!("http_{}", status.as_u16()),
+        });
+    }
     let bytes = response
         .bytes_with_limit(max_bytes)
         .await
@@ -274,6 +282,7 @@ pub async fn forward(
                 .map_err(|_| ProxyError::AuthError("Subscription account is unavailable".into()))?,
         )
     };
+    let payload_source = payload;
     let mut payload = payload.clone();
     let _history_owner = if protocol == Protocol::Responses {
         let (added, owners) = history
@@ -352,7 +361,7 @@ pub async fn forward(
         let model_name = catalog_row
             .and_then(|row| row["displayName"].as_str())
             .filter(|name| !name.is_empty());
-        let (response, names) = workbuddy::send(
+        let (response, names, error_credentials) = workbuddy::send(
             &client,
             account.as_ref().ok_or_else(invalid)?,
             source_protocol,
@@ -365,6 +374,18 @@ pub async fn forward(
             mask,
         )
         .await?;
+        if !response.status().is_success() {
+            return Err(ProxyError::SafeUpstream(
+                super::security::upstream_error::relay_http_error(
+                    ProxyResponse::Reqwest(response),
+                    payload_source,
+                    &provider.settings_config,
+                    caller_headers,
+                    &error_credentials,
+                )
+                .await,
+            ));
+        }
         if streaming && protocol == source_protocol && names.is_empty() {
             return Ok(ProxyResponse::Reqwest(response));
         }
@@ -391,6 +412,7 @@ pub async fn forward(
             .pointer("/auth/OPENAI_API_KEY")
             .and_then(Value::as_str)
             .ok_or_else(invalid)?;
+        let mut error_credentials = Vec::new();
         let mut response = varyai_backend::services::grok_subscription::inference(
             &client,
             varyai_backend::services::grok_subscription::BASE,
@@ -405,27 +427,35 @@ pub async fn forward(
                 app.and_then(|app| app.try_state::<varyai_backend::commands::XaiOAuthState>())
             {
                 let manager = state.0.read().await;
-                let renewed = manager
+                if let Ok(renewed) = manager
                     .renew_rejected_token(&binding.account_id, token)
                     .await
-                    .map_err(|_| {
-                        ProxyError::AuthError("Subscription authorization is unavailable".into())
-                    })?;
-                response = varyai_backend::services::grok_subscription::inference(
-                    &client,
-                    varyai_backend::services::grok_subscription::BASE,
-                    &renewed,
-                    body,
-                )
-                .await
-                .map_err(|_| invalid())?;
+                {
+                    if let Ok(retry) = varyai_backend::services::grok_subscription::inference(
+                        &client,
+                        varyai_backend::services::grok_subscription::BASE,
+                        &renewed,
+                        body,
+                    )
+                    .await
+                    {
+                        response = retry;
+                        error_credentials.push(renewed);
+                    }
+                }
             }
         }
         if !response.status().is_success() {
-            return Err(ProxyError::UpstreamError {
-                status: response.status().as_u16(),
-                body: None,
-            });
+            return Err(ProxyError::SafeUpstream(
+                super::security::upstream_error::relay_http_error(
+                    ProxyResponse::Reqwest(response),
+                    payload_source,
+                    &provider.settings_config,
+                    caller_headers,
+                    &error_credentials,
+                )
+                .await,
+            ));
         }
         Box::pin(response.bytes_stream().map(|chunk| {
             chunk.map_err(|_| std::io::Error::other("Subscription stream interrupted"))
@@ -455,10 +485,16 @@ pub async fn forward(
             accounts::observe_rejection(account).await;
         }
         if !response.status().is_success() {
-            return Err(ProxyError::UpstreamError {
-                status: response.status().as_u16(),
-                body: None,
-            });
+            return Err(ProxyError::SafeUpstream(
+                super::security::upstream_error::relay_http_error(
+                    ProxyResponse::Reqwest(response),
+                    payload_source,
+                    &provider.settings_config,
+                    caller_headers,
+                    &[account.token().to_owned()],
+                )
+                .await,
+            ));
         }
         Box::pin(response.bytes_stream().map(|chunk| {
             chunk.map_err(|_| std::io::Error::other("Subscription stream interrupted"))
@@ -495,15 +531,15 @@ pub async fn forward(
             accounts::observe_rejection(account).await;
         }
         if !response.status().is_success() {
-            return Ok(ProxyResponse::buffered(
-                response.status(),
-                HeaderMap::from_iter([(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                )]),
-                Bytes::from_static(
-                    b"{\"error\":{\"message\":\"Subscription upstream rejected the request\"}}",
-                ),
+            return Err(ProxyError::SafeUpstream(
+                super::security::upstream_error::relay_http_error(
+                    ProxyResponse::Reqwest(response),
+                    payload_source,
+                    &provider.settings_config,
+                    caller_headers,
+                    &[account.token().to_owned()],
+                )
+                .await,
             ));
         }
         Box::pin(response.bytes_stream().map(|chunk| {

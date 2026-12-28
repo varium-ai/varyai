@@ -489,7 +489,7 @@ impl DlpForwardError {
     pub fn status_code(self) -> StatusCode {
         match self {
             Self::UpstreamStatus(status) => status,
-            Self::RestoreFailed | Self::RestoreFailedAt(_) => StatusCode::BAD_GATEWAY,
+            Self::RestoreFailed | Self::RestoreFailedAt(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::ContextUnavailable
             | Self::PolicyConflict
             | Self::RestoreUnsupported

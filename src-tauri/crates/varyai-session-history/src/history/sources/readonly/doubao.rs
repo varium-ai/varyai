@@ -53,6 +53,19 @@ fn task_dir(path: &Path) -> Option<&Path> {
     .then_some(dir)
 }
 
+pub(in crate::history) fn media_journal_prefix(home: &Dir, file: &FileEntry) -> Option<Vec<u8>> {
+    let task = task_dir(&file.path)?;
+    if task.file_name()?.to_str()? != file.id {
+        return None;
+    }
+    let path = compression::find(home, &file.path.with_file_name("trajectory.jsonl")).ok()??;
+    let (mut prefix, whole) = bytes(home, &path, 1024 * 1024).ok()?;
+    if !whole {
+        prefix.truncate(prefix.iter().rposition(|&b| b == b'\n')? + 1);
+    }
+    Some(prefix)
+}
+
 // The main agent writes user requests in timestamped sections of its own assignment.
 fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
     let text = std::str::from_utf8(buf).ok()?;
@@ -254,6 +267,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
     let mut parsed = native::Parsed::empty(false, None);
     let mut first_reply = None;
     let mut steps = steps::Steps::default();
+    let mut generated_calls = HashMap::new();
     let mut skipped_shapes: Vec<String> = Vec::new();
     for (index, line) in buf.split_inclusive(|b| *b == b'\n').enumerate() {
         if index >= MAX_RECORDS {
@@ -268,15 +282,44 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             Err(_) => return Err(UNSUPPORTED),
         };
         if !native::visible_visual_block(&value) {
+            generated_calls.clear();
             continue;
         }
         if value["role"] == "tool" {
-            steps.result(value["tool_call_id"].as_str(), value["is_error"] == true);
+            let id = value["tool_call_id"].as_str();
+            steps.result(id, value["is_error"] == true);
+            if !preview
+                && id.and_then(|id| generated_calls.remove(id)) == Some(true)
+                && matches!(value["is_error"], Value::Null | Value::Bool(false))
+            {
+                let mut seen = HashSet::new();
+                let attachments = value["image_link_list"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(8)
+                    .filter_map(|link| {
+                        super::super::super::doubao_account::media::generated_image_url(
+                            link.as_str()?,
+                        )
+                    })
+                    .filter(|url| seen.insert(url.clone()))
+                    .map(images::Attachment::DoubaoGenerated)
+                    .collect::<Vec<_>>();
+                if !attachments.is_empty() {
+                    let mut turn = Turn::text("assistant", "", "");
+                    turn.attachments = attachments;
+                    steps.attach(Some(&mut turn));
+                    parsed.turns.push(turn);
+                }
+            }
             continue;
         }
         let Some(role @ ("user" | "assistant")) = value["role"].as_str() else {
+            generated_calls.clear();
             continue;
         };
+        generated_calls.clear();
         let content = &value["content"];
         let visible = files::visible_text(content);
         let text = visible.trim();
@@ -300,6 +343,17 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
                 .peekable();
             let folded = calls.peek().is_some() && content.is_string() && steps.progress(text);
             for call in calls {
+                if let Some(id) = call["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 128)
+                {
+                    if generated_calls.len() < 32 || generated_calls.contains_key(id) {
+                        generated_calls
+                            .entry(id.to_owned())
+                            .and_modify(|valid| *valid = false)
+                            .or_insert(call["function"]["name"] == "image_gen");
+                    }
+                }
                 steps.call(
                     call["id"].as_str(),
                     call["function"]["name"].as_str(),

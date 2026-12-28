@@ -987,6 +987,7 @@ async function varyaiDoubaoHistory(input) {
         });
       } else {
         skippedEmpty += 1;
+        if (row.user_type === 2) preserved = false;
         if (skippedShapes.length < 10) {
           const blockKeys = Array.isArray(row.content_block)
             ? [

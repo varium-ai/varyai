@@ -1,6 +1,66 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn gemini_projects_saved_activity_for_json_and_journal() {
+    for journal in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = store(root).unwrap();
+        let messages = [
+            json!({"id":"u", "type":"user", "content":"Question"}),
+            json!({"id":"a", "type":"gemini", "content":"Answer", "thoughts":[{"subject":"Hidden title", "description":"Hidden reasoning"}], "toolCalls":[
+                {"id":"old", "name":"old_tool", "status":"scheduled"}
+            ]}),
+        ];
+        let calls = json!([
+            {"id":"r", "name":"read_file", "status":"success", "args":{"file_path":"C:\\fixture\\example.txt"}, "result":"Hidden result"},
+            {"id":"e", "name":"replace", "status":"error", "args":{"file_path":"/fixture/edit.txt", "old_string":"Hidden input"}},
+            {"id":"p", "name":"run_shell_command", "status":"scheduled", "args":{"command":"Hidden command"}},
+            {"id":"bad", "name":"invalid name", "status":"success"}
+        ]);
+        if journal {
+            fixture(
+                root,
+                "tmp/project/chats/session-one.jsonl",
+                [
+                    json!({"sessionId":"one"}),
+                    messages[0].clone(),
+                    messages[1].clone(),
+                    json!({"$patch":{"id":"a", "toolCalls":calls}}),
+                ]
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+            );
+        } else {
+            let mut messages = messages;
+            messages[1]["toolCalls"] = calls;
+            fixture(
+                root,
+                "tmp/project/chats/session-one.json",
+                json!({"sessionId":"one", "messages":messages}).to_string(),
+            );
+        }
+        let rows = entries(Agent::Gemini, root, &home).unwrap().0;
+        let (parsed, _) = load(Agent::Gemini, root, &home, &rows[0], None).unwrap();
+        let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+        assert_eq!(view[1]["text"], "Answer");
+        assert_eq!(
+            view[1]["steps"],
+            json!([
+                {"kind":"thinking"},
+                {"kind":"toolCall", "name":"read_file", "callIndex":0, "detail":"example.txt"},
+                {"kind":"toolResult", "name":"read_file", "callIndex":0, "failed":false},
+                {"kind":"toolCall", "name":"replace", "callIndex":1, "detail":"edit.txt"},
+                {"kind":"toolResult", "name":"replace", "callIndex":1, "failed":true},
+                {"kind":"toolCall", "name":"run_shell_command", "callIndex":2}
+            ])
+        );
+        assert!(!view.to_string().contains("Hidden"));
+    }
+}
+
 pub(super) fn verify(agent: &str, parsed: native::Parsed, answer: &str, failed: bool) {
     let messages = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
     assert_eq!(messages.as_array().unwrap().len(), 2, "{agent}");

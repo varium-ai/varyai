@@ -29,6 +29,7 @@
   "routing_upstream_channel_restricted": "上游订阅端点拒绝了该请求（渠道策略仅允许受认可的客户端）。",
   "routing_upstream_invalid_parameters_rejected": "上游端点拒绝了请求参数，请检查对话中工具的名称和参数 Schema 是否受支持。",
   "routing_upstream_connection_failed": "连接上游供应商失败，请检查网络连接、系统代理设置或供应商端点是否可达。",
+  "routing_upstream_timeout": "上游供应商响应超时。",
   "routing_upstream_rejected": "上游供应商拒绝了该请求，请在 VaryAI 中检查供应商状态、额度或运行日志。",
   "routing_upstream_response_invalid": "上游供应商返回了无效或不受支持的响应格式。",
   "routing_candidates_unavailable": "当前路由组内所有候选供应商均失败或不可用，请检查配置与网络状态。",

@@ -249,7 +249,10 @@ async fn forward_to_provider(
         .as_ref()
         .is_some_and(|p| p.category.as_deref() != Some("official"));
     let mut target = format!("{}/chat/completions", upstream.trim_end_matches('/'));
-    if let Some(provider) = provider.filter(|p| p.category.as_deref() != Some("official")) {
+    if let Some(provider) = provider
+        .as_ref()
+        .filter(|p| p.category.as_deref() != Some("official"))
+    {
         if let Some(diag) = &diag {
             diag.set_stage("provider_config");
         }
@@ -342,7 +345,7 @@ async fn forward_to_provider(
         }
         headers.insert(header::AUTHORIZATION, auth);
         parts.headers = headers;
-        if super::native_protocol::needs_conversion(&provider, &parts.uri)? {
+        if super::native_protocol::needs_conversion(provider, &parts.uri)? {
             normalize_chat_for_conversion(&mut payload);
             let state = state
                 .as_ref()
@@ -440,6 +443,31 @@ async fn forward_to_provider(
         redirects += 1;
     };
     let status = response.status();
+    if is_api && (status.is_client_error() || status.is_server_error()) {
+        let config = provider
+            .as_ref()
+            .map_or(&serde_json::Value::Null, |provider| {
+                &provider.settings_config
+            });
+        let error = super::security::upstream_error::relay_http_error(
+            response,
+            &payload,
+            config,
+            &parts.headers,
+            &[],
+        )
+        .await;
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "upstream_rejected",
+                "upstream_error",
+                Some(error.reason()),
+                Some(status.as_u16()),
+                error.hints(),
+            );
+        }
+        return Ok(error.to_response());
+    }
     if status.is_success() {
         if let Some(trace) = parts
             .extensions

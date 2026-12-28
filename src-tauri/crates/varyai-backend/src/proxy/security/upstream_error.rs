@@ -28,6 +28,7 @@ use std::{
 };
 
 const REDACTED: &str = "[REDACTED]";
+pub const HTTP_ERROR_LIMIT: usize = 1024 * 1024;
 
 #[cfg(test)]
 pub(super) mod error_detail_test_support {
@@ -46,6 +47,14 @@ pub struct SafeUpstreamError {
     status: StatusCode,
     body: Option<Bytes>,
     reason: &'static str,
+    relay: Option<Box<HttpRelay>>,
+}
+
+#[derive(Default)]
+struct HttpRelay {
+    headers: http::HeaderMap,
+    hints: Vec<&'static str>,
+    decoded: Option<Bytes>,
 }
 impl fmt::Debug for SafeUpstreamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -71,13 +80,39 @@ impl SafeUpstreamError {
             status,
             body: None,
             reason: "body_safety_context_failed",
+            relay: None,
         }
     }
     pub fn status(&self) -> StatusCode {
         self.status
     }
+    pub fn http_body_unavailable(status: StatusCode) -> Self {
+        Self {
+            reason: "body_read_or_decode_failed",
+            relay: Some(Box::new(HttpRelay::default())),
+            ..Self::unavailable(status)
+        }
+    }
     pub fn reason(&self) -> &'static str {
         self.reason
+    }
+    pub(in crate::proxy) fn body_text(&self) -> Option<&str> {
+        let decoded = self
+            .relay
+            .as_deref()
+            .and_then(|relay| relay.decoded.as_deref());
+        std::str::from_utf8(decoded.or(self.body.as_deref())?).ok()
+    }
+    pub(in crate::proxy) fn is_relayed_http(&self) -> bool {
+        self.relay.is_some()
+    }
+    pub(in crate::proxy) fn hints(&self) -> Vec<&'static str> {
+        self.relay
+            .as_ref()
+            .map_or_else(Vec::new, |relay| relay.hints.clone())
+    }
+    pub(in crate::proxy) fn headers(&self) -> Option<&http::HeaderMap> {
+        self.relay.as_ref().map(|relay| &relay.headers)
     }
     pub fn to_response(&self) -> Response {
         let body = self.body.clone().unwrap_or_else(|| {
@@ -90,12 +125,187 @@ impl SafeUpstreamError {
         });
         let mut response = Response::new(Body::from(body));
         *response.status_mut() = self.status;
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            http::HeaderValue::from_static("application/json"),
-        );
+        if let Some(relay) = &self.relay {
+            *response.headers_mut() = relay.headers.clone();
+        }
+        if self.body.is_none() || self.reason == "upstream_error" {
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+        }
         response
     }
+}
+
+/// Preserve the upstream representation after checking it for private data.
+/// A failed check withholds the entity while retaining the upstream status.
+pub async fn relay_http_error(
+    response: ProxyResponse,
+    request: &Value,
+    provider: &Value,
+    outbound_headers: &http::HeaderMap,
+    credentials: &[String],
+) -> SafeUpstreamError {
+    let status = response.status();
+    let Some(runtime) = super::runtime::audit_security_runtime() else {
+        return SafeUpstreamError {
+            relay: Some(Box::new(HttpRelay::default())),
+            ..SafeUpstreamError::unavailable(status)
+        };
+    };
+    let budget = PayloadBudget::default();
+    let Ok(sent) = ErrorCredentials::capture(outbound_headers, budget.clone()) else {
+        return SafeUpstreamError {
+            relay: Some(Box::new(HttpRelay::default())),
+            ..SafeUpstreamError::unavailable(status)
+        };
+    };
+    let context = ErrorSafetyContext {
+        runtime: &runtime,
+        request,
+        provider,
+        credentials,
+        sent_credentials: Some(&sent),
+        budget,
+    };
+    let mut hints = Vec::new();
+    let mut retry_after = None;
+    let operation = async {
+        let mut headers = response.headers().clone();
+        crate::proxy::response_processor::strip_hop_by_hop_response_headers(&mut headers);
+        let safety = Safety::build_for_relay(&context).map_err(|_| "body_safety_failed")?;
+        retry_after = headers
+            .get(header::RETRY_AFTER)
+            .filter(|value| checked_header(&safety, value))
+            .cloned();
+        let body = response
+            .bytes_with_limit(HTTP_ERROR_LIMIT)
+            .await
+            .map_err(|_| "body_limit_or_read_failed")?;
+        let decoded = if headers.contains_key(header::CONTENT_ENCODING) {
+            let decoder = super::upstream_guard::NativeJsonDecoder::new(&headers)
+                .map_err(|_| "body_read_or_decode_failed")?;
+            let copy =
+                PayloadBuffer::try_from_slice(&body, context.budget.clone(), HTTP_ERROR_LIMIT)
+                    .map_err(|_| "body_limit_or_read_failed")?;
+            Some(Bytes::from_owner(OwnedWire(
+                decoder
+                    .decode(copy, &context.budget, HTTP_ERROR_LIMIT)
+                    .map_err(|_| "body_read_or_decode_failed")?,
+            )))
+        } else {
+            None
+        };
+        let plaintext = decoded.as_deref().unwrap_or(&body);
+        hints = crate::proxy::protocol_bridge::grok::rejection_hints(plaintext);
+        let text = std::str::from_utf8(plaintext).map_err(|_| "body_encoding_failed")?;
+        let is_json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| {
+                v.trim().eq_ignore_ascii_case("application/json") || v.trim().ends_with("+json")
+            });
+        if !text.is_empty() && (is_json || text.trim_start().starts_with(['{', '['])) {
+            let parsed =
+                PayloadJson::try_from_str(text, context.budget.clone(), isize::MAX as usize)
+                    .map_err(|_| "body_safety_failed")?;
+            let value = parsed.as_value();
+            let checked = encode_checked(
+                &CheckedValue {
+                    value,
+                    safety: &safety,
+                    depth: 0,
+                },
+                &context.budget,
+            )
+            .map_err(|_| "body_safety_failed")?;
+            let checked =
+                std::str::from_utf8(checked.as_slice()).map_err(|_| "body_safety_failed")?;
+            let checked =
+                PayloadJson::try_from_str(checked, context.budget.clone(), isize::MAX as usize)
+                    .map_err(|_| "body_safety_failed")?;
+            if checked.as_value() != value {
+                return Err("body_safety_failed");
+            }
+            if safety
+                .sanitized(text)
+                .map_err(|_| "body_safety_failed")?
+                .as_str()
+                != text
+            {
+                return Err("body_safety_failed");
+            }
+        } else if safety
+            .sanitized(text)
+            .map_err(|_| "body_safety_failed")?
+            .as_str()
+            != text
+        {
+            return Err("body_safety_failed");
+        }
+        let mut clean_headers = http::HeaderMap::new();
+        for (name, value) in &headers {
+            if matches!(
+                name.as_str(),
+                "set-cookie"
+                    | "set-cookie2"
+                    | "authorization"
+                    | "x-api-key"
+                    | "x-goog-api-key"
+                    | "location"
+                    | "refresh"
+                    | "clear-site-data"
+                    | "content-security-policy"
+            ) {
+                continue;
+            }
+            if checked_header(&safety, value) {
+                clean_headers.append(name, value.clone());
+            }
+        }
+        clean_headers.insert(
+            "content-security-policy",
+            http::HeaderValue::from_static("sandbox; default-src 'none'"),
+        );
+        clean_headers.insert(
+            "x-content-type-options",
+            http::HeaderValue::from_static("nosniff"),
+        );
+        Ok((body, clean_headers, decoded))
+    };
+    let (body, mut headers, reason, decoded) =
+        match tokio::time::timeout(Duration::from_secs(5), operation).await {
+            Ok(Ok((body, headers, decoded))) => {
+                (Some(body), headers, "upstream_http_response", decoded)
+            }
+            Ok(Err(reason)) => (None, http::HeaderMap::new(), reason, None),
+            Err(_) => (None, http::HeaderMap::new(), "body_read_timeout", None),
+        };
+    if body.is_none() {
+        if let Some(value) = retry_after {
+            headers.insert(header::RETRY_AFTER, value);
+        }
+    }
+    SafeUpstreamError {
+        status,
+        body,
+        reason,
+        relay: Some(Box::new(HttpRelay {
+            headers,
+            hints,
+            decoded,
+        })),
+    }
+}
+
+fn checked_header(safety: &Safety<'_>, value: &http::HeaderValue) -> bool {
+    value.to_str().is_ok_and(|text| {
+        safety
+            .sanitized(text)
+            .is_ok_and(|checked| checked.as_str() == text)
+    })
 }
 
 // Independent of log redaction; this owner is never formatted or persisted.
@@ -113,6 +323,7 @@ impl ErrorCredentials {
             "x-api-key",
             "x-goog-api-key",
             "cookie",
+            "cosy-key",
             "proxy-authorization",
         ] {
             for value in headers.get_all(name) {
@@ -398,6 +609,120 @@ impl<'a> Safety<'a> {
             }
         }
         Ok(safety)
+    }
+    fn build_for_relay(context: &'a ErrorSafetyContext<'a>) -> Result<Self, TokenError> {
+        let mut safety = Self {
+            context,
+            patterns: PayloadVec::new(context.budget.clone())?,
+            pattern_bytes: 0,
+            nodes: 0,
+            work: Work(AtomicUsize::new(0)),
+        };
+        safety.relay_source(context.request, false, false, 0)?;
+        safety.relay_source(context.provider, true, false, 0)?;
+        for raw in context.credentials {
+            safety.secret(raw)?;
+        }
+        if let Some(credentials) = context.sent_credentials {
+            for raw in credentials.values.as_slice() {
+                safety.secret(raw.as_str())?;
+            }
+        }
+        Ok(safety)
+    }
+    fn relay_source(
+        &mut self,
+        value: &Value,
+        private: bool,
+        tool_input: bool,
+        depth: usize,
+    ) -> Result<(), TokenError> {
+        if depth > 64 {
+            return Err(TokenError::CapacityExceeded);
+        }
+        self.work.charge(1)?;
+        match value {
+            Value::String(raw) if private => {
+                if tool_input {
+                    self.private_text(raw, depth)?;
+                } else {
+                    self.variants(raw)?;
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    self.relay_source(value, private, tool_input, depth + 1)?;
+                }
+            }
+            Value::Object(values) => {
+                for (key, value) in values {
+                    self.work.charge(key.len())?;
+                    if tool_input {
+                        self.variants(key)?;
+                    }
+                    let tool_input = tool_input
+                        || matches!(key.as_str(), "arguments" | "tool_input")
+                        || (key == "input"
+                            && values.get("type").and_then(Value::as_str) == Some("tool_use"))
+                        || (key == "args" && private);
+                    if depth == 0 && matches!(key.as_str(), "model" | "api_format" | "apiFormat") {
+                        continue;
+                    }
+                    if depth == 0 && matches!(key.as_str(), "base_url" | "baseURL" | "baseUrl") {
+                        if let Some(raw) = value.as_str() {
+                            self.private_url(raw)?;
+                        }
+                        continue;
+                    }
+                    if matches!(key.as_str(), "role" | "type" | "code" | "status") && !tool_input {
+                        continue;
+                    }
+                    self.relay_source(
+                        value,
+                        private
+                            || tool_input
+                            || matches!(
+                                key.as_str(),
+                                "input"
+                                    | "messages"
+                                    | "contents"
+                                    | "chat_context"
+                                    | "content"
+                                    | "text"
+                                    | "instructions"
+                                    | "metadata"
+                                    | "config"
+                                    | "env"
+                                    | "api_key"
+                                    | "apiKey"
+                                    | "authorization"
+                                    | "password"
+                                    | "token"
+                                    | "system"
+                                    | "prompt"
+                                    | "output"
+                                    | "tools"
+                                    | "systemInstruction"
+                                    | "system_instruction"
+                                    | "reasoning_content"
+                                    | "thinking"
+                                    | "encrypted_content"
+                            ),
+                        tool_input,
+                        depth + 1,
+                    )?;
+                }
+            }
+            Value::Number(_) | Value::Bool(_) if tool_input => {
+                let encoded = encode_checked(value, &self.context.budget)?;
+                self.variants(
+                    std::str::from_utf8(encoded.as_slice())
+                        .map_err(|_| TokenError::RedactionFailed)?,
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
     fn pattern(&mut self, raw: &str) -> Result<(), TokenError> {
         if raw.is_empty() {
@@ -1223,16 +1548,19 @@ pub(super) async fn read_error(
             status,
             body: Some(body),
             reason: "upstream_error",
+            relay: None,
         },
         Ok(Err(reason)) => SafeUpstreamError {
             status,
             body: None,
             reason,
+            relay: None,
         },
         Err(_) => SafeUpstreamError {
             status,
             body: None,
             reason: "body_read_timeout",
+            relay: None,
         },
     }
 }

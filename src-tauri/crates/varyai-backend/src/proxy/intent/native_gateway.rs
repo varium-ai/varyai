@@ -383,13 +383,15 @@ pub async fn forward(
     body: Bytes,
     query: Option<&str>,
 ) -> Response {
-    forward_with_diag(endpoint, source_headers, body, query, None).await
+    let input = super::super::pi::json::parse(&body).unwrap_or(Value::Null);
+    forward_with_diag(endpoint, source_headers, body, &input, query, None).await
 }
 
 pub async fn forward_with_diag(
     endpoint: Endpoint,
     source_headers: HeaderMap,
     body: Bytes,
+    input: &Value,
     query: Option<&str>,
     diag: Option<&super::super::request_diagnostics::RequestDiagnosticHandle>,
 ) -> Response {
@@ -406,12 +408,13 @@ pub async fn forward_with_diag(
                 );
             }
             return super::error(
-                StatusCode::BAD_GATEWAY,
+                StatusCode::SERVICE_UNAVAILABLE,
                 "routing_upstream_connection_failed",
             );
         }
     };
     let url = target_url(endpoint.path(), &source_headers, query);
+    let headers = outbound_headers(&source_headers);
     let mut body = super::super::responses_replay::normalize_official_wire(&body)
         .map(Bytes::from)
         .unwrap_or(body);
@@ -424,7 +427,7 @@ pub async fn forward_with_diag(
         }
         let request = current_client
             .post(&url)
-            .headers(outbound_headers(&source_headers))
+            .headers(headers.clone())
             .body(body.clone());
         let upstream = match super::super::http_client::send_with_header_timeout(
             request,
@@ -456,31 +459,23 @@ pub async fn forward_with_diag(
                     );
                 }
                 return super::error(
-                    StatusCode::BAD_GATEWAY,
+                    StatusCode::SERVICE_UNAVAILABLE,
                     "routing_upstream_connection_failed",
                 );
             }
             Err(ref err) => {
+                let (status, code) = super::super::error::upstream_transport_failure(err);
                 if let Some(diag) = diag {
                     let (_, detail) =
                         super::super::request_diagnostics::classify_proxy_error_detail(err);
-                    diag.record_error(
-                        "upstream_send",
-                        "routing_upstream_connection_failed",
-                        Some(detail),
-                        None,
-                        Vec::new(),
-                    );
+                    diag.record_error("upstream_send", code, Some(detail), None, Vec::new());
                 }
-                return super::error(
-                    StatusCode::BAD_GATEWAY,
-                    "routing_upstream_connection_failed",
-                );
+                return super::error(status, code);
             }
         };
         if !matches!(endpoint, Endpoint::Responses) {
             record_native_relay_diag(diag, &upstream);
-            return relay(upstream);
+            return relay_inference(upstream, input, &headers).await;
         }
         let (upstream, id) = recovery.inspect(upstream).await;
         if let Some(next) =
@@ -497,8 +492,28 @@ pub async fn forward_with_diag(
             continue;
         }
         record_native_relay_diag(diag, &upstream);
-        return relay(upstream);
+        return relay_inference(upstream, input, &headers).await;
     }
+}
+
+async fn relay_inference(
+    upstream: super::super::hyper_client::ProxyResponse,
+    input: &Value,
+    headers: &HeaderMap,
+) -> Response {
+    let status = upstream.status();
+    if status.is_client_error() || status.is_server_error() {
+        return super::super::security::upstream_error::relay_http_error(
+            upstream,
+            input,
+            &Value::Null,
+            headers,
+            &[],
+        )
+        .await
+        .to_response();
+    }
+    relay(upstream)
 }
 
 fn record_native_relay_diag(

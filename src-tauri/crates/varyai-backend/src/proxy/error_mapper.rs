@@ -9,7 +9,7 @@ use super::ProxyError;
 /// 映射规则：
 /// - 上游错误：直接使用上游返回的状态码
 /// - 超时：504 Gateway Timeout
-/// - 连接失败：502 Bad Gateway
+/// - 连接失败：503 Service Unavailable
 /// - 无可用 Provider：503 Service Unavailable
 /// - 重试耗尽：503 Service Unavailable
 /// - 认证错误：401 Unauthorized
@@ -30,8 +30,8 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 超时错误：504 Gateway Timeout
         ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => 504,
 
-        // 转发失败/连接失败：502 Bad Gateway
-        ProxyError::ForwardFailed(_) => 502,
+        // 转发失败/连接失败：503 Service Unavailable
+        ProxyError::ForwardFailed(_) => 503,
 
         // 无可用 Provider：503 Service Unavailable
         ProxyError::NoAvailableProvider => 503,
@@ -73,8 +73,12 @@ pub fn get_error_message(error: &ProxyError) -> String {
         ) => error.to_string(),
         ProxyError::DlpForward(error) => error.client_message().to_string(),
         ProxyError::UpstreamError { status, .. } => format!("上游错误 ({status})"),
-        ProxyError::Timeout(msg) => format!("请求超时: {msg}"),
-        ProxyError::ForwardFailed(msg) => format!("转发失败: {msg}"),
+        ProxyError::Timeout(_)
+        | ProxyError::StreamIdleTimeout(_)
+        | ProxyError::ForwardFailed(_) => {
+            let (_, code) = super::error::upstream_transport_failure(error);
+            super::error_i18n::routing_message(code).to_string()
+        }
         ProxyError::NoAvailableProvider => "无可用 Provider".to_string(),
         ProxyError::AllProvidersCircuitOpen => "所有供应商已熔断，无可用渠道".to_string(),
         ProxyError::NoProvidersConfigured => "未配置供应商".to_string(),
@@ -108,7 +112,12 @@ mod tests {
     #[test]
     fn test_map_connection_error() {
         let error = ProxyError::ForwardFailed("Connection refused".to_string());
-        assert_eq!(map_proxy_error_to_status(&error), 502);
+        assert_eq!(map_proxy_error_to_status(&error), 503);
+        use axum::response::IntoResponse;
+        assert_eq!(
+            error.into_response().status(),
+            http::StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

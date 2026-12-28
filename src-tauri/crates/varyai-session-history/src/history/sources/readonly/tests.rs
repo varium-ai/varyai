@@ -443,6 +443,112 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
 }
 
 #[test]
+fn workbuddy_history_uses_conversation_time_and_skips_metadata_only_journals() {
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &tmp.path().canonicalize().unwrap();
+        let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id,title,custom_title,deleted_at,created_at,updated_at,last_activity_at);
+            INSERT INTO sessions VALUES
+            ('index','Indexed',NULL,-1,1700000100000,1900000000000,0),
+            ('unknown','Unknown time',NULL,-1,NULL,1900000000000,'bad timestamp'),
+            ('active','Last activity',NULL,-1,1700000000000,1900000000000,'2023-11-14T22:15:50Z'),
+            ('empty','Empty',NULL,-1,1700000300000,1900000000000,NULL),
+            ('zero',NULL,NULL,-1,1700000330000,1900000000000,NULL),
+            ('packed-zero',NULL,NULL,-1,1700000340000,1900000000000,NULL),
+            ('used','Used',NULL,-1,1700000000000,1900000000000,1700000200000);")
+            .unwrap();
+        drop(db);
+        fixture(root, "projects/p/zero.jsonl", "");
+        fixture(root, "projects/p/packed-zero.jsonl", "");
+        compression::pack_fixture(&root.join("projects/p/packed-zero.jsonl"));
+        fixture(
+            root,
+            "projects/p/empty.jsonl",
+            r#"{"type":"session-meta","sessionId":"empty"}
+{"type":"ai-title","sessionId":"empty","aiTitle":"Empty"}"#,
+        );
+        fixture(
+            root,
+            "projects/p/used.jsonl",
+            r#"{"type":"message","role":"user","sessionId":"used","content":"Synthetic conversation","timestamp":1700000200000}
+{"type":"context-usage","sessionId":"used","timestamp":1900000000000}"#,
+        );
+        let list = || {
+            list_page(
+                agent,
+                0,
+                &[(root, store(root).unwrap())],
+                &Default::default(),
+                None,
+            )
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| (row.native_id, row.updated))
+            .collect::<Vec<_>>()
+        };
+        let expected = [
+            ("used", 1700000200),
+            ("active", 1700000150),
+            ("index", 1700000100),
+            ("unknown", 0),
+        ]
+        .map(|(id, time)| (id.to_owned(), time));
+        assert_eq!(list(), expected);
+        rusqlite::Connection::open(root.join("workbuddy.db"))
+            .unwrap()
+            .execute("UPDATE sessions SET updated_at=1950000000000", [])
+            .unwrap();
+        assert_eq!(list(), expected);
+
+        let search = HistorySearch {
+            text: "empty".into(),
+            project: None,
+        };
+        assert!(list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            Some(&search)
+        )
+        .unwrap()
+        .rows
+        .is_empty());
+
+        fixture(
+            root,
+            "projects/p/partial.jsonl",
+            r#"{"type":"session-meta","sessionId":"partial"}
+{"type":"message"#,
+        );
+        rusqlite::Connection::open(root.join("workbuddy.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions VALUES ('partial','Partial',NULL,-1,NULL,NULL,NULL)",
+                [],
+            )
+            .unwrap();
+        fixture(
+            root,
+            "projects/p/attachment.jsonl",
+            r#"{"type":"message","role":"user","sessionId":"attachment","timestamp":"1700000350","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}"#,
+        );
+        let rows = list();
+        assert!(rows.contains(&("partial".into(), 0)));
+        assert_eq!(rows[0], ("attachment".into(), 1700000350));
+        fixture(
+            root,
+            "projects/p/empty.jsonl",
+            r#"{"type":"session-meta","sessionId":"empty"}
+{"type":"message","role":"user","sessionId":"empty","content":"First prompt","timestamp":1700000400000}"#,
+        );
+        assert_eq!(list()[0], ("empty".into(), 1700000400));
+    }
+}
+
+#[test]
 fn workbuddy_native_archive_state_survives_file_metadata_precedence_in_both_editions() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -1876,6 +1982,92 @@ fn kimi_session_images_keep_upload_and_successful_media_results_in_order() {
     assert!(read()[2].image_urls.is_empty());
     fs::remove_file(session.join(format!("media/{upload}.png"))).unwrap();
     assert!(read()[0].image_urls.is_empty());
+}
+
+#[test]
+fn kimi_previews_the_confirmed_write_and_leaves_existing_files_as_text() {
+    use serde_json::json;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let cwd = root.join("project");
+    let svg = r#"<svg><circle r="4"/></svg>"#;
+    let other = r#"<svg><rect width="2" height="2"/></svg>"#;
+    for name in ["owned.svg", "failed.svg", "unmatched.svg", "unrelated.svg"] {
+        fixture(&cwd, name, svg);
+    }
+    fixture(&cwd, "existing.svg", other);
+    fixture(&root, "outside.svg", svg);
+    fixture(
+        &root,
+        "sessions/w/s/state.json",
+        json!({"sessionId":"s","workDir":cwd}).to_string(),
+    );
+    let event = |event| json!({"type":"context.append_loop_event","agentId":"main","event":event});
+    let call = |id, name, path| {
+        event(
+            json!({"type":"tool.call","name":name,"uuid":id,"toolCallId":id,"args":{"path":path,"content":svg}}),
+        )
+    };
+    let result = |id, parent, path, failed: Option<bool>| {
+        let mut outcome = json!({"output":format!("Wrote {} bytes to {path}",svg.len())});
+        if let Some(failed) = failed {
+            outcome["isError"] = json!(failed);
+        }
+        event(json!({"type":"tool.result","toolCallId":id,"parentUuid":parent,"result":outcome}))
+    };
+    let reply = "Created `owned.svg`. Left `existing.svg` unchanged. Also mentioned `failed.svg` and `unmatched.svg`.";
+    let rows = [
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":"Create an image"}),
+        call("read", "Read", "existing.svg"),
+        result("read", "read", "existing.svg", Some(false)),
+        call("ok", "Write", "owned.svg"),
+        result("ok", "ok", "owned.svg", None),
+        call("failed", "Write", "failed.svg"),
+        result("failed", "failed", "failed.svg", Some(true)),
+        call("unmatched", "Write", "unmatched.svg"),
+        result("unmatched", "other", "unmatched.svg", Some(false)),
+        call("mismatch", "Write", "unrelated.svg"),
+        result("mismatch", "mismatch", "other.svg", Some(false)),
+        call("outside", "Write", "../outside.svg"),
+        result("outside", "outside", "../outside.svg", Some(false)),
+        event(json!({"type":"content.part","part":{"type":"text","text":reply}})),
+        json!({"type":"turn.steer","origin":{"kind":"user"},"input":"Describe the previous file"}),
+        event(
+            json!({"type":"content.part","part":{"type":"text","text":"The file was `owned.svg`."}}),
+        ),
+    ];
+    fixture(
+        &root,
+        "sessions/w/s/agents/main/wire.jsonl",
+        rows.map(|row| row.to_string()).join("\n"),
+    );
+    let rows = entries(Agent::Kimi, &root, &home).unwrap().0;
+    let (parsed, _) = load(Agent::Kimi, &root, &home, &rows[0], None).unwrap();
+    let project = || {
+        images::messages_with_assistant_roots(
+            parsed.turns.iter().cloned(),
+            std::slice::from_ref(&root),
+            Some(&cwd),
+            std::slice::from_ref(&cwd),
+        )
+    };
+    let messages = project();
+    let preview = svg::sanitize_visualize_svg(svg).unwrap();
+    assert_eq!(messages.iter().map(|m| m.images).sum::<usize>(), 1);
+    assert_eq!(
+        messages
+            .iter()
+            .find(|m| m.text == reply)
+            .unwrap()
+            .image_urls,
+        [preview]
+    );
+    assert_eq!(messages.last().unwrap().images, 0);
+
+    fixture(&cwd, "owned.svg", other);
+    assert!(project().iter().all(|m| m.image_urls.is_empty()));
 }
 
 #[test]

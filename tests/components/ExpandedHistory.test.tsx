@@ -147,8 +147,18 @@ it.each(inventory)(
     fireEvent.click(summary);
     expect(groups[0].open).toBe(true);
     expect(groups[0]).toHaveTextContent("Thinking");
+    expect(groups[0]).toHaveTextContent("No thinking details available");
     expect(groups[0]).toHaveTextContent("Read");
     expect(groups[0]).toHaveTextContent("failed");
+    const operation = groups[0].querySelector<HTMLDetailsElement>(
+      "details.history-operation",
+    )!;
+    expect(operation.open).toBe(false);
+    fireEvent.click(operation.querySelector("summary")!);
+    expect(operation.open).toBe(true);
+    expect(
+      operation.querySelector(".history-operation-body"),
+    ).toHaveTextContent("No additional details available");
     expect(groups[1].open).toBe(false);
     fireEvent.click(summary);
     expect(groups[0].open).toBe(false);
@@ -936,6 +946,41 @@ it("automatically reads Doubao desktop text without a CLI action", async () => {
   expect(
     screen.queryByText("sessionHistory.doubaoCopyResume"),
   ).not.toBeInTheDocument();
+});
+
+it("keeps the saved reply after a partial Doubao sync and can show desktop pages", async () => {
+  const question = { role: "user", text: "Same question", images: 0 };
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      question,
+      { role: "assistant", text: "Saved complete answer", images: 0 },
+    ],
+  });
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+    messages: [
+      question,
+      { role: "assistant", text: "Some desktop text", images: 0 },
+    ],
+    next: null,
+    complete: false,
+    preserved: false,
+  });
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await screen.findByText("sessionHistory.partialTranscript");
+  expect(screen.getByText("Saved complete answer")).toBeVisible();
+  fireEvent.click(btn("sessionHistory.doubaoShowDesktopHistory"));
+  expect(screen.getByText("Some desktop text")).toBeVisible();
+  fireEvent.click(btn("sessionHistory.doubaoShowSavedHistory"));
+  expect(screen.getByText("Saved complete answer")).toBeVisible();
 });
 
 it.each([

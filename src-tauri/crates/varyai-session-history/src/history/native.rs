@@ -16,6 +16,7 @@ pub(super) struct Parsed {
     pub complete: bool,
     pub(super) countable_history: bool,
     pub(super) native_prompt_count: Option<usize>,
+    pub(super) metadata_only: bool,
     pub paginated: bool,
     pub records: usize,
 }
@@ -34,6 +35,7 @@ impl Parsed {
             complete,
             countable_history: true,
             native_prompt_count: None,
+            metadata_only: false,
             paginated: false,
             records: 0,
             export_tools,

@@ -316,17 +316,22 @@ async fn observe_native_passthrough_response(
         return response;
     }
     let (parts, body) = response.into_parts();
-    match axum::body::to_bytes(body, 64 * 1024).await {
+    match axum::body::to_bytes(
+        body,
+        super::super::security::upstream_error::HTTP_ERROR_LIMIT,
+    )
+    .await
+    {
         Ok(bytes) => {
             if is_codex_usage_limit_reached(&bytes) && runtime.native.set_codex_used_up(true) {
                 runtime.trigger_menu_refresh();
             }
             axum::response::Response::from_parts(parts, axum::body::Body::from(bytes))
         }
-        Err(_) => super::error(
-            StatusCode::BAD_GATEWAY,
-            "routing_upstream_connection_failed",
-        ),
+        Err(_) => super::super::security::upstream_error::SafeUpstreamError::http_body_unavailable(
+            parts.status,
+        )
+        .to_response(),
     }
 }
 
@@ -491,7 +496,7 @@ async fn validated_native_compaction(
     }
     match super::compaction::validate_native(response, operation).await {
         Ok(response) => response,
-        Err(code) => super::error(StatusCode::BAD_GATEWAY, code),
+        Err(code) => super::error(StatusCode::INTERNAL_SERVER_ERROR, code),
     }
 }
 
@@ -667,13 +672,13 @@ pub(super) async fn execute_responses(
     }
     let (summary, usage) = match super::compaction::collect_summary(response).await {
         Ok(summary) => summary,
-        Err(code) => return super::error(StatusCode::BAD_GATEWAY, code),
+        Err(code) => return super::error(StatusCode::INTERNAL_SERVER_ERROR, code),
     };
     let Some(index) = selected.0.read().ok().and_then(|index| *index) else {
-        return super::error(StatusCode::BAD_GATEWAY, FAILED);
+        return super::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     };
     let Some(target) = session.targets.get(index) else {
-        return super::error(StatusCode::BAD_GATEWAY, FAILED);
+        return super::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     };
     let Some(store) = store else {
         return super::error(StatusCode::SERVICE_UNAVAILABLE, FAILED);
@@ -681,7 +686,10 @@ pub(super) async fn execute_responses(
     let checkpoint_ctx = checkpoint_context(&context, &alias, target);
     match store.seal(&checkpoint_ctx, &summary) {
         Ok(seal) => super::compaction::checkpoint_response(operation, seal, usage),
-        Err(_) => super::error(StatusCode::BAD_GATEWAY, "routing_checkpoint_unavailable"),
+        Err(_) => super::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "routing_checkpoint_unavailable",
+        ),
     }
 }
 
@@ -1201,14 +1209,9 @@ pub async fn handle(
                         if let Some(diag) = &diag {
                             diag.record_proxy_error("native_forward", err);
                         }
-                        emit_native_failure(
-                            StatusCode::BAD_GATEWAY.as_u16(),
-                            "routing_upstream_connection_failed".to_string(),
-                        );
-                        return super::error(
-                            StatusCode::BAD_GATEWAY,
-                            "routing_upstream_connection_failed",
-                        );
+                        let (status, code) = super::super::error::upstream_transport_failure(err);
+                        emit_native_failure(status.as_u16(), code.to_string());
+                        return super::error(status, code);
                     }
                 };
                 if !response.status().is_success() {
@@ -1287,6 +1290,7 @@ pub async fn handle(
             endpoint,
             parts.headers,
             bytes,
+            &original,
             parts.uri.query(),
             diag.as_ref(),
         )
@@ -1398,13 +1402,13 @@ pub async fn handle(
     }
     let (summary, usage) = match super::compaction::collect_summary(response).await {
         Ok(summary) => summary,
-        Err(code) => return super::error(StatusCode::BAD_GATEWAY, code),
+        Err(code) => return super::error(StatusCode::INTERNAL_SERVER_ERROR, code),
     };
     let Some(index) = selected.0.read().ok().and_then(|index| *index) else {
-        return super::error(StatusCode::BAD_GATEWAY, FAILED);
+        return super::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     };
     let Some(target) = session.targets.get(index) else {
-        return super::error(StatusCode::BAD_GATEWAY, FAILED);
+        return super::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     };
     let context = checkpoint_context(&context, &alias, target);
     match store.seal(&context, &summary) {
@@ -1412,7 +1416,10 @@ pub async fn handle(
             runtime.native.observed();
             super::compaction::checkpoint_response(operation, seal, usage)
         }
-        _ => super::error(StatusCode::BAD_GATEWAY, "routing_checkpoint_unavailable"),
+        _ => super::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "routing_checkpoint_unavailable",
+        ),
     }
 }
 
@@ -2260,6 +2267,8 @@ mod tests {
         use http_body_util::BodyExt;
         use std::sync::Mutex;
 
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
+        const PRIVATE: &str = "fixture-native-codex-tool-path";
         let seen = Arc::new(Mutex::new(Vec::<(String, HeaderMap, Bytes)>::new()));
         let observed = seen.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -2314,6 +2323,16 @@ mod tests {
                         .status(StatusCode::OK)
                         .header(header::CONTENT_TYPE, "text/event-stream")
                         .body(Body::from_stream(stream))
+                        .expect("fixture response");
+                }
+                if request_headers.contains_key("x-native-rate-limit") {
+                    return Response::builder()
+                        .status(StatusCode::TOO_MANY_REQUESTS)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::RETRY_AFTER, "23")
+                        .body(Body::from(
+                            serde_json::json!({"error": PRIVATE}).to_string(),
+                        ))
                         .expect("fixture response");
                 }
                 Response::builder()
@@ -2451,12 +2470,48 @@ mod tests {
                 .is_err()
         );
 
-        let requests = seen.lock().expect("fixture");
-        assert_eq!(requests.len(), 6);
-        assert_eq!(requests[4].0, "/backend-api/codex/responses");
-        assert_eq!(requests[5].0, "/backend-api/codex/responses");
+        {
+            let requests = seen.lock().expect("fixture");
+            assert_eq!(requests.len(), 6);
+            assert_eq!(requests[4].0, "/backend-api/codex/responses");
+            assert_eq!(requests[5].0, "/backend-api/codex/responses");
+        }
+        let mut rejection_headers = headers;
+        rejection_headers.insert("x-native-rate-limit", "1".parse()?);
+        let original =
+            serde_json::json!({"input":[{"type":"function_call","arguments":{"path":PRIVATE}}]});
+        let rejected = super::super::native_gateway::forward_with_diag(
+            super::super::native_gateway::Endpoint::Compact,
+            rejection_headers,
+            Bytes::from_static(
+                br#"{"input":[{"type":"function_call","arguments":{"path":"redacted"}}]}"#,
+            ),
+            &original,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rejected.headers()[header::RETRY_AFTER], "23");
+        let error: Value =
+            serde_json::from_slice(&axum::body::to_bytes(rejected.into_body(), 1024).await?)?;
+        assert_eq!(error["error"]["code"], "upstream_error_body_unavailable");
 
         task.abort();
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let dead_address = dead.local_addr()?;
+        drop(dead);
+        let _dead_origin = super::super::native_gateway::set_test_origin(format!(
+            "http://{dead_address}/backend-api/codex"
+        ));
+        let unavailable = super::super::native_gateway::forward(
+            super::super::native_gateway::Endpoint::Responses,
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"input":"synthetic"}"#),
+            None,
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 

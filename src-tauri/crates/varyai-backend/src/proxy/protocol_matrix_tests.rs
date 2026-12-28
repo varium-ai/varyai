@@ -78,7 +78,7 @@ async fn four_protocol_matrix_preserves_text_and_usage_in_json_and_sse() {
 
         let status = status_control.load(Ordering::SeqCst);
         if status != 0 && status < 600 {
-            return (StatusCode::from_u16(status).unwrap(), [(header::CONTENT_TYPE,"application/json")], json!({"error":{"message":"fixture failure","code":"fixture_failure"}}).to_string()).into_response();
+            return (StatusCode::from_u16(status).unwrap(), [(header::CONTENT_TYPE,"application/json")], "{ \"error\": { \"message\": \"Provider refusal\", \"code\": \"provider_refusal\" } }\n").into_response();
         }
         let stream = body["stream"] == true || path.contains("streamGenerateContent");
         let tools = body["tools"].as_array().is_some_and(|t|!t.is_empty());
@@ -398,10 +398,7 @@ async fn four_protocol_matrix_preserves_text_and_usage_in_json_and_sse() {
                         error_status,
                         "{input}->{output}: upstream error status changed: {content}"
                     );
-                    assert!(
-                        content.contains("fixture failure"),
-                        "{input}->{output}: upstream error lost"
-                    );
+                    assert_eq!(content, "{ \"error\": { \"message\": \"Provider refusal\", \"code\": \"provider_refusal\" } }\n", "{input}->{output}: upstream body changed");
                     continue;
                 }
                 if tools {

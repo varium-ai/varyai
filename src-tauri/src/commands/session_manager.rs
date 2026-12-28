@@ -172,7 +172,11 @@ pub async fn read_doubao_account_history(
 pub async fn read_native_history(
     reference: history::Reference,
     offset: usize,
+    state: tauri::State<'_, crate::store::AppState>,
 ) -> history::Result<history::Detail> {
+    if reference.agent == varyai_session_history::access::Agent::DoubaoWork {
+        return history::detail_with_doubao_previews(reference, offset, state.db.clone()).await;
+    }
     tauri::async_runtime::spawn_blocking(move || history::detail(reference, offset))
         .await
         .map_err(|_| "sessionHistory.readFailed")?

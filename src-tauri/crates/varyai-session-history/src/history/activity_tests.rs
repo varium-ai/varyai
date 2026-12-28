@@ -684,7 +684,11 @@ fn activity_index_cache_persists_opaque_entries_and_respects_racy_window() {
     };
     let opaque_key = digest(b"synthetic-session-key");
     let mut store = index_cache::CacheStore::default();
-    store.put_activity(opaque_key.clone(), fp.clone(), Some(1_797_307_260));
+    let activity = index_cache::Activity {
+        updated: Some(1_797_307_260),
+        metadata_only: false,
+    };
+    store.put_activity(opaque_key.clone(), fp.clone(), activity);
     store.put_subagent(
         opaque_key.clone(),
         fp.files[0].clone(),
@@ -697,10 +701,7 @@ fn activity_index_cache_persists_opaque_entries_and_respects_racy_window() {
     assert!(raw.contains(&opaque_key));
 
     let reloaded = index_cache::CacheStore::load_from(&cache_path);
-    assert_eq!(
-        reloaded.get_activity(&opaque_key, &fp),
-        Some(Some(1_797_307_260))
-    );
+    assert_eq!(reloaded.get_activity(&opaque_key, &fp), Some(activity));
     assert_eq!(
         reloaded.get_subagent(&opaque_key, &fp.files[0]),
         Some(index_cache::SubagentStatus::NotSubagent)

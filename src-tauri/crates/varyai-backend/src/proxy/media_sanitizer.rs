@@ -53,15 +53,19 @@ pub fn replace_image_blocks_with_marker(body: &mut Value) -> usize {
 }
 
 pub fn is_unsupported_image_error(error: &ProxyError) -> bool {
-    let ProxyError::UpstreamError { status, body } = error else {
-        return false;
+    let (status, body) = match error {
+        ProxyError::UpstreamError { status, body } => (*status, body.as_deref()),
+        ProxyError::SafeUpstream(error) if error.is_relayed_http() => {
+            (error.status().as_u16(), error.body_text())
+        }
+        _ => return false,
     };
 
-    if !matches!(*status, 400 | 415 | 422 | 501) {
+    if !matches!(status, 400 | 415 | 422 | 501) {
         return false;
     }
 
-    let Some(body) = body.as_deref() else {
+    let Some(body) = body else {
         return false;
     };
 

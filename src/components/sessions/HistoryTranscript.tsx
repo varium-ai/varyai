@@ -29,8 +29,6 @@ import {
   ImageIcon,
   Search,
   Terminal,
-  Check,
-  CircleAlert,
   Clock,
   ChevronDown,
   Ellipsis,
@@ -215,6 +213,7 @@ function activityKind(name: string) {
     case "terminal":
     case "exec_command":
     case "run_command":
+    case "run_shell_command":
     case "command_execution":
       return activityKinds.command;
     case "read":
@@ -339,7 +338,7 @@ function ActivityGroup({
             );
           const tool = step.kind === "toolCall" || step.kind === "toolResult";
           const kind = tool ? activityKind(step.name) : undefined;
-          if (tool && detail) {
+          if (tool) {
             const Icon = kind?.icon ?? Wrench;
             return (
               <details
@@ -359,9 +358,21 @@ function ActivityGroup({
                         ? t(kind.label)
                         : step.name || t("sessionHistory.stepTool")}
                     </span>
-                    <span className="history-operation-detail">
-                      <HistoryHighlight text={detail} term={term} />
-                    </span>
+                    {detail ? (
+                      <span className="history-operation-detail">
+                        <HistoryHighlight text={detail} term={term} />
+                      </span>
+                    ) : (
+                      <span className="history-operation-detail">
+                        {step.kind === "toolResult"
+                          ? t(
+                              step.failed
+                                ? "sessionHistory.stepStatusFailed"
+                                : "sessionHistory.stepStatusCompleted",
+                            )
+                          : t("sessionHistory.stepStatusUnknown")}
+                      </span>
+                    )}
                   </span>
                   <ChevronDown
                     size={13}
@@ -371,33 +382,32 @@ function ActivityGroup({
                 </summary>
                 <div className="history-operation-body">
                   <div className="history-operation-full-detail">
-                    <HistoryHighlight text={detail} term={term} />
+                    {detail ? (
+                      <HistoryHighlight text={detail} term={term} />
+                    ) : (
+                      t("sessionHistory.stepDetailUnavailable")
+                    )}
                   </div>
                   <HistoryHighlight text={text} term={term} />
                 </div>
               </details>
             );
           }
-          const result = step.kind === "fileRead" || step.kind === "toolResult";
-          const Icon = kind?.icon;
           return (
             <div className="history-step-entry" key={n}>
               <div className="history-step-label">
                 {step.kind === "thinking" ? (
                   <Brain size={15} aria-hidden />
-                ) : Icon ? (
-                  <Icon size={15} aria-hidden />
                 ) : step.kind === "fileRead" ? (
                   <BookOpen size={15} aria-hidden />
-                ) : result ? (
-                  step.failed ? (
-                    <CircleAlert size={14} aria-hidden />
-                  ) : (
-                    <Check size={14} aria-hidden />
-                  )
                 ) : null}
                 <HistoryHighlight text={text} term={term} />
               </div>
+              {step.kind === "thinking" && (
+                <small className="history-thinking-note">
+                  {t("sessionHistory.thinkingDetailUnavailable")}
+                </small>
+              )}
               {step.kind === "fileRead" && (
                 <div className="history-file-read">
                   <HistoryHighlight text={step.file} term={term} />
@@ -560,6 +570,7 @@ function GrantedTranscript({
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
   const [desktopRoundLimit, setDesktopRoundLimit] = useState(100);
+  const [showPartialDesktop, setShowPartialDesktop] = useState(false);
   const article = useRef<HTMLElement>(null);
   const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
@@ -643,6 +654,9 @@ function GrantedTranscript({
   const desktopComplete =
     !!desktopPages?.at(-1)?.complete &&
     desktopPages.every((page) => page.preserved !== false);
+  const desktopProjectionPartial = desktopPages?.some(
+    (page) => page.preserved === false,
+  );
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
@@ -932,11 +946,22 @@ function GrantedTranscript({
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ?? [];
-  const messages = desktopMessages?.length
-    ? desktopComplete && !changed && !hasNextPage
-      ? restoreLocalDetails(desktopMessages, localMessages)
-      : desktopMessages
-    : localMessages;
+  const canChooseSource =
+    (!!desktopProjectionPartial || account.isError) &&
+    !!desktopMessages?.length &&
+    localMessages.some(
+      (message) =>
+        message.role === "assistant" &&
+        (!!message.text.trim() ||
+          message.images > 0 ||
+          !!message.steps?.length),
+    );
+  const messages =
+    desktopMessages?.length && (!canChooseSource || showPartialDesktop)
+      ? desktopComplete && !changed && !hasNextPage
+        ? restoreLocalDetails(desktopMessages, localMessages)
+        : desktopMessages
+      : localMessages;
   const turns = timeline(messages);
   const hasVisibleTranscript = messages.some(
     (message) =>
@@ -944,7 +969,7 @@ function GrantedTranscript({
       message.images > 0 ||
       (message.role === "assistant" && !!message.steps?.length),
   );
-  const localTranscript = !account.data && hasVisibleTranscript;
+  const localTranscript = messages === localMessages && hasVisibleTranscript;
   const emptyTranscript =
     !hasVisibleTranscript &&
     !desktopHistory &&
@@ -1202,21 +1227,38 @@ function GrantedTranscript({
               </>
             }
             actions={
-              <button
-                className="history-control"
-                disabled={account.isFetching}
-                onClick={() => void account.refetch()}
-              >
-                {t(
-                  account.isFetching
-                    ? "common.loading"
-                    : account.data
-                      ? "sessionHistory.doubaoRefreshAccount"
-                      : hasVisibleTranscript
-                        ? "sessionHistory.doubaoSyncFullHistory"
-                        : "sessionHistory.doubaoReadAccount",
+              <>
+                {canChooseSource && (
+                  <button
+                    type="button"
+                    className="history-control"
+                    onClick={() => setShowPartialDesktop((show) => !show)}
+                  >
+                    {t(
+                      showPartialDesktop
+                        ? "sessionHistory.doubaoShowSavedHistory"
+                        : "sessionHistory.doubaoShowDesktopHistory",
+                    )}
+                  </button>
                 )}
-              </button>
+                <button
+                  className="history-control"
+                  disabled={account.isFetching}
+                  onClick={() =>
+                    void Promise.all([account.refetch(), detail.refetch()])
+                  }
+                >
+                  {t(
+                    account.isFetching
+                      ? "common.loading"
+                      : account.data
+                        ? "sessionHistory.doubaoRefreshAccount"
+                        : hasVisibleTranscript
+                          ? "sessionHistory.doubaoSyncFullHistory"
+                          : "sessionHistory.doubaoReadAccount",
+                  )}
+                </button>
+              </>
             }
           >
             {t(
@@ -1276,6 +1318,7 @@ function GrantedTranscript({
               );
               setExpanded(true);
               setDesktopRoundLimit((limit) => limit + 100);
+              setShowPartialDesktop(true);
               void account.fetchNextPage();
             }}
           >
@@ -1309,7 +1352,7 @@ function GrantedTranscript({
             model={agentName(t, agent)}
           />
         ))}
-        {!account.data && detail.hasNextPage && !changed && (
+        {messages === localMessages && detail.hasNextPage && !changed && (
           <button
             className="history-more"
             disabled={detail.isFetching}

@@ -14,6 +14,7 @@ mod doubao;
 pub(in crate::history) fn doubao_account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
     doubao::account_owner(home, file)
 }
+pub(in crate::history) use doubao::media_journal_prefix;
 mod files;
 pub(in crate::history) use deepseek_usage::deepseek_card;
 pub(crate) use files::prompt_title;
@@ -23,6 +24,7 @@ pub(in crate::history) use indexes::{
     bump_hermes_recent_activity, hermes_metadata, t3_metadata, workbuddy_credits, zcode_usage,
 };
 mod indexes;
+pub(in crate::history) use indexes::seconds as native_timestamp_seconds;
 mod openclaw_usage;
 mod standard_usage;
 mod steps;
@@ -471,6 +473,10 @@ pub(in crate::history) fn recent_entries(
             match files::summary(agent, home, &path, &mut scan) {
                 Ok(Some(((id, mut title, cwd), mut model))) if valid_id(&id) => {
                     let mut archived = false;
+                    let mut updated = timestamp;
+                    if since == 0 && matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+                        updated = indexed.get(&id).map_or(0, |&i| rows[i].modified);
+                    }
                     if let Some(&i) = indexed.get(&id) {
                         let index = &mut rows[i];
                         archived = index.archived;
@@ -482,7 +488,7 @@ pub(in crate::history) fn recent_entries(
                         model = model.or_else(|| index.model.clone());
                     }
                     file_ids.insert(id.clone());
-                    let mut row = entry(agent, root, id, path, timestamp);
+                    let mut row = entry(agent, root, id, path, updated);
                     row.archived = archived;
                     row.model = model;
                     row.summary = Some((title, cwd));
@@ -529,6 +535,7 @@ pub(in crate::history) fn gemini_card(
             .extension()
             .is_some_and(|e| e == "jsonl"),
         &mut parsed,
+        false,
     )
     .ok()?;
     Some((parsed.title, model))

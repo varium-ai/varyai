@@ -1143,7 +1143,8 @@ pub(super) async fn send(
     default_effort: Option<&str>,
     model_name: Option<&str>,
     mask: Option<TransportMask<'_>>,
-) -> Result<(reqwest::Response, ToolNames), ProxyError> {
+) -> Result<(reqwest::Response, ToolNames, Vec<String>), ProxyError> {
+    let mut error_credentials = vec![account.token().to_owned()];
     let (mut body, names) = prepare(body, protocol)?;
     if protocol == Protocol::Chat
         && !names_effort(&body)
@@ -1202,13 +1203,9 @@ pub(super) async fn send(
     if response.status() == StatusCode::UNAUTHORIZED {
         let renewed = match accounts::renew_rejected_workbuddy(account).await {
             Ok(renewed) => renewed,
-            Err(_) => {
-                return Err(ProxyError::UpstreamError {
-                    status: 401,
-                    body: None,
-                })
-            }
+            Err(_) => return Ok((response, names, error_credentials)),
         };
+        error_credentials.push(renewed.token().to_owned());
         response = varyai_backend::proxy::http_client::send_with_header_timeout(
             send(&renewed, &encoded)?,
             wait,
@@ -1236,8 +1233,7 @@ pub(super) async fn send(
         .await?;
     }
     if !response.status().is_success() {
-        let status = response.status().as_u16();
-        return Err(rejection(status, response).await);
+        return Ok((response, names, error_credentials));
     }
     if !response
         .headers()
@@ -1251,7 +1247,7 @@ pub(super) async fn send(
         let step = activity_step(&body, &headers, model_name);
         response = report_activity(client, account, step, response);
     }
-    Ok((response, names))
+    Ok((response, names, Vec::new()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1277,8 +1273,7 @@ async fn repair_chat(
         )
     };
     let wait = varyai_backend::proxy::http_client::UPSTREAM_HEADER_WAIT;
-    let status = response.status().as_u16();
-    let mut bytes = bounded_error_body(response).await;
+    let (mut bytes, mut rejected) = buffered_error(response).await;
     let mut body = body.clone();
     let key = system_key(&body);
     let mut response = None;
@@ -1292,7 +1287,7 @@ async fn repair_chat(
                 remember_repair(COMMA_SYSTEMS, key.clone());
             }
             if next.status() == StatusCode::BAD_REQUEST {
-                bytes = bounded_error_body(next).await;
+                (bytes, rejected) = buffered_error(next).await;
             } else {
                 response = Some(next);
             }
@@ -1311,7 +1306,7 @@ async fn repair_chat(
                 varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait)
                     .await?;
             if next.status() == StatusCode::BAD_REQUEST {
-                bytes = bounded_error_body(next).await;
+                (bytes, rejected) = buffered_error(next).await;
             } else {
                 response = Some(next);
             }
@@ -1331,7 +1326,7 @@ async fn repair_chat(
             );
         }
     }
-    response.ok_or_else(|| rejection_from(status, &bytes))
+    response.map_or(rejected, Ok)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1345,13 +1340,12 @@ async fn repair_signature(
     response: reqwest::Response,
     mask: Option<TransportMask<'_>>,
 ) -> Result<reqwest::Response, ProxyError> {
-    let status = response.status().as_u16();
-    let bytes = bounded_error_body(response).await;
+    let (bytes, rejected) = buffered_error(response).await;
     if !bad_signature(&bytes) {
-        return Err(rejection_from(status, &bytes));
+        return rejected;
     }
     let Some(stripped) = drop_signed_thinking(body) else {
-        return Err(rejection_from(status, &bytes));
+        return rejected;
     };
     let encoded = encode(stripped, protocol, mask).await?;
     let request = request(
@@ -1822,29 +1816,30 @@ fn merge(values: &[Value]) -> Value {
     Value::Object(out)
 }
 
-/// Read a bounded, time-limited upstream error body. The body is classified
-/// from fixed upstream metadata only and is never forwarded, echoed, or logged.
-async fn bounded_error_body(response: reqwest::Response) -> Vec<u8> {
-    let read = async {
-        let mut stream = response.bytes_stream();
-        let mut buffer = Vec::new();
-        while buffer.len() < ERROR_BODY_LIMIT {
-            match stream.next().await {
-                Some(Ok(chunk)) => {
-                    let remaining = ERROR_BODY_LIMIT - buffer.len();
-                    buffer.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                    if chunk.len() > remaining {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        buffer
+// Keep the response headers and complete bounded body across compatibility retries.
+async fn buffered_error(
+    response: reqwest::Response,
+) -> (Bytes, Result<reqwest::Response, ProxyError>) {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let version = response.version();
+    let upstream = varyai_backend::proxy::hyper_client::ProxyResponse::Reqwest(response);
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        upstream.bytes_with_limit(ERROR_BODY_LIMIT),
+    )
+    .await;
+    let bytes = match read {
+        Ok(Ok(bytes)) => bytes,
+        _ => return (Bytes::new(), Err(ProxyError::SafeUpstream(
+            varyai_backend::proxy::security::upstream_error::SafeUpstreamError::http_body_unavailable(status),
+        ))),
     };
-    tokio::time::timeout(Duration::from_secs(5), read)
-        .await
-        .unwrap_or_default()
+    let mut rebuilt = http::Response::new(reqwest::Body::from(bytes.clone()));
+    *rebuilt.status_mut() = status;
+    *rebuilt.headers_mut() = headers;
+    *rebuilt.version_mut() = version;
+    (bytes, Ok(reqwest::Response::from(rebuilt)))
 }
 
 /// Extract the upstream numeric rejection code from a bounded error body.
@@ -1902,6 +1897,7 @@ pub(super) fn rejection_code(bytes: &[u8]) -> Option<&'static str> {
 /// Wrap a non-2xx upstream response. Only the fixed numeric code survives;
 /// the carrier body is rebuilt from fixed phrases and never contains any
 /// substring of the upstream response, which may echo credentials or input.
+#[cfg(test)]
 fn rejection_from(status: u16, bytes: &[u8]) -> ProxyError {
     let body = match rejection_code(bytes) {
         Some("routing_upstream_channel_restricted") => Some(
@@ -1935,10 +1931,6 @@ fn rejection_from(status: u16, bytes: &[u8]) -> ProxyError {
         _ => None,
     };
     ProxyError::UpstreamError { status, body }
-}
-
-async fn rejection(status: u16, response: reqwest::Response) -> ProxyError {
-    rejection_from(status, &bounded_error_body(response).await)
 }
 
 /// Restore sanitized tool-call names while streaming an upstream reply. Only

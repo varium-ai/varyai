@@ -19,6 +19,11 @@ pub(super) enum Attachment {
         id: String,
     },
     Project(PathBuf),
+    ProjectWrite {
+        path: PathBuf,
+        hash: String,
+        size: u64,
+    },
     Cowork(PathBuf),
     T3 {
         id: String,
@@ -37,6 +42,7 @@ pub(super) enum Attachment {
         size: u64,
     },
     Doubao(PathBuf),
+    DoubaoGenerated(url::Url),
     TraePaste(String),
     Delivery {
         path: PathBuf,
@@ -80,6 +86,29 @@ fn project_relative<'a>(path: &'a Path, cwd: &Path) -> Option<&'a Path> {
     } else {
         Some(path.strip_prefix(".").unwrap_or(path))
     }
+}
+
+pub(super) fn project_svg_write(cwd: &Path, path: &str, content: &str) -> Option<Attachment> {
+    if content.is_empty()
+        || content.len() > MAX_IMAGE
+        || path.len() > 4096
+        || path.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let relative = project_relative(Path::new(path), cwd)?;
+    if !is_svg_extension(relative)
+        || relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(Attachment::ProjectWrite {
+        path: relative.to_owned(),
+        hash: super::digest(content.as_bytes()),
+        size: content.len() as u64,
+    })
 }
 
 // Kimi's display name and original path are not storage keys. Only the
@@ -230,6 +259,7 @@ impl Attachment {
                 }
                 (root.as_path(), relative, None)
             }
+            Self::DoubaoGenerated(_) => return None,
             Self::Kimi { media, id } => {
                 let root = roots.first()?.as_path();
                 let (relative, mime) = kimi_raster(root, media, id)?;
@@ -255,6 +285,11 @@ impl Attachment {
             }
             Self::Cowork(relative) => (roots.first()?.as_path(), relative.clone(), None),
             Self::Project(path) => (cwd?, project_relative(path, cwd?)?.to_owned(), None),
+            Self::ProjectWrite { path, hash, size } => (
+                cwd?,
+                project_relative(path, cwd?)?.to_owned(),
+                Some((hash, *size)),
+            ),
             Self::Delivery { path, hash, size } => {
                 let base = cwd?;
                 let profile = roots.first()?.parent()?.parent()?;
@@ -676,8 +711,7 @@ pub(super) fn resolve_markdown_images(
 ) -> (String, Vec<String>) {
     let assistant = !matches!(source, MarkdownSource::DoubaoAccount { assistant: false });
     let encoded = matches!(source, MarkdownSource::DoubaoAccount { .. }) && text.contains("!&#91;");
-    if !(encoded || assistant && (text.contains("![") || text.contains("](") || text.contains('`')))
-    {
+    if !(encoded || assistant && text.contains("](")) {
         return (text.to_owned(), Vec::new());
     }
     let bytes = text.as_bytes();
@@ -721,11 +755,6 @@ pub(super) fn resolve_markdown_images(
 
         if bytes[i] == b'`' {
             let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            if assistant && inline_ticks == 0 && run == 1 {
-                if let Some((name, _)) = text[i + 1..].split_once('`') {
-                    project_reference(name, cwd, &mut references, urls.len());
-                }
-            }
             out.push_str(&text[i..i + run]);
             i += run;
             at_line_start = false;
@@ -822,7 +851,7 @@ pub(super) fn resolve_markdown_images(
         i += ch.len_utf8();
         at_line_start = ch == '\n';
     }
-    // Links and filenames are fallbacks. Wait for explicit images anywhere in
+    // Project links are fallbacks. Wait for explicit images anywhere in
     // the reply before spending the page budget, then restore reference order.
     let mut inserted = 0;
     for (relative, index) in references {

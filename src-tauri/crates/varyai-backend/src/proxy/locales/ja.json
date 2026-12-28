@@ -29,6 +29,7 @@
   "routing_upstream_channel_restricted": "アップストリームのチャネルポリシーによりこのリクエストは拒否されました。",
   "routing_upstream_invalid_parameters_rejected": "アップストリームがリクエストパラメータを拒否しました。ツール定義を確認してください。",
   "routing_upstream_connection_failed": "アップストリームプロバイダーへの接続に失敗しました。ネットワークやプロキシ設定を確認してください。",
+  "routing_upstream_timeout": "アップストリームプロバイダーの応答がタイムアウトしました。",
   "routing_upstream_rejected": "アップストリームプロバイダーがリクエストを拒否しました。VaryAI でステータスやクォータを確認してください。",
   "routing_upstream_response_invalid": "アップストリームから無効または未対応のレスポンスが返されました。",
   "routing_candidates_unavailable": "このルーティンググループのすべての候補プロバイダーが失敗または利用不可です。",

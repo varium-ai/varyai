@@ -14,9 +14,11 @@ pub(super) fn journal_id(buf: &[u8], whole: bool) -> Result<String> {
 pub(super) fn messages<'a>(
     rows: impl Iterator<Item = &'a Value>,
     parsed: &mut native::Parsed,
+    include_activity: bool,
 ) -> Option<String> {
     let mut model = None;
     let mut prompts = 0;
+    let mut activity = steps::Steps::default();
     for msg in rows.take(MAX_RECORDS) {
         let role = match field(msg, "type") {
             Some("user") => Some("user"),
@@ -64,11 +66,48 @@ pub(super) fn messages<'a>(
             if images.is_empty() {
                 images = content_images(&msg["content"]);
             }
-            push_media(parsed, role, &text, images, field(msg, "timestamp"));
+            let at = field(msg, "timestamp");
+            let before = parsed.turns.len();
+            push_media(parsed, role, &text, images, at);
+            if include_activity && role == "assistant" && native::visible_visual_block(msg) {
+                record_activity(msg, &mut activity);
+                if let Some(turn) = parsed.turns.get_mut(before) {
+                    activity.attach(Some(turn));
+                } else {
+                    activity.finish(parsed);
+                }
+            }
         }
     }
     parsed.native_prompt_count = Some(prompts);
     model
+}
+
+fn record_activity(message: &Value, activity: &mut steps::Steps) {
+    if message["thoughts"].as_array().is_some_and(|thoughts| {
+        thoughts.iter().any(|thought| {
+            native::visible_visual_block(thought)
+                && ["subject", "description"]
+                    .iter()
+                    .any(|key| field(thought, key).is_some_and(|value| !value.trim().is_empty()))
+        })
+    }) {
+        activity.thinking();
+    }
+    for call in message["toolCalls"].as_array().into_iter().flatten() {
+        if !native::visible_visual_block(call) {
+            continue;
+        }
+        let Some(name) = field(call, "name") else {
+            continue;
+        };
+        let status = match field(call, "status") {
+            Some("success") => "completed",
+            Some("error") => "error",
+            _ => "",
+        };
+        activity.tool_status(name, status, &call["args"]);
+    }
 }
 
 pub(in super::super) fn read_journal(
@@ -123,7 +162,14 @@ pub(in super::super) fn read_journal(
             let mut updates = patch["updates"].take();
             for edit in std::iter::once(patch).chain(updates.as_array_mut().into_iter().flatten()) {
                 if let Some(target) = field(edit, "id").and_then(|id| rows.get_mut(id)) {
-                    for field in ["content", "displayContent", "model", "tokens"] {
+                    for field in [
+                        "content",
+                        "displayContent",
+                        "model",
+                        "tokens",
+                        "thoughts",
+                        "toolCalls",
+                    ] {
                         if let Some(value) = edit.get_mut(field) {
                             target[field] = value.take();
                         }

@@ -1781,6 +1781,7 @@ impl StreamObservation {
     }
 }
 
+#[derive(Clone)]
 struct FailedAttempt {
     provider_id: String,
     model: String,
@@ -2068,7 +2069,7 @@ fn protocol_pair_label(input: Protocol, output: Protocol) -> &'static str {
     }
 }
 
-fn error(status: StatusCode, code: &'static str) -> Response {
+pub(super) fn error(status: StatusCode, code: &'static str) -> Response {
     let message = super::error_i18n::routing_message(code);
     let error_type = if status == StatusCode::TOO_MANY_REQUESTS {
         "rate_limit_error"
@@ -2549,12 +2550,6 @@ pub async fn handle_global(
         .extensions
         .get::<super::connections::Agent>()
         .is_none();
-    let keep_trae_waiting = protocol == Protocol::Chat
-        && original["stream"] == true
-        && parts
-            .extensions
-            .get::<super::connections::Agent>()
-            .is_some_and(|agent| matches!(agent.0, "trae" | "trae-intl"));
     let legacy_compact =
         protocol == Protocol::Responses && parts.uri.path() == "/v1/responses/compact";
     let pending = async move {
@@ -2591,11 +2586,7 @@ pub async fn handle_global(
             .await
         }
     };
-    if keep_trae_waiting {
-        trae::waiting_response(pending).await
-    } else {
-        pending.await
-    }
+    pending.await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3998,7 +3989,7 @@ async fn execute(
     }
     let mut attempted = false;
     let mut credentials_unavailable = false;
-    let mut connect_failed = false;
+    let mut last_transport_failure = None;
     let mut dlp_restore_unsupported = false;
     let mut conversion_rejected = false;
     let mut last_bad_request: Option<&'static str> = None;
@@ -4020,9 +4011,59 @@ async fn execute(
     let mut budget_reset_unavailable = false;
     let mut speculative_bind: Option<usize> = None;
     let mut last_failed: Option<FailedAttempt> = None;
+    let mut last_http_error = None;
+    let relay_error =
+        |failed: Option<&FailedAttempt>,
+         error: super::security::upstream_error::SafeUpstreamError| {
+            let status = error.status();
+            if let Some(diag) = &diag {
+                let hints = error.hints();
+                diag.record_error(
+                    "upstream_rejected",
+                    "upstream_error",
+                    Some(error.reason()),
+                    Some(status.as_u16()),
+                    hints,
+                );
+            }
+            emit_failure(failed, status, "upstream_error");
+            trace.finish_failure(
+                status.as_u16(),
+                if matches!(status.as_u16(), 408 | 504) {
+                    Some(trace::FailureReason::UpstreamTimeout)
+                } else {
+                    None
+                },
+            );
+            error.to_response()
+        };
     let mut rejected_protocol_variants: Vec<(String, String, &'static str)> = Vec::new();
     let fail = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
         fail_with(failed, status, code, None)
+    };
+    let dispatch_failure = |failed: &FailedAttempt,
+                            candidate: usize,
+                            err: &super::ProxyError,
+                            prior_rejection: Option<(
+        Option<FailedAttempt>,
+        super::security::upstream_error::SafeUpstreamError,
+    )>| {
+        let (status, code) = super::error::upstream_transport_failure(err);
+        if let Some(diag) = &diag {
+            let (_, detail) = super::request_diagnostics::classify_proxy_error_detail(err);
+            diag.record_error("upstream_send", code, Some(detail), None, Vec::new());
+        }
+        // An ambiguous send still stops routing and retains its session binding.
+        if let Some((rejected, error)) = prior_rejection {
+            trace.step(trace::Kind::Rejected, Some(candidate), None);
+            return relay_error(rejected.as_ref(), error);
+        }
+        fail_with(
+            Some(failed),
+            status,
+            code,
+            trace::FailureReason::from_dispatch(err),
+        )
     };
     'attempts: loop {
         if retry_deadline.is_some_and(|at| Instant::now() >= at) {
@@ -4556,7 +4597,7 @@ async fn execute(
             });
             return fail(
                 last_failed.as_ref(),
-                StatusCode::BAD_GATEWAY,
+                StatusCode::INTERNAL_SERVER_ERROR,
                 "routing_client_identity_unavailable",
             );
         }
@@ -4729,7 +4770,7 @@ async fn execute(
                 });
                 return fail(
                     last_failed.as_ref(),
-                    StatusCode::BAD_GATEWAY,
+                    StatusCode::INTERNAL_SERVER_ERROR,
                     "routing_conversion_misconfigured",
                 );
             };
@@ -4822,6 +4863,11 @@ async fn execute(
             let forwarded = match wait_for_attempt(attempt_deadline, forward).await {
                 Ok(result) => result,
                 Err(AttemptWait::Deadline) => {
+                    last_transport_failure = Some((
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "routing_upstream_timeout",
+                        Some(trace::FailureReason::UpstreamTimeout),
+                    ));
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
@@ -4846,31 +4892,35 @@ async fn execute(
                     continue;
                 }
             };
-            let record_retryable_rejection = |transient: &mut Vec<(usize, usize)>, status: u16| {
-                if let Some(diag) = &diag {
-                    let reason = if retry_protocol_variant(status) {
-                        "protocol_variant_fallback"
-                    } else {
-                        "upstream_failover"
-                    };
-                    diag.record_retry(reason, Some(status), &[]);
-                }
-                if status == 429 {
-                    target
-                        .scheduling
-                        .rate_limited(chrono::Utc::now().timestamp());
-                }
-                if failover_status(status) {
-                    target
-                        .scheduling
-                        .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
-                }
-                trace.observe_account(candidate, &target.scheduling);
-                trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
-                if matches!(status, 429 | 500 | 502 | 503 | 504) {
-                    transient.push((candidate, index));
-                }
-            };
+            let record_retryable_rejection =
+                |transient: &mut Vec<(usize, usize)>,
+                 error: &super::security::upstream_error::SafeUpstreamError| {
+                    let status = error.status().as_u16();
+                    if let Some(diag) = &diag {
+                        let reason = if retry_protocol_variant(status) {
+                            "protocol_variant_fallback"
+                        } else {
+                            "upstream_failover"
+                        };
+                        diag.record_retry(reason, Some(status), &[]);
+                    }
+                    if status == 429 {
+                        target
+                            .scheduling
+                            .rate_limited(chrono::Utc::now().timestamp());
+                    }
+                    if failover_status(status) {
+                        target.scheduling.failed(
+                            error.headers().unwrap_or(&http::HeaderMap::new()),
+                            chrono::Utc::now().timestamp(),
+                        );
+                    }
+                    trace.observe_account(candidate, &target.scheduling);
+                    trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
+                    if matches!(status, 429 | 500 | 502 | 503 | 504) {
+                        transient.push((candidate, index));
+                    }
+                };
             let retry_converted = |status, body: &[u8]| {
                 (status == 400 && retry_bad_request)
                     || retry_protocol_variant(status)
@@ -4902,48 +4952,41 @@ async fn execute(
                     });
                     return security_failure(last_failed.as_ref(), error);
                 }
-                Err(super::ProxyError::UpstreamError {
-                    status,
-                    body: error_body,
-                }) if length::overflow(status, error_body.as_deref().unwrap_or("").as_bytes()) => {
-                    trace.step(trace::Kind::Context, Some(candidate), Some(status));
+                Err(super::ProxyError::SafeUpstream(mut error)) => {
+                    let status = error.status().as_u16();
+                    let bytes = error.body_text().unwrap_or_default().as_bytes();
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
                         upstream_status: Some(status),
                     });
-                    if pinned.is_some() {
-                        rollback_speculative_session(
-                            &scoped,
-                            conversation.as_deref(),
-                            &mut speculative_bind,
-                            prior_session_binding,
-                        );
-                        return fail(
-                            last_failed.as_ref(),
-                            StatusCode::BAD_REQUEST,
-                            "context_length_exceeded",
-                        );
+                    if error.is_relayed_http()
+                        && length::overflow(status, bytes)
+                        && pinned.is_none()
+                    {
+                        trace.step(trace::Kind::Context, Some(candidate), Some(status));
+                        overflowed = true;
+                        overflow_tokens = if status == 413 {
+                            None
+                        } else {
+                            estimated_tokens
+                        };
+                        refused_models.insert((target.provider_id.clone(), target.model.clone()));
+                        last_http_error = Some((last_failed.clone(), error));
+                        continue;
                     }
-                    overflowed = true;
-                    overflow_tokens = if status == 413 {
-                        None
-                    } else {
-                        estimated_tokens
-                    };
-                    refused_models.insert((target.provider_id.clone(), target.model.clone()));
-                    continue;
-                }
-                Err(super::ProxyError::UpstreamError { status, body })
-                    if protocol != output
+                    let sibling = (error.is_relayed_http()
+                        && protocol != output
                         && !specialized
-                        && matches!(status, 400 | 404 | 410 | 422 | 500 | 502 | 503 | 504)
-                        && sibling_native_target(target, protocol).is_some() =>
-                {
-                    let sibling = sibling_native_target(target, protocol);
+                        && matches!(status, 400 | 404 | 410 | 422 | 500 | 502 | 503 | 504))
+                    .then(|| sibling_native_target(target, protocol))
+                    .flatten();
+
+                    let retry_original = retry_converted(status, bytes);
+
                     let fallback_result = if let Some((native_url, native_upstream)) = sibling {
                         if dlp_request.is_some() {
-                            Box::pin(super::group_forward::forward(
+                            match Box::pin(super::group_forward::forward(
                                 &state,
                                 protocol,
                                 &native_upstream,
@@ -4957,8 +5000,14 @@ async fn execute(
                                 scoped.shadow.clone(),
                             ))
                             .await
-                            .ok()
-                            .filter(|r| r.status().is_success())
+                            {
+                                Ok(response) => Some(response),
+                                Err(super::ProxyError::SafeUpstream(rejection)) => {
+                                    error = rejection;
+                                    None
+                                }
+                                Err(_) => None,
+                            }
                         } else {
                             let mut native_headers = headers.clone();
                             super::protocol_bridge::copy_caller_headers(
@@ -4969,128 +5018,67 @@ async fn execute(
                             let req = session
                                 .resolve_client()
                                 .post(native_url)
-                                .headers(native_headers)
+                                .headers(native_headers.clone())
                                 .body(payload.clone());
-                            super::http_client::send_routed(req, streaming)
-                                .await
-                                .ok()
-                                .map(super::hyper_client::ProxyResponse::Reqwest)
-                                .filter(|r| r.status().is_success())
+                            match super::http_client::send_routed(req, streaming).await {
+                                Ok(response) if response.status().is_success() => {
+                                    Some(super::hyper_client::ProxyResponse::Reqwest(response))
+                                }
+                                Ok(response) => {
+                                    error = super::security::upstream_error::relay_http_error(
+                                        super::hyper_client::ProxyResponse::Reqwest(response),
+                                        &original,
+                                        &native_upstream.settings_config,
+                                        &native_headers,
+                                        &[],
+                                    )
+                                    .await;
+                                    None
+                                }
+                                Err(_) => None,
+                            }
                         }
                     } else {
                         None
                     };
-                    if let Some(resp) = fallback_result {
-                        if let Ok(mut set) = state.intent_runtime.native_protocol_preferred.write()
-                        {
-                            set.insert((
-                                target.provider_id.clone(),
-                                target.model.clone(),
-                                protocol.format(),
-                            ));
-                        }
-                        resp
-                    } else {
-                        let bytes = body.as_deref().unwrap_or_default().as_bytes();
-                        last_failed = Some(FailedAttempt {
-                            provider_id: target.provider_id.clone(),
-                            model: target.model.clone(),
-                            upstream_status: Some(status),
-                        });
-                        if retry_converted(status, bytes) {
-                            if retry_protocol_variant(status) {
-                                rejected_protocol_variants.push((
+                    let status = error.status().as_u16();
+                    let bytes = error.body_text().unwrap_or_default().as_bytes();
+                    if let Some(failed) = last_failed.as_mut() {
+                        failed.upstream_status = Some(status);
+                    }
+                    if let Some(response) = fallback_result {
+                        if response.status().is_success() {
+                            if let Ok(mut set) =
+                                state.intent_runtime.native_protocol_preferred.write()
+                            {
+                                set.insert((
                                     target.provider_id.clone(),
                                     target.model.clone(),
-                                    output.format(),
+                                    protocol.format(),
                                 ));
                             }
-                            record_retryable_rejection(&mut transient, status);
-                            continue;
                         }
-                        let code =
-                            super::native_subscription::rejection_code(upstream, status, bytes)
-                                .unwrap_or_else(|| {
-                                    super::protocol_bridge::grok::rejection_code(bytes)
-                                });
-                        let hints = super::protocol_bridge::grok::rejection_hints(bytes);
-                        if let Some(diag) = &diag {
-                            diag.record_error(
-                                "upstream_rejected",
-                                code,
-                                None,
-                                Some(status),
-                                hints.clone(),
-                            );
+                        response
+                    } else if retry_original || retry_converted(status, bytes) {
+                        if retry_protocol_variant(status) {
+                            rejected_protocol_variants.push((
+                                target.provider_id.clone(),
+                                target.model.clone(),
+                                output.format(),
+                            ));
                         }
-                        log::warn!(
-                            "[Intent] Upstream rejected converted call: status={status}, code={code}, hints={hints:?}"
-                        );
+                        record_retryable_rejection(&mut transient, &error);
+                        last_http_error = Some((last_failed.clone(), error));
+                        continue;
+                    } else {
                         rollback_speculative_session(
                             &scoped,
                             conversation.as_deref(),
                             &mut speculative_bind,
                             prior_session_binding,
                         );
-                        return fail(
-                            last_failed.as_ref(),
-                            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                            code,
-                        );
+                        return relay_error(last_failed.as_ref(), error);
                     }
-                }
-                Err(super::ProxyError::UpstreamError { status, ref body })
-                    if retry_converted(status, body.as_deref().unwrap_or_default().as_bytes()) =>
-                {
-                    if retry_protocol_variant(status) {
-                        rejected_protocol_variants.push((
-                            target.provider_id.clone(),
-                            target.model.clone(),
-                            output.format(),
-                        ));
-                    }
-                    last_failed = Some(FailedAttempt {
-                        provider_id: target.provider_id.clone(),
-                        model: target.model.clone(),
-                        upstream_status: Some(status),
-                    });
-                    record_retryable_rejection(&mut transient, status);
-                    continue;
-                }
-                Err(super::ProxyError::SafeUpstream(error))
-                    if (error.status() == StatusCode::BAD_REQUEST && retry_bad_request)
-                        || retry_protocol_variant(error.status().as_u16())
-                        || (!pinned_locked && failover_status(error.status().as_u16())) =>
-                {
-                    let status = error.status().as_u16();
-                    if retry_protocol_variant(status) {
-                        rejected_protocol_variants.push((
-                            target.provider_id.clone(),
-                            target.model.clone(),
-                            output.format(),
-                        ));
-                    }
-                    last_failed = Some(FailedAttempt {
-                        provider_id: target.provider_id.clone(),
-                        model: target.model.clone(),
-                        upstream_status: Some(status),
-                    });
-                    if let Some(diag) = &diag {
-                        diag.record_retry(
-                            if retry_protocol_variant(status) {
-                                "protocol_variant_fallback"
-                            } else {
-                                "safe_upstream_failover"
-                            },
-                            Some(status),
-                            &[],
-                        );
-                    }
-                    log::warn!(
-                        "[Intent] SafeUpstream rejected converted call (will failover): agent={agent} {error}"
-                    );
-                    record_retryable_rejection(&mut transient, status);
-                    continue;
                 }
                 Err(ref err @ super::ProxyError::InvalidRequest(_)) => {
                     let reason = conversion_failure_reason(err);
@@ -5162,7 +5150,7 @@ async fn execute(
                     });
                     return fail(
                         last_failed.as_ref(),
-                        StatusCode::BAD_GATEWAY,
+                        StatusCode::INTERNAL_SERVER_ERROR,
                         "routing_response_conversion_failed",
                     );
                 }
@@ -5189,85 +5177,25 @@ async fn execute(
                     });
                     return fail(
                         last_failed.as_ref(),
-                        StatusCode::BAD_GATEWAY,
+                        StatusCode::INTERNAL_SERVER_ERROR,
                         "routing_conversion_misconfigured",
                     );
                 }
-                Err(super::ProxyError::UpstreamError { status, body }) => {
-                    // Classify only into fixed codes. Never log or return the body.
-                    let bytes = body.as_deref().unwrap_or_default().as_bytes();
-                    let code = super::native_subscription::rejection_code(upstream, status, bytes)
-                        .unwrap_or_else(|| super::protocol_bridge::grok::rejection_code(bytes));
-                    let hints = super::protocol_bridge::grok::rejection_hints(bytes);
-                    if let Some(diag) = &diag {
-                        diag.record_error(
-                            "upstream_rejected",
-                            code,
-                            None,
-                            Some(status),
-                            hints.clone(),
-                        );
-                    }
-                    log::warn!(
-                        "[Intent] Upstream rejected converted call: status={status}, code={code}, hints={hints:?}"
-                    );
-                    rollback_speculative_session(
-                        &scoped,
-                        conversation.as_deref(),
-                        &mut speculative_bind,
-                        prior_session_binding,
-                    );
-                    last_failed = Some(FailedAttempt {
-                        provider_id: target.provider_id.clone(),
-                        model: target.model.clone(),
-                        upstream_status: Some(status),
-                    });
-                    return fail(
-                        last_failed.as_ref(),
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                        code,
-                    );
-                }
-                Err(super::ProxyError::SafeUpstream(error)) => {
-                    let status = error.status().as_u16();
-                    if let Some(diag) = &diag {
-                        diag.record_error(
-                            "upstream_rejected",
-                            "upstream_error",
-                            Some(error.reason()),
-                            Some(status),
-                            Vec::new(),
-                        );
-                    }
-                    log::warn!(
-                        "[Intent] SafeUpstream rejected converted call: agent={agent} {error}"
-                    );
-                    rollback_speculative_session(
-                        &scoped,
-                        conversation.as_deref(),
-                        &mut speculative_bind,
-                        prior_session_binding,
-                    );
-                    last_failed = Some(FailedAttempt {
-                        provider_id: target.provider_id.clone(),
-                        model: target.model.clone(),
-                        upstream_status: Some(status),
-                    });
-                    emit_failure(last_failed.as_ref(), error.status(), "upstream_error");
-                    trace.finish(status, trace::State::Failed);
-                    return error.to_response();
-                }
                 Err(ref err) if is_connect_failed(err) && !pinned_locked => {
-                    connect_failed = true;
+                    last_transport_failure = Some((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "routing_upstream_connection_failed",
+                        None,
+                    ));
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
                         upstream_status: None,
                     });
                     if let Some(diag) = &diag {
-                        diag.record_retry("connect_failed", Some(502), &[]);
+                        diag.record_retry("connect_failed", Some(503), &[]);
                     }
-                    trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
+                    trace.step(trace::Kind::Rejected, Some(candidate), Some(503));
                     continue 'attempts;
                 }
                 Err(ref err) => {
@@ -5279,28 +5207,18 @@ async fn execute(
                             prior_session_binding,
                         );
                     }
-                    if let Some(diag) = &diag {
-                        let (_, detail) =
-                            super::request_diagnostics::classify_proxy_error_detail(err);
-                        diag.record_error(
-                            "upstream_send",
-                            "routing_upstream_connection_failed",
-                            Some(detail),
-                            None,
-                            Vec::new(),
-                        );
-                    }
-                    last_failed = Some(FailedAttempt {
+                    let failed = FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
                         upstream_status: None,
-                    });
-                    return fail_with(
-                        last_failed.as_ref(),
-                        StatusCode::BAD_GATEWAY,
-                        "routing_upstream_connection_failed",
-                        trace::FailureReason::from_dispatch(err),
-                    );
+                    };
+                    let prior_rejection = matches!(
+                        err,
+                        super::ProxyError::ForwardFailed(_) | super::ProxyError::Timeout(_)
+                    )
+                    .then(|| last_http_error.take())
+                    .flatten();
+                    return dispatch_failure(&failed, candidate, err, prior_rejection);
                 }
             }
         } else {
@@ -5321,8 +5239,8 @@ async fn execute(
                         });
                         return fail(
                             last_failed.as_ref(),
-                            StatusCode::BAD_GATEWAY,
-                            "routing_upstream_connection_failed",
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "routing_invalid_target",
                         );
                     }
                 },
@@ -5476,6 +5394,11 @@ async fn execute(
                 let dispatched = match wait_for_attempt(attempt_deadline, dispatch).await {
                     Ok(result) => result,
                     Err(AttemptWait::Deadline) => {
+                        last_transport_failure = Some((
+                            StatusCode::GATEWAY_TIMEOUT,
+                            "routing_upstream_timeout",
+                            Some(trace::FailureReason::UpstreamTimeout),
+                        ));
                         last_failed = Some(FailedAttempt {
                             provider_id: target.provider_id.clone(),
                             model: target.model.clone(),
@@ -5516,16 +5439,20 @@ async fn execute(
                     Err(super::ProxyError::ForwardFailed(msg))
                         if msg == "connect_failed" && !pinned_locked =>
                     {
-                        connect_failed = true;
+                        last_transport_failure = Some((
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "routing_upstream_connection_failed",
+                            None,
+                        ));
                         last_failed = Some(FailedAttempt {
                             provider_id: target.provider_id.clone(),
                             model: target.model.clone(),
                             upstream_status: None,
                         });
                         if let Some(diag) = &diag {
-                            diag.record_retry("connect_failed", Some(502), &[]);
+                            diag.record_retry("connect_failed", Some(503), &[]);
                         }
-                        trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
+                        trace.step(trace::Kind::Rejected, Some(candidate), Some(503));
                         continue 'attempts;
                     }
                     // Ambiguous network failures are never replayed at another account.
@@ -5538,113 +5465,86 @@ async fn execute(
                                 prior_session_binding,
                             );
                         }
-                        if let Some(diag) = &diag {
-                            let (_, detail) =
-                                super::request_diagnostics::classify_proxy_error_detail(err);
-                            diag.record_error(
-                                "upstream_send",
-                                "routing_upstream_connection_failed",
-                                Some(detail),
-                                None,
-                                Vec::new(),
-                            );
-                        }
-                        last_failed = Some(FailedAttempt {
+                        let failed = FailedAttempt {
                             provider_id: target.provider_id.clone(),
                             model: target.model.clone(),
                             upstream_status: None,
-                        });
-                        return fail_with(
-                            last_failed.as_ref(),
-                            StatusCode::BAD_GATEWAY,
-                            "routing_upstream_connection_failed",
-                            trace::FailureReason::from_dispatch(err),
-                        );
+                        };
+                        return dispatch_failure(&failed, candidate, err, last_http_error.take());
                     }
                 };
-                let probe_status = response.status().as_u16();
+                let probe_status = response.status();
                 let (response, retry) = probe_recovery.inspect(response, &payload).await;
                 if let Some(retry) = retry {
                     payload = retry;
-                    trace.step(trace::Kind::Retry, Some(candidate), Some(probe_status));
+                    trace.step(
+                        trace::Kind::Retry,
+                        Some(candidate),
+                        Some(probe_status.as_u16()),
+                    );
                     continue;
                 }
                 let response = if output == Protocol::Responses
                     && url.path().ends_with("/responses")
                 {
-                    let (response, id) =
-                        match wait_for_attempt(attempt_deadline, named_recovery.inspect(response))
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(_)
-                                if (probe_status == 400 && retry_bad_request)
-                                    || retry_protocol_variant(probe_status) =>
+                    let (response, id) = match wait_for_attempt(
+                        attempt_deadline,
+                        named_recovery.inspect(response),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => {
+                            let failed = FailedAttempt {
+                                provider_id: target.provider_id.clone(),
+                                model: target.model.clone(),
+                                upstream_status: Some(probe_status.as_u16()),
+                            };
+                            let error = super::security::upstream_error::SafeUpstreamError::http_body_unavailable(probe_status);
+                            if (probe_status == StatusCode::BAD_REQUEST && retry_bad_request)
+                                || retry_protocol_variant(probe_status.as_u16())
                             {
-                                if retry_protocol_variant(probe_status) {
+                                if retry_protocol_variant(probe_status.as_u16()) {
                                     rejected_protocol_variants.push((
                                         target.provider_id.clone(),
                                         target.model.clone(),
                                         output.format(),
                                     ));
                                 }
-                                last_failed = Some(FailedAttempt {
-                                    provider_id: target.provider_id.clone(),
-                                    model: target.model.clone(),
-                                    upstream_status: Some(probe_status),
-                                });
                                 if let Some(diag) = &diag {
                                     diag.record_retry(
-                                        if retry_protocol_variant(probe_status) {
-                                            "protocol_variant_fallback"
-                                        } else {
-                                            "named_recovery_failover"
-                                        },
-                                        Some(probe_status),
+                                        "named_recovery_failover",
+                                        Some(probe_status.as_u16()),
                                         &[],
                                     );
                                 }
                                 trace.step(
                                     trace::Kind::Rejected,
                                     Some(candidate),
-                                    Some(probe_status),
+                                    Some(probe_status.as_u16()),
                                 );
+                                last_http_error = Some((Some(failed), error));
                                 continue 'attempts;
                             }
-                            Err(_) => {
-                                if let Some(diag) = &diag {
-                                    diag.record_error(
-                                        "upstream_error_read",
-                                        "routing_upstream_rejected",
-                                        Some("named_recovery_timeout"),
-                                        Some(probe_status),
-                                        Vec::new(),
-                                    );
-                                }
-                                rollback_speculative_session(
-                                    &scoped,
-                                    conversation.as_deref(),
-                                    &mut speculative_bind,
-                                    prior_session_binding,
-                                );
-                                last_failed = Some(FailedAttempt {
-                                    provider_id: target.provider_id.clone(),
-                                    model: target.model.clone(),
-                                    upstream_status: Some(probe_status),
-                                });
-                                return fail(
-                                    last_failed.as_ref(),
-                                    StatusCode::BAD_GATEWAY,
-                                    "routing_upstream_rejected",
-                                );
-                            }
-                        };
+                            rollback_speculative_session(
+                                &scoped,
+                                conversation.as_deref(),
+                                &mut speculative_bind,
+                                prior_session_binding,
+                            );
+                            return relay_error(Some(&failed), error);
+                        }
+                    };
                     if let Some(next) =
                         id.and_then(|id| super::responses_replay::remove_wire(&payload, &id))
                     {
                         payload = next;
                         headers.remove(header::CONTENT_LENGTH);
-                        trace.step(trace::Kind::Retry, Some(candidate), Some(probe_status));
+                        trace.step(
+                            trace::Kind::Retry,
+                            Some(candidate),
+                            Some(probe_status.as_u16()),
+                        );
                         continue;
                     }
                     response
@@ -5669,42 +5569,13 @@ async fn execute(
                 );
                 let error_bytes = match wait_for_attempt(attempt_deadline, read_error).await {
                     Ok(Ok(Ok(bytes))) => bytes,
-                    _ if (status == StatusCode::BAD_REQUEST && retry_bad_request)
-                        || retry_protocol_variant(status.as_u16())
-                        || (inspect_usage_rejection && !inspect_replay_rejection)
-                        || (!pinned_locked && failover_status(status.as_u16())) =>
-                    {
-                        break super::hyper_client::ProxyResponse::buffered(
+                    _ => {
+                        break super::hyper_client::ProxyResponse::streamed(
                             status,
                             response_headers,
-                            Default::default(),
-                        );
-                    }
-                    _ => {
-                        if let Some(diag) = &diag {
-                            diag.record_error(
-                                "upstream_error_read",
-                                "routing_upstream_rejected",
-                                Some("error_body_read_failed"),
-                                Some(status.as_u16()),
-                                Vec::new(),
-                            );
-                        }
-                        rollback_speculative_session(
-                            &scoped,
-                            conversation.as_deref(),
-                            &mut speculative_bind,
-                            prior_session_binding,
-                        );
-                        last_failed = Some(FailedAttempt {
-                            provider_id: target.provider_id.clone(),
-                            model: target.model.clone(),
-                            upstream_status: Some(status.as_u16()),
-                        });
-                        return fail(
-                            last_failed.as_ref(),
-                            StatusCode::BAD_GATEWAY,
-                            "routing_upstream_rejected",
+                            futures::stream::once(async {
+                                Err(std::io::Error::other("upstream error body unavailable"))
+                            }),
                         );
                     }
                 };
@@ -5780,62 +5651,41 @@ async fn execute(
                 upstream_status: Some(status.as_u16()),
             });
         }
-        if !pinned_locked && failover_status(status.as_u16()) {
-            if let Some(diag) = &diag {
-                diag.record_retry("upstream_failover", Some(status.as_u16()), &[]);
-            }
-            if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
-                transient.push((candidate, index));
-            }
-            continue;
-        }
         if !status.is_success() {
-            let mut error_bytes = None;
-            if matches!(
-                status.as_u16(),
-                400 | 401 | 403 | 404 | 405 | 410 | 413 | 422 | 429 | 500 | 502 | 503 | 504
-            ) {
+            let provider = resolved_subscription
+                .as_ref()
+                .or(target.upstream.as_ref())
+                .map_or(&Value::Null, |provider| &provider.settings_config);
+            let error = super::security::upstream_error::relay_http_error(
+                response,
+                &original,
+                provider,
+                &headers,
+                &[],
+            )
+            .await;
+            let bytes = error.body_text().unwrap_or_default().as_bytes();
+            if !pinned_locked && failover_status(status.as_u16()) {
                 if let Some(diag) = &diag {
-                    diag.set_stage("upstream_error_read");
+                    diag.record_retry("upstream_failover", Some(status.as_u16()), &[]);
                 }
-                let upstream_error = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    response.bytes_with_limit(64 * 1024),
-                )
-                .await;
-                if let Ok(Ok(bytes)) = upstream_error {
-                    if matches!(status.as_u16(), 400 | 413 | 422)
-                        && length::overflow(status.as_u16(), &bytes)
-                    {
-                        if pinned.is_some() {
-                            rollback_speculative_session(
-                                &scoped,
-                                conversation.as_deref(),
-                                &mut speculative_bind,
-                                prior_session_binding,
-                            );
-                            return fail(
-                                last_failed.as_ref(),
-                                StatusCode::BAD_REQUEST,
-                                "context_length_exceeded",
-                            );
-                        }
-                        overflowed = true;
-                        overflow_tokens = if status.as_u16() == 413 {
-                            None
-                        } else {
-                            estimated_tokens
-                        };
-                        refused_models.insert((target.provider_id.clone(), target.model.clone()));
-                        continue;
-                    }
-                    error_bytes = Some(bytes);
+                if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
+                    transient.push((candidate, index));
                 }
+                last_http_error = Some((last_failed.clone(), error));
+                continue;
             }
-            let hints = error_bytes
-                .as_deref()
-                .map(super::protocol_bridge::grok::rejection_hints)
-                .unwrap_or_default();
+            if length::overflow(status.as_u16(), bytes) && pinned.is_none() {
+                overflowed = true;
+                overflow_tokens = if status.as_u16() == 413 {
+                    None
+                } else {
+                    estimated_tokens
+                };
+                refused_models.insert((target.provider_id.clone(), target.model.clone()));
+                last_http_error = Some((last_failed.clone(), error));
+                continue;
+            }
             if retry_protocol_variant(status.as_u16()) {
                 rejected_protocol_variants.push((
                     target.provider_id.clone(),
@@ -5843,45 +5693,33 @@ async fn execute(
                     output.format(),
                 ));
                 if let Some(diag) = &diag {
-                    diag.record_retry("protocol_variant_fallback", Some(status.as_u16()), &hints);
+                    diag.record_retry(
+                        "protocol_variant_fallback",
+                        Some(status.as_u16()),
+                        &super::protocol_bridge::grok::rejection_hints(bytes),
+                    );
                 }
+                last_http_error = Some((last_failed.clone(), error));
                 continue;
             }
             if status == StatusCode::BAD_REQUEST && retry_bad_request {
                 if let Some(diag) = &diag {
-                    diag.record_retry("upstream_400", Some(400), &hints);
+                    diag.record_retry(
+                        "upstream_400",
+                        Some(400),
+                        &super::protocol_bridge::grok::rejection_hints(bytes),
+                    );
                 }
+                last_http_error = Some((last_failed.clone(), error));
                 continue;
             }
-            if let Some(diag) = &diag {
-                diag.record_error(
-                    "upstream_rejected",
-                    "routing_upstream_rejected",
-                    None,
-                    Some(status.as_u16()),
-                    hints.clone(),
-                );
-            }
-            log::warn!(
-                "[Intent] Upstream rejected forwarded call: status={}, official={official_conversion}, hints={hints:?}",
-                status.as_u16()
-            );
             rollback_speculative_session(
                 &scoped,
                 conversation.as_deref(),
                 &mut speculative_bind,
                 prior_session_binding,
             );
-            let client_status = if status == StatusCode::BAD_REQUEST {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            return fail(
-                last_failed.as_ref(),
-                client_status,
-                "routing_upstream_rejected",
-            );
+            return relay_error(last_failed.as_ref(), error);
         }
         if response
             .headers()
@@ -5895,7 +5733,7 @@ async fn execute(
             });
             return fail(
                 last_failed.as_ref(),
-                StatusCode::BAD_GATEWAY,
+                StatusCode::INTERNAL_SERVER_ERROR,
                 "routing_upstream_encoding_unsupported",
             );
         }
@@ -5977,8 +5815,8 @@ async fn execute(
                     });
                     return fail(
                         last_failed.as_ref(),
-                        StatusCode::BAD_GATEWAY,
-                        "routing_upstream_response_invalid",
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "routing_upstream_timeout",
                     );
                 }
                 Ok(Err(error)) => {
@@ -6003,11 +5841,15 @@ async fn execute(
                         model: target.model.clone(),
                         upstream_status: None,
                     });
-                    return fail(
-                        last_failed.as_ref(),
-                        StatusCode::BAD_GATEWAY,
-                        "routing_upstream_response_invalid",
-                    );
+                    let (status, code) = if matches!(error, super::ProxyError::Timeout(_)) {
+                        (StatusCode::GATEWAY_TIMEOUT, "routing_upstream_timeout")
+                    } else {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "routing_upstream_response_invalid",
+                        )
+                    };
+                    return fail(last_failed.as_ref(), status, code);
                 }
             }
         } else {
@@ -6061,6 +5903,9 @@ async fn execute(
                         break;
                     }
                     Ok(Some(Err(_))) => {
+                        if let Some((failed, error)) = last_http_error {
+                            return relay_error(failed.as_ref(), error);
+                        }
                         last_failed = Some(FailedAttempt {
                             provider_id: target.provider_id.clone(),
                             model: target.model.clone(),
@@ -6068,7 +5913,7 @@ async fn execute(
                         });
                         return fail(
                             last_failed.as_ref(),
-                            StatusCode::BAD_GATEWAY,
+                            StatusCode::SERVICE_UNAVAILABLE,
                             "routing_upstream_connection_failed",
                         );
                     }
@@ -6090,6 +5935,11 @@ async fn execute(
                 }
             }
             if timed_out {
+                last_transport_failure = Some((
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "routing_upstream_timeout",
+                    Some(trace::FailureReason::UpstreamTimeout),
+                ));
                 last_failed = Some(FailedAttempt {
                     provider_id: target.provider_id.clone(),
                     model: target.model.clone(),
@@ -6335,6 +6185,9 @@ async fn execute(
         &mut speculative_bind,
         prior_session_binding,
     );
+    if let Some((failed, error)) = last_http_error {
+        return relay_error(failed.as_ref(), error);
+    }
     if dlp_restore_unsupported && !attempted {
         return security_failure(
             last_failed.as_ref(),
@@ -6351,12 +6204,8 @@ async fn execute(
     if let Some(code) = last_bad_request.filter(|_| !attempted) {
         return fail(last_failed.as_ref(), StatusCode::BAD_REQUEST, code);
     }
-    if connect_failed && !attempted {
-        return fail(
-            last_failed.as_ref(),
-            StatusCode::BAD_GATEWAY,
-            "routing_upstream_connection_failed",
-        );
+    if let Some((status, code, reason)) = last_transport_failure {
+        return fail_with(last_failed.as_ref(), status, code, reason);
     }
     if credentials_unavailable && !attempted {
         return fail(
@@ -6388,7 +6237,7 @@ async fn execute(
     }
     fail(
         last_failed.as_ref(),
-        StatusCode::BAD_GATEWAY,
+        StatusCode::SERVICE_UNAVAILABLE,
         "routing_candidates_unavailable",
     )
 }

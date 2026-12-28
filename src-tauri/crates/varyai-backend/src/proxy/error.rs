@@ -98,6 +98,25 @@ impl std::fmt::Debug for ProxyError {
     }
 }
 
+pub(super) fn upstream_transport_failure(error: &ProxyError) -> (StatusCode, &'static str) {
+    match error {
+        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => {
+            (StatusCode::GATEWAY_TIMEOUT, "routing_upstream_timeout")
+        }
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "routing_upstream_connection_failed",
+        ),
+    }
+}
+
+pub(super) fn is_upstream_http_failure(error: &ProxyError) -> bool {
+    matches!(
+        error,
+        ProxyError::SafeUpstream(_) | ProxyError::UpstreamError { .. }
+    )
+}
+
 impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
         if let ProxyError::SafeUpstream(ref err) = self {
@@ -111,8 +130,8 @@ impl IntoResponse for ProxyError {
                 status: upstream_status,
                 body: upstream_body,
             } => {
-                let http_status =
-                    StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
+                let http_status = StatusCode::from_u16(*upstream_status)
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
 
                 // 尝试解析上游响应体为 JSON，如果失败则包装为字符串
                 let error_body = if let Some(body_str) = upstream_body {
@@ -152,7 +171,11 @@ impl IntoResponse for ProxyError {
                     ProxyError::StopFailed(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
-                    ProxyError::ForwardFailed(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
+                    ProxyError::ForwardFailed(_) => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        super::error_i18n::routing_message("routing_upstream_connection_failed")
+                            .into(),
+                    ),
                     ProxyError::NoAvailableProvider => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }
@@ -176,16 +199,16 @@ impl IntoResponse for ProxyError {
                         (StatusCode::UNPROCESSABLE_ENTITY, self.to_string())
                     }
                     ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-                    ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
-                    ProxyError::StreamIdleTimeout(_) => {
-                        (StatusCode::GATEWAY_TIMEOUT, self.to_string())
-                    }
+                    ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => (
+                        StatusCode::GATEWAY_TIMEOUT,
+                        super::error_i18n::routing_message("routing_upstream_timeout").into(),
+                    ),
                     ProxyError::AuthError(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
                     ProxyError::Internal(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
                     ProxyError::ResponseBodyTooLarge(_) => {
-                        (StatusCode::BAD_GATEWAY, self.to_string())
+                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
                     ProxyError::UpstreamError { .. }
                     | ProxyError::DlpForward(_)

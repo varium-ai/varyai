@@ -23,6 +23,101 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[tokio::test]
+#[serial_test::serial]
+async fn ordinary_upstream_http_error_preserves_wire_or_withholds_private_body() -> TestResult {
+    use super::upstream_error::{relay_http_error, HTTP_ERROR_LIMIT};
+    use bytes::Bytes;
+    use http::{header, HeaderMap, HeaderValue, StatusCode};
+    use std::io::Write;
+
+    let _reset = Reset((*runtime::get_security_runtime()).clone());
+    runtime::set_security_runtime_for_test(Default::default());
+    let secret = "fixture-credential-value";
+    let sent = HeaderMap::from_iter([
+        (
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer fixture-credential-value"),
+        ),
+        (
+            "cosy-key".parse()?,
+            HeaderValue::from_static("fixture-native-credential"),
+        ),
+    ]);
+    let request = json!({
+        "messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"fixture-private-key":"fixture-private-path"}}]}],
+        "chat_context":{"extra":{"originalContent":"fixture-private-qoder-context"}},
+    });
+    let mut headers = HeaderMap::from_iter([
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        ),
+        (header::CONTENT_ENCODING, HeaderValue::from_static("gzip")),
+        (header::RETRY_AFTER, HeaderValue::from_static("42")),
+        (header::CONNECTION, HeaderValue::from_static("x-hop")),
+        (
+            header::SET_COOKIE,
+            HeaderValue::from_static("session=fixture-browser-only"),
+        ),
+    ]);
+    headers.insert("x-hop", HeaderValue::from_static("discard"));
+    headers.insert(
+        "x-request-id",
+        HeaderValue::from_static("provider-request-id"),
+    );
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(b"<!doctype html><p>Capacity exceeded</p>\n")?;
+    let wire = Bytes::from(encoder.finish()?);
+    let result = relay_http_error(
+        ProxyResponse::buffered(StatusCode::TOO_MANY_REQUESTS, headers, wire.clone()),
+        &request,
+        &Value::Null,
+        &sent,
+        &[],
+    )
+    .await
+    .to_response();
+    assert_eq!(result.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(result.headers()[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(
+        result.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(result.headers()[header::RETRY_AFTER], "42");
+    assert_eq!(result.headers()["x-request-id"], "provider-request-id");
+    assert!(!result.headers().contains_key(header::SET_COOKIE));
+    assert!(!result.headers().contains_key("x-hop"));
+    assert_eq!(result.into_body().collect().await?.to_bytes(), wire);
+
+    for body in [
+        Bytes::from(format!("{{\"error\":\"{secret}\"}}")),
+        Bytes::from_static(b"{\"error\":\"fixture-private-path\"}"),
+        Bytes::from_static(b"{\"error\":\"fixture-private-key\"}"),
+        Bytes::from_static(b"{\"error\":\"fixture-private-qoder-context\"}"),
+        Bytes::from_static(b"{\"error\":\"fixture-native-credential\"}"),
+        Bytes::from(vec![b'x'; HTTP_ERROR_LIMIT + 1]),
+    ] {
+        let headers = HeaderMap::from_iter([(header::RETRY_AFTER, HeaderValue::from_static("42"))]);
+        let result = relay_http_error(
+            ProxyResponse::buffered(StatusCode::TOO_MANY_REQUESTS, headers, body),
+            &request,
+            &Value::Null,
+            &sent,
+            &[],
+        )
+        .await
+        .to_response();
+        assert_eq!(result.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(result.headers()[header::RETRY_AFTER], "42");
+        let value: Value = serde_json::from_slice(&result.into_body().collect().await?.to_bytes())?;
+        assert_eq!(value["error"]["code"], "upstream_error_body_unavailable");
+        assert!(!value.to_string().contains(secret));
+        assert!(!value.to_string().contains("fixture-private-path"));
+    }
+    Ok(())
+}
+
 #[test]
 fn protected_responses_stream_errors_keep_only_known_codes_without_safety() -> TestResult {
     use super::upstream_error::responses_failure_frame;

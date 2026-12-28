@@ -551,39 +551,43 @@ fn workbuddy_status_codes_apply_only_to_bound_workbuddy_bad_requests() {
 }
 
 #[tokio::test]
-async fn workbuddy_rejection_carrier_is_fixed_and_never_echoes_upstream_text(
+async fn workbuddy_retains_wire_error_after_compatibility_inspection(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use axum::{routing::post, Router};
-    let app = Router::new().route(
+    const BODY: &str = "{ \"code\": 11128, \"msg\": \"Provider channel restricted\" }\n";
+    let inbound = Router::new().route(
         "/",
         post(|| async {
             (
                 StatusCode::BAD_REQUEST,
-                [(header::CONTENT_TYPE, "application/json")],
-                "{\"code\":11128,\"msg\":\"synthetic-refusal-detail synthetic-secret\"}",
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::RETRY_AFTER, "25"),
+                ],
+                BODY,
             )
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = format!("http://{}", listener.local_addr()?);
+    let addr = listener.local_addr()?;
     let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(listener, inbound).await;
     });
-    let response = reqwest::Client::new().post(&address).send().await?;
-    assert_eq!(response.status(), 400);
-    let error = rejection(400, response).await;
-    let ProxyError::UpstreamError { status, body } = error else {
-        return Err("unexpected error variant".into());
-    };
-    assert_eq!(status, 400);
-    let body = body.ok_or("missing classified carrier")?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .post(format!("http://{addr}/"))
+        .send()
+        .await?;
+    let (bytes, response) = buffered_error(response).await;
     assert_eq!(
-        rejection_code(body.as_bytes()),
+        rejection_code(&bytes),
         Some("routing_upstream_channel_restricted")
     );
-    assert!(body.contains("11128"));
-    assert!(!body.contains("synthetic-refusal-detail"));
-    assert!(!body.contains("synthetic-secret"));
+    let response = response?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "25");
+    assert_eq!(response.bytes().await?.as_ref(), BODY.as_bytes());
     task.abort();
     Ok(())
 }

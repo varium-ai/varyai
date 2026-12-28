@@ -513,7 +513,7 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
         uri,
         "Pi upstream",
         http::Method::POST,
-        headers,
+        headers.clone(),
         http::Extensions::new(),
         payload,
         Duration::from_secs(600),
@@ -523,21 +523,18 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
     {
         Ok(r) => r,
         Err(ref err) => {
+            let (status, code) = super::error::upstream_transport_failure(err);
+            let code = if status == StatusCode::SERVICE_UNAVAILABLE {
+                "pi_upstream_connection_failed"
+            } else {
+                code
+            };
             if let Some(diag) = &diag {
                 let (_, detail) = super::request_diagnostics::classify_proxy_error_detail(err);
-                diag.record_error(
-                    "upstream_send",
-                    "pi_upstream_connection_failed",
-                    Some(detail),
-                    None,
-                    Vec::new(),
-                );
+                diag.record_error("upstream_send", code, Some(detail), None, Vec::new());
             }
-            emit_pi_error(
-                StatusCode::BAD_GATEWAY.as_u16(),
-                "pi_upstream_connection_failed",
-            );
-            return fail(StatusCode::BAD_GATEWAY, "pi_upstream_connection_failed");
+            emit_pi_error(status.as_u16(), code);
+            return fail(status, code);
         }
     };
     let status = response.status();
@@ -552,83 +549,44 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
             );
         }
         emit_pi_error(status.as_u16(), "pi_upstream_redirect_rejected");
-        return fail(StatusCode::BAD_GATEWAY, "pi_upstream_redirect_rejected");
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "pi_upstream_redirect_rejected",
+        );
     }
-    // Do not echo upstream error bodies: gateways may include credentials/request payloads.
-    // Classify context-length / payload-too-large safely so agents can auto-compact.
     if !status.is_success() {
-        if status == StatusCode::PAYLOAD_TOO_LARGE {
-            if let Some(diag) = &diag {
-                diag.record_error(
-                    "upstream_rejected",
-                    "request_too_large",
-                    Some("payload_too_large"),
-                    Some(413),
-                    Vec::new(),
-                );
-            }
-            emit_pi_error(413, "request_too_large");
-            return error_with_type(
-                protocol,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request_too_large",
-                "request_too_large",
-                "request_too_large",
-            );
-        }
-        let err_bytes = if matches!(
-            status.as_u16(),
-            400 | 401 | 403 | 404 | 410 | 422 | 429 | 500 | 502 | 503 | 504
-        ) {
-            response
-                .bytes_with_limit(64 * 1024)
+        let error = if let Some(request) = dlp_request.as_ref() {
+            let credentials = request.capture_error_credentials(&headers);
+            request
+                .read_upstream_error(
+                    response,
+                    &Value::Null,
+                    &[],
+                    credentials.as_ref(),
+                    Duration::from_secs(5),
+                )
                 .await
-                .unwrap_or_default()
         } else {
-            Default::default()
-        };
-        if matches!(status.as_u16(), 400 | 422)
-            && super::intent::length::overflow(status.as_u16(), &err_bytes)
-        {
-            if let Some(diag) = &diag {
-                diag.record_error(
-                    "upstream_rejected",
-                    "context_length_exceeded",
-                    Some("context_length"),
-                    Some(status.as_u16()),
-                    vec!["context_length"],
-                );
-            }
-            let message = if protocol == Protocol::Anthropic {
-                "prompt is too long: context_length_exceeded"
-            } else {
-                "context_length_exceeded"
-            };
-            emit_pi_error(status.as_u16(), "context_length_exceeded");
-            return error_with_type(
-                protocol,
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                "context_length_exceeded",
-                message,
-            );
-        }
-        let hints = if err_bytes.is_empty() {
-            Vec::new()
-        } else {
-            super::protocol_bridge::grok::rejection_hints(&err_bytes)
+            super::security::upstream_error::relay_http_error(
+                response,
+                &original,
+                &Value::Null,
+                &headers,
+                &[],
+            )
+            .await
         };
         if let Some(diag) = &diag {
             diag.record_error(
                 "upstream_rejected",
-                "pi_upstream_error",
-                None,
+                "upstream_error",
+                Some(error.reason()),
                 Some(status.as_u16()),
-                hints,
+                Vec::new(),
             );
         }
         emit_pi_error(status.as_u16(), "pi_upstream_error");
-        return fail(status, "pi_upstream_error");
+        return error.to_response();
     }
     let response = if let Some(attempt) = dlp_attempt.as_mut() {
         match attempt.guard_upstream_response(response).await {

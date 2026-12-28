@@ -144,7 +144,7 @@ impl Fixture {
                     let _ = tx.send((headers, body)).await;
                     if !valid { return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":"Synthetic official contract violation"}}))).into_response(); }
                     let wire = match reply {
-                        Reply::RateLimited => return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER,"60")], Json(json!({"error":{"type":"rate_limit_error","message":"synthetic-private-upstream-error"}}))).into_response(),
+                        Reply::RateLimited => return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER,"60")], Json(json!({"error":{"type":"rate_limit_error","message":"Synthetic capacity limit"}}))).into_response(),
                         Reply::Malformed => "event: response.completed\ndata: {invalid-synthetic-json}\n\n".into(),
                         Reply::Incomplete => event("response.created", json!({"type":"response.created","response":{"id":"synthetic-incomplete","status":"in_progress","output":[]}})),
                         Reply::ToolRound => official_sse(index == 0),
@@ -614,19 +614,18 @@ async fn workbuddy_official_tools_continue_in_the_same_scope_for_both_chat_modes
 
 #[tokio::test]
 #[serial_test::serial]
-async fn workbuddy_official_rate_limit_keeps_the_existing_routing_refusal(
+async fn workbuddy_official_rate_limit_keeps_status_and_retry_after(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _security = security();
     let fixture = Fixture::new("workbuddy", Reply::RateLimited).await?;
     let response = fixture
         .send("chat/completions", &fixture.chat(false))
         .await?;
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "60");
     let body: Value = response.json().await?;
-    assert_eq!(body["error"]["code"], "routing_candidates_unavailable");
-    assert!(!body
-        .to_string()
-        .contains("synthetic-private-upstream-error"));
+    assert_eq!(body["error"]["type"], "rate_limit_error");
+    assert_eq!(body["error"]["message"], "Synthetic capacity limit");
     assert_eq!(fixture.sends.load(Ordering::SeqCst), 1);
     fixture.stop().await
 }
@@ -652,7 +651,7 @@ async fn workbuddy_official_malformed_or_incomplete_sse_never_reports_success(
                     assert!(!wire.contains("\"finish_reason\":\"stop\""));
                 }
             } else {
-                assert_eq!(status, StatusCode::BAD_GATEWAY);
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
                 let body: Value = serde_json::from_str(&content?)?;
                 assert_eq!(body["error"]["code"], "routing_upstream_response_invalid");
             }

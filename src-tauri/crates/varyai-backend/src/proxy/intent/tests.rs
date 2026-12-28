@@ -2010,12 +2010,14 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
                         if reject_second.load(Ordering::SeqCst) {
                             (
                                 StatusCode::UNAUTHORIZED,
-                                Json(json!({"error":{"message":"Synthetic 401 on 1"}})),
+                                [(header::CONTENT_TYPE, "text/plain"), (header::RETRY_AFTER, "17")],
+                                "Synthetic rejection from final candidate\n",
                             )
                         } else {
                             (
                                 StatusCode::OK,
-                                Json(json!({"id":"resp-1","object":"response","status":"completed","output":[]})),
+                                [(header::CONTENT_TYPE, "application/json"), (header::RETRY_AFTER, "17")],
+                                r#"{"id":"resp-1","object":"response","status":"completed","output":[]}"#,
                             )
                         }
                     }
@@ -2071,7 +2073,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         "intentRecognitionEnabled":false,"classifierTarget":null,"classificationBudgetMs":2000,"rules":[]
     }))?;
     let session_two = Arc::new(Session {
-        group: group_two,
+        group: group_two.clone(),
         targets: vec![
             target_from("p0", format!("http://{a1}/v1/responses"))?,
             target_from("p1", format!("http://{a2}/v1/responses"))?,
@@ -2103,6 +2105,20 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         bindings: Arc::default(),
     });
 
+    let mut mixed = group_two;
+    mixed.id = "rejection-then-disconnect".into();
+    let session_mixed = Arc::new(Session {
+        group: mixed,
+        targets: vec![
+            target_from("p0", format!("http://{a2}/v1/responses"))?,
+            target_from("p1", format!("http://{a_ambig}/v1/responses"))?,
+        ],
+        classifier: None,
+        client: client.clone(),
+        created: Instant::now(),
+        bindings: Arc::default(),
+    });
+
     let menu = Arc::new(Menu {
         token: "synthetic-menu-token".into(),
         models: Default::default(),
@@ -2112,6 +2128,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         groups: HashMap::from([
             ("vary-auto/two-seats".into(), session_two.clone()),
             ("vary-auto/ambig-seats".into(), session_ambig.clone()),
+            ("vary-auto/rejection-then-disconnect".into(), session_mixed),
         ]),
     });
 
@@ -2130,7 +2147,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
     let info = server.start().await?;
     let url = format!("http://127.0.0.1:{}/intent/v1/responses", info.port);
 
-    // Request 1: both candidates return 401 -> 502 routing_candidates_unavailable.
+    // Exhausted candidates retain the last upstream HTTP response.
     let resp1 = client
         .post(&url)
         .bearer_auth(&menu.token)
@@ -2138,7 +2155,13 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         .json(&json!({"model":"vary-auto/two-seats","input":"hello"}))
         .send()
         .await?;
-    assert_eq!(resp1.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(resp1.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(resp1.headers()[header::CONTENT_TYPE], "text/plain");
+    assert_eq!(resp1.headers()[header::RETRY_AFTER], "17");
+    assert_eq!(
+        resp1.bytes().await?.as_ref(),
+        b"Synthetic rejection from final candidate\n"
+    );
     assert_eq!(first_calls.load(Ordering::SeqCst), 1);
     assert_eq!(second_calls.load(Ordering::SeqCst), 1);
 
@@ -2160,7 +2183,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
     assert_eq!(first_calls.load(Ordering::SeqCst), 2);
     assert_eq!(second_calls.load(Ordering::SeqCst), 1);
 
-    // Ambiguous mid-flight failure: candidate 0 accepts connection and drops without HTTP response -> 502.
+    // Ambiguous mid-flight failure: candidate 0 accepts connection and drops without HTTP response -> 503.
     // Session MUST remain pinned to candidate 0 (not rolled back), so even if candidate 1 is healthy,
     // a subsequent request on the same session_id stays pinned to candidate 0.
     reject_second.store(false, Ordering::SeqCst);
@@ -2171,7 +2194,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         .json(&json!({"model":"vary-auto/ambig-seats","input":"hello"}))
         .send()
         .await?;
-    assert_eq!(resp_ambig.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(resp_ambig.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(ambig_calls.load(Ordering::SeqCst), 1);
 
     let resp_ambig_retry = client
@@ -2181,7 +2204,7 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         .json(&json!({"model":"vary-auto/ambig-seats","input":"retry"}))
         .send()
         .await?;
-    assert_eq!(resp_ambig_retry.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(resp_ambig_retry.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         ambig_calls.load(Ordering::SeqCst),
         2,
@@ -2191,6 +2214,22 @@ async fn definite_upstream_rejection_rolls_back_speculative_session_binding_whil
         second_calls.load(Ordering::SeqCst),
         1,
         "pinned ambiguous session must not move to candidate 1"
+    );
+
+    reject_second.store(true, Ordering::SeqCst);
+    let mixed = client
+        .post(&url)
+        .bearer_auth(&menu.token)
+        .header("session_id", "named-mixed-session")
+        .json(&json!({"model":"vary-auto/rejection-then-disconnect","input":"hello"}))
+        .send()
+        .await?;
+    assert_eq!(ambig_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(mixed.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(mixed.headers()[header::RETRY_AFTER], "17");
+    assert_eq!(
+        mixed.bytes().await?.as_ref(),
+        b"Synthetic rejection from final candidate\n"
     );
 
     server.stop().await?;

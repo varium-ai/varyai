@@ -216,6 +216,8 @@ pub struct Detail {
     original_scope: Option<String>,
     terminals: Vec<&'static str>,
     messages: Vec<Message>,
+    #[serde(skip)]
+    doubao_previews: Vec<(usize, url::Url)>,
     next: Option<usize>,
     complete: bool,
     handoff_unavailable: Option<&'static str>,
@@ -1050,6 +1052,26 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
     let image_roots = images::session_roots(&s.root, &grant.root, &grant.additional_roots);
     let assistant_roots = images::assistant_roots(&image_roots, cwd.map(Path::new));
+    let doubao_previews = if r.agent == Agent::DoubaoWork {
+        s.parsed
+            .turns
+            .iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+            .enumerate()
+            .flat_map(|(index, turn)| {
+                turn.attachments
+                    .iter()
+                    .filter_map(move |attachment| match attachment {
+                        images::Attachment::DoubaoGenerated(url) => Some((index, url.clone())),
+                        _ => None,
+                    })
+            })
+            .take(doubao_account::media::DOWNLOAD_LIMIT)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let messages = images::messages_with_assistant_roots(
         s.parsed
             .turns
@@ -1106,6 +1128,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
             original_scope,
             terminals,
             messages,
+            doubao_previews,
             next,
             complete,
             handoff_unavailable,
@@ -1115,6 +1138,119 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
             project: s.parsed.cwd,
         })
     })
+}
+
+pub async fn detail_with_doubao_previews(
+    reference: Reference,
+    offset: usize,
+    db: std::sync::Arc<varyai_backend::database::Database>,
+) -> Result<Detail> {
+    let agent = reference.agent;
+    let grant = Grant::acquire(agent)?;
+    let source_ref = reference.clone();
+    let mut page = tauri::async_runtime::spawn_blocking(move || detail(source_ref, offset))
+        .await
+        .map_err(|_| FAILED)??;
+    let consent = || {
+        db.get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
+            .unwrap_or(false)
+    };
+    if page.doubao_previews.is_empty() || !consent() {
+        return Ok(page);
+    }
+    let previews = std::mem::take(&mut page.doubao_previews);
+    let Some(client) = doubao_account::media::client() else {
+        return Ok(page);
+    };
+    use futures::{stream, StreamExt};
+    let downloads = stream::iter(previews.into_iter().map(|(index, url)| {
+        let client = client.clone();
+        async move {
+            (
+                index,
+                doubao_account::media::download(client, url, 6 * 1024 * 1024).await,
+            )
+        }
+    }))
+    .buffered(4)
+    .collect::<Vec<_>>()
+    .await;
+    if !consent() {
+        return Ok(page);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let consent = db
+            .get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
+            .unwrap_or(false);
+        let home = store(&grant.root)?;
+        let current = snapshot(&home, &grant, &reference)?;
+        grant.finish(|| {
+            trash::ensure_visible(&grant, &current.file.id)?;
+            if current.revision != page.revision {
+                return Err(STALE);
+            }
+            if consent {
+                apply_doubao_previews(&mut page.messages, downloads);
+            }
+            Ok(page)
+        })
+    })
+    .await
+    .map_err(|_| FAILED)?
+}
+
+#[cfg(test)]
+#[test]
+fn generated_doubao_previews_only_fill_existing_assistant_image_slots() {
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgo=";
+    let message = |role: &str, images| Message {
+        steps: Vec::new(),
+        role: role.into(),
+        text: "Synthetic message".into(),
+        images,
+        image_urls: Vec::new(),
+    };
+    let mut messages = [
+        message("user", 1),
+        message("assistant", 2),
+        message("assistant", 0),
+    ];
+    apply_doubao_previews(
+        &mut messages,
+        vec![
+            (0, Some(PNG.into())),
+            (1, Some(PNG.into())),
+            (1, Some(PNG.into())),
+            (1, None),
+            (2, Some(PNG.into())),
+            (3, Some(PNG.into())),
+        ],
+    );
+    assert!(messages[0].image_urls.is_empty());
+    assert_eq!(messages[1].image_urls, [PNG]);
+    assert_eq!(messages[1].images, 2);
+    assert!(messages[2].image_urls.is_empty());
+}
+
+fn apply_doubao_previews(messages: &mut [Message], downloads: Vec<(usize, Option<String>)>) {
+    let used: usize = messages
+        .iter()
+        .flat_map(|m| &m.image_urls)
+        .map(String::len)
+        .sum();
+    let mut remaining = (24usize * 1024 * 1024).saturating_sub(used);
+    for (index, downloaded) in downloads {
+        let Some(message) = messages.get_mut(index).filter(|m| m.role == "assistant") else {
+            continue;
+        };
+        if let Some(url) =
+            downloaded.and_then(|url| images::preview_url(&url, false, &mut remaining))
+        {
+            if message.image_urls.len() < message.images && !message.image_urls.contains(&url) {
+                message.image_urls.push(url);
+            }
+        }
+    }
 }
 
 fn safe_cwd(cwd: &str) -> Result<&Path> {
