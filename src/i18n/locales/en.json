@@ -5400,6 +5400,8 @@
     "desktopHistoryLocal": "Local conversation available",
     "desktopHistorySyncUnavailable": "The saved transcript is available below. The full desktop conversation could not be synced.",
     "doubaoSyncFullHistory": "Sync full conversation",
+    "doubaoShowDesktopHistory": "Show desktop transcript",
+    "doubaoShowSavedHistory": "Show saved transcript",
     "emptyTranscriptTitle": "No conversation text available",
     "availableTranscriptTitle": "Available conversation text",
     "historyReadFailedTitle": "Unable to load conversation",

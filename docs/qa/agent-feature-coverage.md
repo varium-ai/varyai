@@ -1,5 +1,11 @@
 # Agent feature coverage
 
+## Doubao Work history recovery
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers all supported Agent identities and their desktop and CLI variants on macOS and Windows. This follow-up changes the Doubao Work desktop row's local task journal, signed raster previews, and desktop SDK history. The shared transcript displays a partial-history notice and offers the saved transcript when both sources are available. Other Agent readers do not use the Doubao journal or SDK. Synthetic coverage includes unavailable debugger endpoints, unsupported desktop answer content, and matching or unrelated local tool results. Installed-client acceptance is pending on both platforms.
+
+On macOS ARM64, the working tree based on d39fc89a2 passed Rust formatting, Cargo check, workspace Clippy, and the library and workspace suites using two test threads. The workspace run passed 456 history tests and 137 integration tests, with six opt-in history tests ignored. Frontend typecheck, formatting, renderer build and 5,416 unit tests passed. The desktop SDK helper passed 20 tests. Read-only inspection confirmed recorded generation receipts and a disconnected local debugger. Preview downloads from actual saved conversations and full-history retrieval from the installed desktop client were not verified.
+
 ## Initial upstream HTTP error forwarding (2026-12-28)
 
 The frontend app IDs, backend connection registries, proxy route table, and history-only Pi variant define this inventory. Managed inference routes use the same HTTP error handling on macOS and Windows. The client receives the final upstream HTTP rejection after routing finishes. Ordinary errors carry checked body bytes and safe headers. If the body cannot be checked, the client receives a fixed detail with the original status. Prepared reversible DLP requests keep their protected response projection. Vary AI surfaces the HTTP status and fixed diagnostic categories in its request records.
@@ -51,6 +57,22 @@ The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) cov
 | WorkBuddy China and International, Qoder Desktop and CLI, Doubao Work, both TRAE editions, Qwen, ZCode, DeepSeek Harness, T3 Code, and all BosAgent editions | Shared Markdown projection and source-specific native attachments. Doubao account history also uses the shared parser. | Shared projection regression passed. Native comparisons pending. |
 
 The replay kept the existing filename in the reply, omitted its preview, and resolved one preview from the matching Kimi write. The regression also covers failed and mismatched receipts, traversal, a later mention, and a file that changed after the write. The local history suite and transcript regressions passed. The workspace run encountered a separate gateway status assertion (502 received, 401 expected) while proxy changes were in progress.
+
+## Doubao Work local-path image fallback (2026-12-28)
+
+The [entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) lists the desktop and CLI variants and editions from the frontend, connection registries and native history registry. This correction targets a source-specific attachment format. The existing per-entry preview and consent tests apply to the shared renderer on macOS and Windows.
+
+| Entry | Changed adapter and runtime | UI and verification |
+| --- | --- | --- |
+| Doubao Work macOS Desktop | Signed-in history attachment and the same task's matched native Read receipt | Regression fixtures cover a clipboard image and an out-of-scope upload in separate messages. Read-only inspection of the reported session confirmed both native receipts and raster bytes from the signed media response. Installed-app verification is pending. |
+| Doubao Work Windows Desktop | Windows profile paths feed the same attachment and receipt fallback | The Windows fixture covers drive path spellings and rejects network and traversal paths. Running this fixture on Windows and native client verification are pending. |
+| Claude Code, Claude Desktop, Codex, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, OMP | Their own native readers from the linked matrix | Existing transcript preview and consent. No Doubao account reader entry point. |
+| WorkBuddy China, WorkBuddy AI international, Qoder, TRAE China, TRAE international, Kimi, Qwen, ZCode, DeepSeek Harness, T3 Code, BosAgent legacy, China and international | Their own desktop or CLI adapters from the linked matrix | Existing transcript preview and consent. No Doubao account reader entry point. |
+| GLM | Gateway history | The gateway has no Doubao attachment reader. |
+
+The fallback runs when a signed-in account history page is opened. It uses the same task journal, matches the original attachment path and accepts only successful, unambiguous Read receipts from the supported Doubao image host. The synthetic tests cover missing receipts, unavailable links, redirects, excessive payloads, non-raster responses and retention of text and attachment counts. The existing history consent and account checks still govern access. Short-conversation counting skips the additional download.
+
+Local verification covered the working tree based on `d39fc89a2` on macOS 27.3.1 ARM64 with Node 24.11.0, pnpm 10.12.3 and Rust/Cargo 1.98.1. The renderer build, type check, formatting, 5,415 frontend tests, helper suites and production dependency audit passed. Rust formatting, Cargo check, workspace Clippy, library tests and workspace tests passed. The history library passed 451 tests with six opt-in tests skipped. Installed-app verification and remote CI are pending.
 
 ## Conversation activity disclosures (2026-12-28)
 

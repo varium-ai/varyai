@@ -14,6 +14,7 @@ mod doubao;
 pub(in crate::history) fn doubao_account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
     doubao::account_owner(home, file)
 }
+pub(in crate::history) use doubao::media_journal_prefix;
 mod files;
 pub(in crate::history) use deepseek_usage::deepseek_card;
 pub(crate) use files::prompt_title;

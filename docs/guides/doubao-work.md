@@ -64,7 +64,11 @@ Selecting a Doubao Work conversation in Vary AI automatically reads its text thr
 
 The latest native page loads first; **Load earlier messages** fetches previous pages. In-conversation search fetches earlier pages as needed, up to 100 pages per search. Only supported visible text blocks are shown. Thinking, raw tool inputs and attachment contents are not projected as chat text. The partial-history notice remains when pages are missing or message bodies cannot be fully represented. Sidebar metadata alone does not establish a zero-turn conversation.
 
-If the client is disconnected, signed out, using another account or running an unsupported SDK version, existing local task text remains available with a retry notice. The account is checked against the selected profile before and after each native page. Permission revocation, recycled conversations and changed profile ownership invalidate the response.
+If an image attachment points to a file outside the allowed locations, Vary AI can recover the preview from the signed Doubao image URL recorded by a successful Read in the same task. The attachment path and the Read receipt must match. If the receipt is missing, the link has expired or the image cannot be validated, the transcript keeps the unavailable-image count.
+
+If the desktop debugger is unavailable, use **Tools / Agents → Open Doubao Work for auditing**, sign in to the conversation's account, then retry. Refresh rereads the local task and desktop page. A partly projected desktop transcript or a failed desktop page leaves saved replies visible, with a control to view the available desktop pages. The account is checked against the selected profile before and after each native page. Permission revocation, recycled conversations and changed profile ownership invalidate the response.
+
+The saved task can also show generated image responses. Vary AI matches each successful generation receipt to its tool call in the same task and loads only signed raster previews from the supported Doubao media host. Expired or unavailable images keep their unavailable-image count. Text that the native client did not save requires the desktop history connection.
 
 The native SDK request and Chromium connection use shared code on macOS and Windows, with platform-specific endpoint discovery. The current macOS client has been inspected read-only; native Windows and installed Vary UI acceptance remain pending.
 

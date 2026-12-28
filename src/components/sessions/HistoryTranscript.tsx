@@ -570,6 +570,7 @@ function GrantedTranscript({
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
   const [desktopRoundLimit, setDesktopRoundLimit] = useState(100);
+  const [showPartialDesktop, setShowPartialDesktop] = useState(false);
   const article = useRef<HTMLElement>(null);
   const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
@@ -653,6 +654,9 @@ function GrantedTranscript({
   const desktopComplete =
     !!desktopPages?.at(-1)?.complete &&
     desktopPages.every((page) => page.preserved !== false);
+  const desktopProjectionPartial = desktopPages?.some(
+    (page) => page.preserved === false,
+  );
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
@@ -942,11 +946,22 @@ function GrantedTranscript({
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ?? [];
-  const messages = desktopMessages?.length
-    ? desktopComplete && !changed && !hasNextPage
-      ? restoreLocalDetails(desktopMessages, localMessages)
-      : desktopMessages
-    : localMessages;
+  const canChooseSource =
+    (!!desktopProjectionPartial || account.isError) &&
+    !!desktopMessages?.length &&
+    localMessages.some(
+      (message) =>
+        message.role === "assistant" &&
+        (!!message.text.trim() ||
+          message.images > 0 ||
+          !!message.steps?.length),
+    );
+  const messages =
+    desktopMessages?.length && (!canChooseSource || showPartialDesktop)
+      ? desktopComplete && !changed && !hasNextPage
+        ? restoreLocalDetails(desktopMessages, localMessages)
+        : desktopMessages
+      : localMessages;
   const turns = timeline(messages);
   const hasVisibleTranscript = messages.some(
     (message) =>
@@ -954,7 +969,7 @@ function GrantedTranscript({
       message.images > 0 ||
       (message.role === "assistant" && !!message.steps?.length),
   );
-  const localTranscript = !account.data && hasVisibleTranscript;
+  const localTranscript = messages === localMessages && hasVisibleTranscript;
   const emptyTranscript =
     !hasVisibleTranscript &&
     !desktopHistory &&
@@ -1212,21 +1227,38 @@ function GrantedTranscript({
               </>
             }
             actions={
-              <button
-                className="history-control"
-                disabled={account.isFetching}
-                onClick={() => void account.refetch()}
-              >
-                {t(
-                  account.isFetching
-                    ? "common.loading"
-                    : account.data
-                      ? "sessionHistory.doubaoRefreshAccount"
-                      : hasVisibleTranscript
-                        ? "sessionHistory.doubaoSyncFullHistory"
-                        : "sessionHistory.doubaoReadAccount",
+              <>
+                {canChooseSource && (
+                  <button
+                    type="button"
+                    className="history-control"
+                    onClick={() => setShowPartialDesktop((show) => !show)}
+                  >
+                    {t(
+                      showPartialDesktop
+                        ? "sessionHistory.doubaoShowSavedHistory"
+                        : "sessionHistory.doubaoShowDesktopHistory",
+                    )}
+                  </button>
                 )}
-              </button>
+                <button
+                  className="history-control"
+                  disabled={account.isFetching}
+                  onClick={() =>
+                    void Promise.all([account.refetch(), detail.refetch()])
+                  }
+                >
+                  {t(
+                    account.isFetching
+                      ? "common.loading"
+                      : account.data
+                        ? "sessionHistory.doubaoRefreshAccount"
+                        : hasVisibleTranscript
+                          ? "sessionHistory.doubaoSyncFullHistory"
+                          : "sessionHistory.doubaoReadAccount",
+                  )}
+                </button>
+              </>
             }
           >
             {t(
@@ -1286,6 +1318,7 @@ function GrantedTranscript({
               );
               setExpanded(true);
               setDesktopRoundLimit((limit) => limit + 100);
+              setShowPartialDesktop(true);
               void account.fetchNextPage();
             }}
           >
@@ -1319,7 +1352,7 @@ function GrantedTranscript({
             model={agentName(t, agent)}
           />
         ))}
-        {!account.data && detail.hasNextPage && !changed && (
+        {messages === localMessages && detail.hasNextPage && !changed && (
           <button
             className="history-more"
             disabled={detail.isFetching}

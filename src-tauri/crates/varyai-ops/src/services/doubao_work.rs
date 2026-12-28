@@ -140,13 +140,20 @@ fn windows_port_files(
     paths
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_port_files(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let root = home.join("Library/Application Support/DoubaoWork");
+    vec![
+        root.join("DevToolsActivePort"),
+        root.join("User Data/DevToolsActivePort"),
+    ]
+}
+
 fn port_files() -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     {
         dirs::home_dir()
-            .map(
-                |home| vec![home.join("Library/Application Support/DoubaoWork/DevToolsActivePort")],
-            )
+            .map(|home| macos_port_files(&home))
             .unwrap_or_default()
     }
     #[cfg(target_os = "windows")]
@@ -1425,6 +1432,19 @@ mod tests {
             ]
         );
         assert!(windows_port_files(None, None).is_empty());
+    }
+
+    #[test]
+    fn macos_port_files_cover_chromium_profile_layouts() {
+        let home = std::path::Path::new("/Users/synthetic");
+        let root = home.join("Library/Application Support/DoubaoWork");
+        assert_eq!(
+            macos_port_files(home),
+            [
+                root.join("DevToolsActivePort"),
+                root.join("User Data/DevToolsActivePort")
+            ]
+        );
     }
 
     #[test]

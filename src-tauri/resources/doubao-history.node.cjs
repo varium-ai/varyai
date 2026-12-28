@@ -296,6 +296,20 @@ test("large text messages are preserved while invalid native pagination remains 
   }
 });
 
+test("an unprojected assistant reply leaves desktop history partial", async () => {
+  const messages = [row(1, 1, "Synthetic question"), {
+    ...row(2, 2, ""),
+    content_type: 999,
+    content: '{"private":"Synthetic unsupported answer payload"}',
+    content_block: [],
+  }];
+  const result = await fixture({response:{code:0,data:{messages,has_more:false}}}).read(input);
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.preserved, false);
+  assert.equal(result.complete, false);
+  assert.equal(JSON.stringify(result).includes("Synthetic unsupported answer payload"), false);
+});
+
 test("discovers client runtime and history service across bundle format changes", async () => {
   const f = fixture({
     chunkGlobal: "chunk_@flow-web/desktop-next",

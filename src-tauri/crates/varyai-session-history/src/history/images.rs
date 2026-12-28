@@ -42,6 +42,7 @@ pub(super) enum Attachment {
         size: u64,
     },
     Doubao(PathBuf),
+    DoubaoGenerated(url::Url),
     TraePaste(String),
     Delivery {
         path: PathBuf,
@@ -258,6 +259,7 @@ impl Attachment {
                 }
                 (root.as_path(), relative, None)
             }
+            Self::DoubaoGenerated(_) => return None,
             Self::Kimi { media, id } => {
                 let root = roots.first()?.as_path();
                 let (relative, mime) = kimi_raster(root, media, id)?;

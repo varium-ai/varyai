@@ -5394,6 +5394,8 @@
     "desktopHistoryLocal": "已显示本地记录",
     "desktopHistorySyncUnavailable": "本地正文可正常查看，暂未同步桌面端的完整会话。",
     "doubaoSyncFullHistory": "同步完整会话",
+    "doubaoShowDesktopHistory": "查看桌面端记录",
+    "doubaoShowSavedHistory": "查看本地记录",
     "emptyTranscriptTitle": "暂无可显示的正文",
     "availableTranscriptTitle": "已显示可读取的正文",
     "historyReadFailedTitle": "暂时无法读取会话",

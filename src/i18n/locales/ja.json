@@ -5320,6 +5320,8 @@
     "desktopHistoryLocal": "ローカルの記録を表示中",
     "desktopHistorySyncUnavailable": "保存済みの本文は下に表示されています。デスクトップの会話全体はまだ同期できていません。",
     "doubaoSyncFullHistory": "会話全体を同期",
+    "doubaoShowDesktopHistory": "デスクトップの履歴を表示",
+    "doubaoShowSavedHistory": "保存済みの履歴を表示",
     "emptyTranscriptTitle": "表示できる会話本文がありません",
     "availableTranscriptTitle": "読み取れた本文を表示中",
     "historyReadFailedTitle": "会話を読み取れません",

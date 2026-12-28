@@ -292,6 +292,52 @@ fn incomplete_profile_keeps_other_profiles_and_empty_catalog_uncertainty_explici
 }
 
 #[test]
+fn local_image_replies_require_matching_successful_generation_results() {
+    let url =
+        "https://p26-flow-imagex-sign.byteimg.com/fixture?x-expires=4102444800&x-signature=fixture";
+    let request = json!({"role":"user","content":"Synthetic image request"});
+    let call = json!({"role":"assistant","content":null,"tool_calls":[{"type":"function","id":"generate","function":{"name":"image_gen","arguments":{"request_list":[{"prompt":"Synthetic private tool input"}]}}}]});
+    let result = json!({"role":"tool","tool_call_id":"generate","image_link_list":[url],"content":"Synthetic private tool output"});
+    let parse = |rows: &[Value]| {
+        let journal = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        super::dialogue(journal.as_bytes(), true, false).unwrap()
+    };
+    let parsed = parse(&[request.clone(), call.clone(), result.clone()]);
+    assert_eq!(parsed.turns.len(), 2);
+    assert_eq!(parsed.turns[1].role, "assistant");
+    assert!(parsed.turns[1].text.is_empty());
+    assert_eq!(parsed.turns[1].attachments.len(), 1);
+    for rows in [
+        vec![request.clone(), result.clone()],
+        vec![
+            request.clone(),
+            call.clone(),
+            request.clone(),
+            result.clone(),
+        ],
+        vec![
+            request.clone(),
+            call.clone(),
+            json!({"role":"tool","tool_call_id":"generate","is_error":true,"image_link_list":[url]}),
+        ],
+        vec![
+            request,
+            call,
+            json!({"role":"tool","tool_call_id":"generate","image_link_list":["https://fixture.invalid/image"]}),
+        ],
+    ] {
+        assert!(parse(&rows)
+            .turns
+            .iter()
+            .all(|turn| turn.attachments.is_empty()));
+    }
+}
+
+#[test]
 fn history_media_doubao_local_journal_includes_visible_image_parts() {
     let png = "data:image/png;base64,iVBORw0KGgo=";
     let line=serde_json::json!({"role":"user","content":[{"type":"text","text":"visible"},{"type":"image_url","image_url":{"url":png}}]}).to_string();

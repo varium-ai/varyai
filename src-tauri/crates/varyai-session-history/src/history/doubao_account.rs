@@ -3,7 +3,10 @@ use super::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(super) mod media;
+
 const ACCOUNT_ERROR: &str = "sessionHistory.doubaoAccountUnavailable";
+const DISCONNECTED: &str = "sessionHistory.bodyNativeDisconnected";
 const SCRIPT: &str = include_str!("../../../../resources/doubao-history.js");
 
 #[derive(Deserialize, Serialize)]
@@ -100,11 +103,31 @@ fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
     project_with_roots(value, cursor, &[])
 }
 
+#[cfg(test)]
 fn project_with_roots(
     value: Value,
     cursor: Option<&str>,
     local_roots: &[PathBuf],
 ) -> Result<DesktopPage> {
+    futures::executor::block_on(project_with_media(
+        value,
+        cursor,
+        local_roots,
+        &media::Receipts::default(),
+        |_, _| std::future::ready(None),
+    ))
+}
+
+async fn project_with_media<F>(
+    value: Value,
+    cursor: Option<&str>,
+    local_roots: &[PathBuf],
+    receipts: &media::Receipts,
+    mut download: impl FnMut(url::Url, usize) -> F,
+) -> Result<DesktopPage>
+where
+    F: std::future::Future<Output = Option<String>>,
+{
     let page: NativePage = serde_json::from_value(value).map_err(|err| {
         log::warn!("[DoubaoHistory] project failed to deserialize native page: {err}");
         ACCOUNT_ERROR
@@ -163,6 +186,7 @@ fn project_with_roots(
     let mut remaining_image_bytes = 24 * 1024 * 1024usize;
     let mut local_resolved = 0usize;
     let mut local_rejected: Vec<&'static str> = Vec::new();
+    let mut remaining_downloads = media::DOWNLOAD_LIMIT;
     let mut messages = Vec::with_capacity(page.messages.len());
     for message in page.messages {
         let assistant = message.role == "assistant";
@@ -209,7 +233,22 @@ fn project_with_roots(
             if let Some(data_url) = resolved {
                 local_resolved += 1;
                 valid.push(data_url);
-            } else if local_rejected.len() < 8 {
+                continue;
+            }
+            if !assistant && remaining_downloads > 0 && remaining_image_bytes > 32 {
+                if let Some(link) = receipts.url(path) {
+                    remaining_downloads -= 1;
+                    if let Some(data_url) =
+                        download(link, remaining_image_bytes).await.and_then(|url| {
+                            images::preview_url(&url, false, &mut remaining_image_bytes)
+                        })
+                    {
+                        valid.push(data_url);
+                        continue;
+                    }
+                }
+            }
+            if local_rejected.len() < 8 {
                 local_rejected.push(classify_local_path(path, local_roots));
             }
         }
@@ -303,7 +342,7 @@ pub async fn is_short(
     let mut cursor = None;
     let mut count = 0;
     loop {
-        let page = read(reference.clone(), cursor, db.clone()).await?;
+        let page = read_page(reference.clone(), cursor, db.clone(), false).await?;
         let (next_count, done) = prompt_count(&page, count).ok_or(ACCOUNT_ERROR)?;
         count = next_count;
         if done {
@@ -317,6 +356,15 @@ pub async fn read(
     reference: Reference,
     cursor: Option<String>,
     db: std::sync::Arc<varyai_backend::database::Database>,
+) -> Result<DesktopPage> {
+    read_page(reference, cursor, db, true).await
+}
+
+async fn read_page(
+    reference: Reference,
+    cursor: Option<String>,
+    db: std::sync::Arc<varyai_backend::database::Database>,
+    recover_previews: bool,
 ) -> Result<DesktopPage> {
     if reference.agent != Agent::DoubaoWork {
         return Err(STALE);
@@ -335,7 +383,7 @@ pub async fn read(
         log::warn!("[DoubaoHistory] read blocked: local connection consent is disabled");
         return Err(ACCOUNT_ERROR);
     }
-    let (grant, id, owner, reference) =
+    let (grant, id, owner, reference, receipts) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_> {
             let grant = Grant::acquire(Agent::DoubaoWork).inspect_err(|&err| {
                 log::warn!("[DoubaoHistory] read Grant::acquire failed: {err}");
@@ -371,7 +419,14 @@ pub async fn read(
                         file.id
                     );
                 })?;
-            Ok((grant, file.id, owner, reference))
+            let receipts = if recover_previews {
+                sources::readonly::media_journal_prefix(&home, &file)
+                    .map(|prefix| media::receipts(&prefix))
+                    .unwrap_or_default()
+            } else {
+                media::Receipts::default()
+            };
+            Ok((grant, file.id, owner, reference, receipts))
         })
         .await
         .map_err(|err| {
@@ -385,7 +440,7 @@ pub async fn read(
             log::warn!(
                 "[DoubaoHistory] read discover returned none conversation_id={id} cursor={cursor:?}"
             );
-            ACCOUNT_ERROR
+            DISCONNECTED
         })?;
     let input = json!({"conversationId":id,"expectedAccountId":owner,"cursor":cursor});
     let value = tokio::time::timeout(
@@ -411,7 +466,18 @@ pub async fn read(
             .collect::<Vec<_>>(),
     );
     let local_roots = images::assistant_roots(&image_roots, None);
-    let page = project_with_roots(value, cursor.as_deref(), &local_roots)?;
+    let mut media_client = None;
+    let page = project_with_media(
+        value,
+        cursor.as_deref(),
+        &local_roots,
+        &receipts,
+        |url, remaining| {
+            let client = media_client.get_or_insert_with(media::client).clone();
+            async move { media::download(client?, url, remaining).await }
+        },
+    )
+    .await?;
     tauri::async_runtime::spawn_blocking(move || {
         if !db
             .get_bool_flag(varyai_backend::services::doubao_work::CONSENT_KEY)
@@ -462,6 +528,65 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn desktop_user_image_can_use_only_its_own_journal_receipt_as_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let clipboard = root.join("clipboard");
+        std::fs::create_dir(&clipboard).unwrap();
+        let local = clipboard.join("local.png");
+        std::fs::write(&local, b"\x89PNG\r\n\x1a\n").unwrap();
+        let outside = root.join("outside.png");
+        let other = root.join("other.png");
+        let url =
+            "https://p9-flow-sign.byteimg.com/fixture?x-expires=4102444800&x-signature=fixture";
+        let journal = [
+                json!({"role":"assistant","tool_calls":[
+                    {"id":"read-one","type":"function","function":{"name":"Read","arguments":{"file_path":outside}}},
+                    {"id":"read-local","type":"function","function":{"name":"Read","arguments":{"file_path":local}}}
+                ]}),
+                json!({"role":"tool","tool_call_id":"read-one","content":format!("Read media file {} (image).", outside.display()),"image_link_list":[url]}),
+                json!({"role":"tool","tool_call_id":"read-local","content":format!("Read media file {} (image).", local.display()),"image_link_list":[url]}),
+                json!({"role":"tool","tool_call_id":"read-other","content":format!("Read media file {} (image).", other.display()),"image_link_list":[url]}),
+            ]
+            .map(|row| row.to_string())
+            .join("\n");
+        let relative = PathBuf::from(
+            "Default/.doubaowork/agent_mode/workspace/.sessions/123/agents/m_fixture/system/trajectory.jsonl",
+        );
+        let journal_path = root.join(&relative);
+        std::fs::create_dir_all(journal_path.parent().unwrap()).unwrap();
+        std::fs::write(journal_path, journal).unwrap();
+        let home = store(&root).unwrap();
+        let owning_file = FileEntry::for_id_and_path("123".into(), relative.clone());
+        let unrelated_file = FileEntry::for_id_and_path("321".into(), relative);
+        let prefix = sources::readonly::media_journal_prefix(&home, &owning_file).unwrap();
+        assert!(sources::readonly::media_journal_prefix(&home, &unrelated_file).is_none());
+        let links = media::receipts(&prefix);
+        let data = json!({"outcome":"ok","next":null,"complete":true,"preserved":true,"messages":[
+            {"role":"user","text":"Synthetic question","images":1,"localImagePaths":[local]},
+            {"role":"assistant","text":"Synthetic reply","images":1,"localImagePaths":[outside]},
+            {"role":"user","text":"","images":2,"localImagePaths":[other,outside]}
+        ]});
+        let mut calls = Vec::new();
+        let page = project_with_media(data, None, &[clipboard], &links, |url, _| {
+            calls.push(url);
+            std::future::ready(Some("data:image/png;base64,iVBORw0KGgo=".into()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(page.messages[0].text, "Synthetic question");
+        assert_eq!(page.messages[0].image_urls.len(), 1);
+        assert_eq!(page.messages[1].text, "Synthetic reply");
+        assert!(page.messages[1].image_urls.is_empty());
+        assert_eq!(page.messages[2].images, 2);
+        assert_eq!(page.messages[2].image_urls.len(), 1);
+        let serialized = serde_json::to_string(&page).unwrap();
+        assert!(!serialized.contains("x-signature"));
+        assert!(!serialized.contains("outside.png"));
+    }
     #[test]
     fn desktop_steps_require_assistant_and_valid_names() {
         let page=project(json!({"outcome":"ok","messages":[

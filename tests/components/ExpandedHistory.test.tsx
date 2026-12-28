@@ -948,6 +948,41 @@ it("automatically reads Doubao desktop text without a CLI action", async () => {
   ).not.toBeInTheDocument();
 });
 
+it("keeps the saved reply after a partial Doubao sync and can show desktop pages", async () => {
+  const question = { role: "user", text: "Same question", images: 0 };
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      question,
+      { role: "assistant", text: "Saved complete answer", images: 0 },
+    ],
+  });
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+    messages: [
+      question,
+      { role: "assistant", text: "Some desktop text", images: 0 },
+    ],
+    next: null,
+    complete: false,
+    preserved: false,
+  });
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await screen.findByText("sessionHistory.partialTranscript");
+  expect(screen.getByText("Saved complete answer")).toBeVisible();
+  fireEvent.click(btn("sessionHistory.doubaoShowDesktopHistory"));
+  expect(screen.getByText("Some desktop text")).toBeVisible();
+  fireEvent.click(btn("sessionHistory.doubaoShowSavedHistory"));
+  expect(screen.getByText("Saved complete answer")).toBeVisible();
+});
+
 it.each([
   "sessionHistory.doubaoAccountUnavailable",
   "sessionHistory.doubaoAccountMismatch",
