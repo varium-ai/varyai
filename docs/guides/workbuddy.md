@@ -67,6 +67,10 @@ choose the available models, then save the provider. Use the models through a
 connected Agent or assign them to a routing group. See the
 [subscription provider guide](subscription-providers.md#account-setup).
 
+## Conversation history timestamps
+
+VaryAI lists conversations from each WorkBuddy edition's local profile. Project journals use the latest visible message timestamp. Index-only entries use the session's last activity or creation time. A missing timestamp appears without a relative time label. A confirmed empty journal, including a zero-byte file, is omitted from History and search. Opening or synchronizing the shared database does not update a conversation's position. VaryAI reads these records without deleting native conversations.
+
 ## Subscription upstream rejection codes
 
 The WorkBuddy China and WorkBuddy AI subscription endpoints validate each

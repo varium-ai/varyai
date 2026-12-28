@@ -313,6 +313,13 @@ pub(super) fn summary(
         return Ok(Some(((id.to_owned(), parsed.title, parsed.cwd), model)));
     }
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+        && whole
+        && buf.iter().all(u8::is_ascii_whitespace)
+    {
+        // The filename binds this empty native journal to its index row.
+        return Ok(Some(((stem(path)?.to_owned(), None, None), None)));
+    }
     if agent == Agent::Gemini {
         let journal = compression::logical(path)
             .extension()
@@ -1456,6 +1463,14 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let revision = digest(&buf);
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+        && whole
+        && buf.iter().all(u8::is_ascii_whitespace)
+        && stem(&file.path)? == file.id
+    {
+        parsed.metadata_only = true;
+        return Ok((parsed, revision));
+    }
     if let Some(id) = (agent == Agent::Hermes)
         .then(|| hermes_export_id(&file.path))
         .flatten()
@@ -1536,15 +1551,31 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     }
     let mut steps = steps::Steps::default();
     let mut workbuddy = visual_results::WorkBuddy::default();
+    let mut metadata_only =
+        matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && whole_journal(&buf, whole);
     for record in records(&buf, whole) {
         let v = record?;
         let ty = field(&v, "type");
+        metadata_only &= matches!(
+            ty,
+            Some(
+                "session-meta"
+                    | "custom-title"
+                    | "ai-title"
+                    | "file-history-snapshot"
+                    | "context-usage"
+                    | "acp-terminal-state"
+            )
+        );
         if matches!(ty, Some("session" | "init" | "session_meta"))
             && header(agent, &file.path, &v)?.0 != file.id
         {
             return Err(STALE);
         }
-        let at = field(&v, "timestamp");
+        let workbuddy_at = matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+            .then(|| timestamp_text(&v))
+            .flatten();
+        let at = workbuddy_at.as_deref().or_else(|| field(&v, "timestamp"));
         if matches!(ty, Some("summary" | "compact_boundary" | "compaction"))
             || v["isCompactSummary"] == true
         {
@@ -1722,5 +1753,6 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     }
     workbuddy.finish(&mut parsed);
     steps.finish(&mut parsed);
+    parsed.metadata_only = metadata_only;
     Ok((parsed, revision))
 }

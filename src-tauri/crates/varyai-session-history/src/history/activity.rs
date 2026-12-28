@@ -1,20 +1,30 @@
-use super::index_cache::{self, ActivityFingerprint, FileStamp};
+use super::index_cache::{self, Activity, ActivityFingerprint, FileStamp};
 use super::*;
 use serde_json::Value;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 pub(super) fn latest(parsed: &native::Parsed) -> Option<u64> {
+    latest_with(parsed, parse_rfc3339_epoch, false)
+}
+
+fn latest_with(
+    parsed: &native::Parsed,
+    timestamp: impl Fn(&str) -> Option<u64>,
+    include_attachments: bool,
+) -> Option<u64> {
     parsed
         .turns
         .iter()
         .filter(|turn| {
             matches!(turn.role.as_str(), "user" | "assistant")
-                && (!turn.text.trim().is_empty() || !turn.images.is_empty())
+                && (!turn.text.trim().is_empty()
+                    || !turn.images.is_empty()
+                    || (include_attachments && !turn.attachments.is_empty()))
                 && turn.tool.is_none()
                 && !turn.text.starts_with("[Historical tool ")
         })
-        .filter_map(|turn| parse_rfc3339_epoch(&turn.at))
+        .filter_map(|turn| timestamp(&turn.at))
         .max()
 }
 
@@ -115,11 +125,37 @@ fn scan_single_file_activity(
     }
 }
 
+fn scan_activity(agent: Agent, root: &Path, home: &Dir, file: &FileEntry) -> Activity {
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+        if !sources::readonly::is_single_file(agent, &file.path) {
+            return Activity::default();
+        }
+        let Ok((parsed, _)) = sources::load(agent, root, home, file, None) else {
+            return Activity::default();
+        };
+        return Activity {
+            updated: latest_with(
+                &parsed,
+                |timestamp| {
+                    sources::readonly::native_timestamp_seconds(timestamp)
+                        .filter(|stamp| *stamp > 0)
+                },
+                true,
+            ),
+            metadata_only: parsed.metadata_only,
+        };
+    }
+    Activity {
+        updated: scan_single_file_activity(agent, root, home, file),
+        metadata_only: false,
+    }
+}
+
 #[cfg(test)]
 pub(super) fn refresh(
     agent: Agent,
     roots: &[(&Path, Dir)],
-    files: &mut [(usize, FileEntry)],
+    files: &mut Vec<(usize, FileEntry)>,
 ) -> HashMap<String, u64> {
     let verifiers: Vec<_> = roots
         .iter()
@@ -132,9 +168,10 @@ pub(super) fn refresh_with_verifiers(
     agent: Agent,
     roots: &[(&Path, Dir)],
     verifiers: &[publish::Verification<'_>],
-    files: &mut [(usize, FileEntry)],
+    files: &mut Vec<(usize, FileEntry)>,
 ) -> HashMap<String, u64> {
     let mut timestamps = HashMap::new();
+    let mut empty = HashSet::new();
     if matches!(agent, Agent::Trae | Agent::TraeIntl) || files.is_empty() {
         return timestamps;
     }
@@ -153,8 +190,11 @@ pub(super) fn refresh_with_verifiers(
         for (idx, (_, file)) in files.iter().enumerate() {
             if let Some(fp) = &fingerprints[idx] {
                 if let Some(cached) = cache.get_activity(&file.key, fp) {
-                    if let Some(updated) = cached {
+                    if let Some(updated) = cached.updated {
                         timestamps.insert(file.key.clone(), updated);
+                    }
+                    if cached.metadata_only {
+                        empty.insert(file.key.clone());
                     }
                     continue;
                 }
@@ -167,7 +207,7 @@ pub(super) fn refresh_with_verifiers(
         }
     });
 
-    let mut computed: Vec<(usize, Option<u64>)> =
+    let mut computed: Vec<(usize, Activity)> =
         Vec::with_capacity(page_misses.len() + parallel_misses.len());
 
     // Multi-page Codex sessions reuse the shared per-root Verification (state_5.sqlite only).
@@ -177,7 +217,13 @@ pub(super) fn refresh_with_verifiers(
         let updated = codex_pages::activity_timestamp(home, file, &verifiers[*root_index])
             .ok()
             .flatten();
-        computed.push((idx, updated));
+        computed.push((
+            idx,
+            Activity {
+                updated,
+                metadata_only: false,
+            },
+        ));
     }
 
     if !parallel_misses.is_empty() {
@@ -186,14 +232,13 @@ pub(super) fn refresh_with_verifiers(
             for idx in parallel_misses {
                 let (root_index, file) = &files[idx];
                 let (root, home) = &roots[*root_index];
-                let updated = scan_single_file_activity(agent, root, home, file);
-                computed.push((idx, updated));
+                computed.push((idx, scan_activity(agent, root, home, file)));
             }
         } else {
             let next = AtomicUsize::new(0);
             let files_ref: &[(usize, FileEntry)] = files;
             let misses_ref: &[usize] = &parallel_misses;
-            let per_worker: Vec<Vec<(usize, Option<u64>)>> = std::thread::scope(|scope| {
+            let per_worker: Vec<Vec<(usize, Activity)>> = std::thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(workers);
                 for _ in 0..workers {
                     let next = &next;
@@ -206,8 +251,7 @@ pub(super) fn refresh_with_verifiers(
                             };
                             let (root_index, file) = &files_ref[idx];
                             let (root, home) = &roots[*root_index];
-                            let updated = scan_single_file_activity(agent, root, home, file);
-                            local.push((idx, updated));
+                            local.push((idx, scan_activity(agent, root, home, file)));
                         }
                         local
                     }));
@@ -220,22 +264,30 @@ pub(super) fn refresh_with_verifiers(
         }
     }
 
-    let mut inserted_any = false;
-    let _ = index_cache::with_cache(|cache| {
-        for (idx, updated) in &computed {
-            let (_, file) = &files[*idx];
-            if let Some(ts) = *updated {
-                timestamps.insert(file.key.clone(), ts);
-            }
-            if let Some(fp) = fingerprints[*idx].take() {
-                cache.put_activity(file.key.clone(), fp, *updated);
-                inserted_any = true;
-            }
+    let mut cache_entries = Vec::new();
+    for (idx, activity) in computed {
+        let (_, file) = &files[idx];
+        if let Some(ts) = activity.updated {
+            timestamps.insert(file.key.clone(), ts);
         }
-    });
-    if inserted_any {
+        if activity.metadata_only {
+            empty.insert(file.key.clone());
+        }
+        if let Some(fp) = fingerprints[idx].take() {
+            cache_entries.push((file.key.clone(), fp, activity));
+        }
+    }
+    if !cache_entries.is_empty()
+        && index_cache::with_cache(|cache| {
+            for (key, fp, activity) in cache_entries {
+                cache.put_activity(key, fp, activity);
+            }
+        })
+        .is_some()
+    {
         index_cache::flush();
     }
+    files.retain(|(_, file)| !empty.contains(&file.key));
     timestamps
 }
 

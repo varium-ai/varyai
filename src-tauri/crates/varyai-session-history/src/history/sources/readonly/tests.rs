@@ -443,6 +443,112 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
 }
 
 #[test]
+fn workbuddy_history_uses_conversation_time_and_skips_metadata_only_journals() {
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &tmp.path().canonicalize().unwrap();
+        let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id,title,custom_title,deleted_at,created_at,updated_at,last_activity_at);
+            INSERT INTO sessions VALUES
+            ('index','Indexed',NULL,-1,1700000100000,1900000000000,0),
+            ('unknown','Unknown time',NULL,-1,NULL,1900000000000,'bad timestamp'),
+            ('active','Last activity',NULL,-1,1700000000000,1900000000000,'2023-11-14T22:15:50Z'),
+            ('empty','Empty',NULL,-1,1700000300000,1900000000000,NULL),
+            ('zero',NULL,NULL,-1,1700000330000,1900000000000,NULL),
+            ('packed-zero',NULL,NULL,-1,1700000340000,1900000000000,NULL),
+            ('used','Used',NULL,-1,1700000000000,1900000000000,1700000200000);")
+            .unwrap();
+        drop(db);
+        fixture(root, "projects/p/zero.jsonl", "");
+        fixture(root, "projects/p/packed-zero.jsonl", "");
+        compression::pack_fixture(&root.join("projects/p/packed-zero.jsonl"));
+        fixture(
+            root,
+            "projects/p/empty.jsonl",
+            r#"{"type":"session-meta","sessionId":"empty"}
+{"type":"ai-title","sessionId":"empty","aiTitle":"Empty"}"#,
+        );
+        fixture(
+            root,
+            "projects/p/used.jsonl",
+            r#"{"type":"message","role":"user","sessionId":"used","content":"Synthetic conversation","timestamp":1700000200000}
+{"type":"context-usage","sessionId":"used","timestamp":1900000000000}"#,
+        );
+        let list = || {
+            list_page(
+                agent,
+                0,
+                &[(root, store(root).unwrap())],
+                &Default::default(),
+                None,
+            )
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| (row.native_id, row.updated))
+            .collect::<Vec<_>>()
+        };
+        let expected = [
+            ("used", 1700000200),
+            ("active", 1700000150),
+            ("index", 1700000100),
+            ("unknown", 0),
+        ]
+        .map(|(id, time)| (id.to_owned(), time));
+        assert_eq!(list(), expected);
+        rusqlite::Connection::open(root.join("workbuddy.db"))
+            .unwrap()
+            .execute("UPDATE sessions SET updated_at=1950000000000", [])
+            .unwrap();
+        assert_eq!(list(), expected);
+
+        let search = HistorySearch {
+            text: "empty".into(),
+            project: None,
+        };
+        assert!(list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            Some(&search)
+        )
+        .unwrap()
+        .rows
+        .is_empty());
+
+        fixture(
+            root,
+            "projects/p/partial.jsonl",
+            r#"{"type":"session-meta","sessionId":"partial"}
+{"type":"message"#,
+        );
+        rusqlite::Connection::open(root.join("workbuddy.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions VALUES ('partial','Partial',NULL,-1,NULL,NULL,NULL)",
+                [],
+            )
+            .unwrap();
+        fixture(
+            root,
+            "projects/p/attachment.jsonl",
+            r#"{"type":"message","role":"user","sessionId":"attachment","timestamp":"1700000350","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}"#,
+        );
+        let rows = list();
+        assert!(rows.contains(&("partial".into(), 0)));
+        assert_eq!(rows[0], ("attachment".into(), 1700000350));
+        fixture(
+            root,
+            "projects/p/empty.jsonl",
+            r#"{"type":"session-meta","sessionId":"empty"}
+{"type":"message","role":"user","sessionId":"empty","content":"First prompt","timestamp":1700000400000}"#,
+        );
+        assert_eq!(list()[0], ("empty".into(), 1700000400));
+    }
+}
+
+#[test]
 fn workbuddy_native_archive_state_survives_file_metadata_precedence_in_both_editions() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

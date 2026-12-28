@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_manager::providers::{workbuddy, zcode};
+use crate::session_manager::providers::zcode;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{Seek, SeekFrom};
 
@@ -138,10 +138,26 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
             "SELECT session_id AS id, title, cwd, updated, model FROM ({})",
             zcode::local_tasks(conn).map_err(|_| UNSUPPORTED)?
         ),
-        Agent::Workbuddy | Agent::WorkbuddyAi => format!(
-            "SELECT id, title, NULL AS cwd, NULL AS updated, model FROM ({})",
-            workbuddy::session_titles(schema(conn, "sessions")?.contains("model"))
-        ),
+        Agent::Workbuddy | Agent::WorkbuddyAi => {
+            let columns = schema(conn, "sessions")?;
+            let date = |column| {
+                if columns.contains(column) {
+                    format!("CASE WHEN trim({column}) <> '' AND trim({column}) NOT GLOB '*[^0-9]*' THEN
+                        CASE WHEN CAST({column} AS INTEGER) >= 1000000000000 THEN CAST({column} AS INTEGER)/1000
+                             WHEN CAST({column} AS INTEGER) > 0 THEN CAST({column} AS INTEGER) END
+                        WHEN {column} GLOB '????-??-??T*' AND unixepoch({column}) > 0 THEN unixepoch({column}) END")
+                } else {
+                    "NULL".to_owned()
+                }
+            };
+            let model = if columns.contains("model") { "model" } else { "NULL" };
+            format!(
+                "SELECT id, COALESCE(NULLIF(TRIM(custom_title), ''), NULLIF(TRIM(title), '')) AS title,
+                        NULL AS cwd, COALESCE({}, {}) AS updated, {model} AS model
+                 FROM sessions WHERE deleted_at IS NULL OR deleted_at < 0",
+                date("last_activity_at"), date("created_at"),
+            )
+        }
         Agent::Hermes => {
             let columns = schema(conn, "sessions")?;
             if !columns.contains("id") {
@@ -822,7 +838,7 @@ fn hermes_model_usage(stmt: &mut rusqlite::Statement<'_>, id: &str) -> Option<us
     Some(tally.totals)
 }
 
-fn seconds(value: &str) -> Option<u64> {
+pub(in crate::history) fn seconds(value: &str) -> Option<u64> {
     if let Ok(n) = value
         .split_once('.')
         .filter(|(_, fraction)| {
@@ -946,8 +962,12 @@ pub(super) fn rows(
         .query_map(params![Option::<String>::None, ROW_LIMIT + 1], fields)
         .map_err(|_| UNSUPPORTED)?;
     let official = std::cell::OnceCell::new();
-    // Opening ZCode can touch the shared index even when no conversation changed.
-    let fallback_time = if agent == Agent::Zcode { 0 } else { modified };
+    // Opening the client can touch the shared index without changing any conversation.
+    let fallback_time = if matches!(agent, Agent::Zcode | Agent::Workbuddy | Agent::WorkbuddyAi) {
+        0
+    } else {
+        modified
+    };
     let mut rows = Vec::new();
     for row in mapped {
         let (id, title, cwd, updated, model) = row.map_err(|_| UNSUPPORTED)?;
