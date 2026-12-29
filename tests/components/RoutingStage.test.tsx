@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { emitTauriEvent } from "../msw/tauriMocks";
 import postcss from "postcss";
 import { expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
@@ -379,6 +380,33 @@ it.each([
     ).toBe(active);
   },
 );
+
+it("shows a frameless pixel cat with a still prompt while waiting", () => {
+  const { container } = show({ row: undefined, animate: true });
+  expect(container.querySelector(".rt-hub img")).toBeNull();
+  expect(container.querySelector(".rt-hub .rt-cat")).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  expect(container.querySelector(".rt-cat-eyes")).toBeInTheDocument();
+  expect(container.querySelector(".rt-hub")).not.toHaveClass("working");
+});
+
+it("changes only the eyes for live gateway expressions and ignores unknown events", () => {
+  const { container } = show({ row: undefined, animate: true });
+  const cat = container.querySelector(".rt-cat")!;
+  const outline = cat.firstElementChild;
+  const faces = new Set<string>();
+  for (const state of ["normal", "happy", "idle", "blocked", "exhausted"]) {
+    act(() => emitTauriEvent("pixel-cat-state", state));
+    expect(cat).toHaveAttribute("data-expression", state);
+    expect(cat.firstElementChild).toBe(outline);
+    faces.add(cat.querySelector(".rt-cat-eyes")!.innerHTML);
+  }
+  expect(faces.size).toBe(5);
+  act(() => emitTauriEvent("pixel-cat-state", "constructor"));
+  expect(cat).toHaveAttribute("data-expression", "exhausted");
+});
 
 it("keeps the gateway active while an older concurrent request is streaming", () => {
   show({

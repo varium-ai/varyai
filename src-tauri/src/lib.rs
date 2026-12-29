@@ -6,6 +6,7 @@ mod linux_fix;
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
 mod macos_quit;
+mod pixel_cat;
 mod tray;
 mod tray_panel;
 
@@ -303,6 +304,7 @@ macro_rules! define_invoke_groups {
 
 define_invoke_groups! {
     mod dispatch_shell_ui {
+        pixel_cat::pixel_cat_state,
         tray_panel::tray_panel_resize,
         tray_panel::tray_panel_hide,
         tray_panel::tray_panel_open,
@@ -1465,34 +1467,15 @@ pub fn run() {
                 tray_builder = tray_builder.menu(&tray::create_tray_menu(app.handle())?);
             }
 
-            #[cfg(target_os = "macos")]
-            {
-                let audit_enabled = app_state
-                    .db
-                    .get_security_settings()
-                    .map(|settings| settings.enabled)
-                    .unwrap_or_else(|error| {
-                        log::warn!("Failed to read security audit settings for tray: {error}");
-                        false
-                    });
-                match tray::security_audit_icon(audit_enabled) {
-                    Ok(icon) => {
-                        tray_builder = tray_builder.icon(icon).icon_as_template(false);
-                    }
-                    Err(error) => log::warn!("Failed to load macOS status bar icon: {error}"),
+            match pixel_cat::status_icon(pixel_cat::pixel_cat_state(), cfg!(target_os = "macos")) {
+                Ok(icon) => {
+                    tray_builder = tray_builder.icon(icon).icon_as_template(true);
                 }
-            }
-
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Some(icon) = app.default_window_icon() {
-                    tray_builder = tray_builder.icon(icon.clone());
-                } else {
-                    log::warn!("Failed to get default window icon for tray");
-                }
+                Err(error) => log::warn!("Failed to load tray icon: {error}"),
             }
 
             let _tray = tray_builder.build(app)?;
+            pixel_cat::start(app.handle().clone());
             crate::services::webdav_auto_sync::start_worker(
                 app_state.db.clone(),
                 app.handle().clone(),
@@ -1615,14 +1598,11 @@ pub fn run() {
             varyai_backend::session_manager::history_shared::register_settler(
                 varyai_session_history::history::redactions::settle,
             );
-            varyai_backend::tray_hooks::register_tray_hooks(
-                |app, _| {
-                    if crate::tray::update_native_menu(app).is_err() {
-                        log::warn!("Unable to refresh tray menu after failover");
-                    }
-                },
-                crate::tray::update_security_audit_icon,
-            );
+            varyai_backend::tray_hooks::register_menu_refresh(|app, _| {
+                if crate::tray::update_native_menu(app).is_err() {
+                    log::warn!("Unable to refresh tray menu after failover");
+                }
+            });
 
             // 异常退出恢复 + 代理状态自动恢复
             let startup_restore_guard = app

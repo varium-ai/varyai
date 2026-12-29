@@ -11,13 +11,13 @@ import {
 import { useTranslation } from "react-i18next";
 import { APP_ICON_NAME, APP_IDS } from "@/config/appConfig";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { PixelCat } from "@/components/PixelCat";
 import {
   UpstreamIcon,
   upstreamIcon,
 } from "@/components/providers/UpstreamIcon";
 import type { RoutingUpstream } from "@/lib/api/routingUpstreams";
 import { AccountLabel, useAccountText } from "@/components/AccountLabel";
-import appIcon from "@/assets/icons/app-icon.png";
 import { RoutingPackets } from "./RoutingPackets";
 import {
   attemptCandidateIndex,
@@ -182,6 +182,22 @@ export function RoutingStage({
   const { t } = useTranslation();
   const accountText = useAccountText();
   const stage = useRef<HTMLDivElement>(null);
+  const eyes = useRef<SVGGElement>(null);
+  function blink() {
+    const target = eyes.current;
+    if (!target || target.getAnimations?.().length) return;
+    const expression = target.ownerSVGElement?.dataset.expression;
+    if (expression !== "normal" && expression !== "working") return;
+    target.animate?.(
+      [
+        { transform: "scaleY(1)" },
+        { transform: "scaleY(0.2)", offset: 0.36 },
+        { transform: "scaleY(0.2)", offset: 0.58 },
+        { transform: "scaleY(1)" },
+      ],
+      { duration: 220, easing: "ease-in-out" },
+    );
+  }
   const { flights, finish } = useRoutingFlights(
     row,
     concurrent,
@@ -546,6 +562,7 @@ export function RoutingStage({
             : undefined
         }
         onFinished={finish}
+        onHubArrival={blink}
         active={animate}
         replay={replay}
         speed={speed}
@@ -605,7 +622,7 @@ export function RoutingStage({
         className={`rt-node rt-hub${gatewayWorking ? " working" : ""}`}
         title={hubDescription}
       >
-        <img src={appIcon} className="rt-brand-icon" alt="" />
+        <PixelCat eyes={eyes} replay={replay} />
         <b className={stageLayout === "compact" ? "sr-only" : undefined}>
           Vary AI
         </b>

@@ -23,6 +23,7 @@ export function RoutingPackets({
   paths,
   flights,
   onFinished,
+  onHubArrival,
   active,
   replay = false,
   speed = 1,
@@ -36,6 +37,7 @@ export function RoutingPackets({
     color?: string;
   }[];
   onFinished?: (id: string) => void;
+  onHubArrival?: () => void;
   active: boolean;
   replay?: boolean;
   speed?: number;
@@ -53,6 +55,7 @@ export function RoutingPackets({
           replay={replay}
           speed={speed}
           onFinished={onFinished}
+          onHubArrival={onHubArrival}
         />
       ))}
     </svg>
@@ -67,6 +70,7 @@ function PacketFlight({
   replay,
   speed,
   onFinished,
+  onHubArrival,
   compact,
 }: {
   row?: Trace;
@@ -77,16 +81,20 @@ function PacketFlight({
   replay: boolean;
   speed: number;
   onFinished?: (id: string) => void;
+  onHubArrival?: () => void;
 }) {
   const svg = useRef<SVGGElement>(null);
   const player = useRef<ReturnType<typeof packetPlayer>>();
   const finished = useRef(onFinished);
   finished.current = onFinished;
+  const arrival = useRef(onHubArrival);
+  arrival.current = onHubArrival;
   useEffect(() => {
     if (!svg.current) return;
     const current = packetPlayer(
       svg.current,
       (id) => finished.current?.(id),
+      () => arrival.current?.(),
       compact,
     );
     player.current = current;
@@ -120,6 +128,7 @@ function PacketFlight({
 function packetPlayer(
   svg: SVGGElement,
   onFinished: (id: string) => void,
+  onHubArrival: () => void,
   compact: boolean,
 ) {
   const packet = svg.querySelector<SVGGElement>(".rt-packet")!;
@@ -134,6 +143,7 @@ function packetPlayer(
   let seen = 0;
   let ended = false;
   let reported = false;
+  let arrived = false;
   let position: Position = "source";
   let destination: Position = "source";
   let queue: Flight[] = [];
@@ -222,6 +232,18 @@ function packetPlayer(
       packet.setAttribute("visibility", "visible");
     } catch {
       return false;
+    }
+    // The workspace can traverse both wires in a single flight. Use the
+    // measured end of the source wire, even when the two lengths differ.
+    if (
+      !arrived &&
+      !replaying &&
+      first.wire === 0 &&
+      !first.reverse &&
+      distance >= Math.min(lengths[0], end)
+    ) {
+      arrived = true;
+      onHubArrival();
     }
     return true;
   }
@@ -361,6 +383,7 @@ function packetPlayer(
       active !== activeMode ||
       (row?.steps.length ?? 0) < seen;
     if (reset || !active) {
+      if (row?.id !== id) arrived = false;
       clear();
       seen = 0;
       ended = false;

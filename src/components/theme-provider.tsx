@@ -8,6 +8,15 @@ import React, {
 import { invoke } from "@tauri-apps/api/core";
 
 type Theme = "light" | "dark" | "system";
+type UiStyle = "classic" | "pixel";
+const styleKey = "cc-switch-ui-style";
+
+function savedStyle(): UiStyle {
+  return typeof window !== "undefined" &&
+    localStorage.getItem(styleKey) === "pixel"
+    ? "pixel"
+    : "classic";
+}
 
 interface ThemeProviderProps {
   children: React.ReactNode;
@@ -18,6 +27,8 @@ interface ThemeProviderProps {
 interface ThemeContextValue {
   theme: Theme;
   setTheme: (theme: Theme) => void;
+  uiStyle: UiStyle;
+  setUiStyle: (style: UiStyle) => void;
 }
 
 const ThemeProviderContext = createContext<ThemeContextValue | undefined>(
@@ -43,6 +54,13 @@ export function ThemeProvider({
   };
 
   const [theme, setThemeState] = useState<Theme>(getInitialTheme);
+  const [uiStyle, setStyleState] = useState<UiStyle>(savedStyle);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (uiStyle === "pixel") root.dataset.uiStyle = uiStyle;
+    else delete root.dataset.uiStyle;
+  }, [uiStyle]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -54,8 +72,10 @@ export function ThemeProvider({
 
   useEffect(() => {
     const syncTheme = (event: StorageEvent) => {
-      if (event.storageArea !== window.localStorage || event.key !== storageKey)
-        return;
+      if (event.storageArea !== window.localStorage) return;
+      if (event.key === styleKey || event.key === null)
+        setStyleState(savedStyle());
+      if (event.key !== storageKey) return;
       if (
         event.newValue === "light" ||
         event.newValue === "dark" ||
@@ -146,12 +166,17 @@ export function ThemeProvider({
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
+      uiStyle,
+      setUiStyle: (nextStyle) => {
+        localStorage.setItem(styleKey, nextStyle);
+        setStyleState(nextStyle);
+      },
       setTheme: (nextTheme: Theme) => {
         if (nextTheme === theme) return;
         setThemeState(nextTheme);
       },
     }),
-    [theme],
+    [theme, uiStyle],
   );
 
   return (

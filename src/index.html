@@ -4,7 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Vary AI</title>
-    <script>(function(){try{var t=localStorage.getItem("cc-switch-theme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",d);}catch(e){}})()</script>
+    <script>
+      try {
+        const root = document.documentElement;
+        const theme = localStorage.getItem("cc-switch-theme") || "system";
+        const dark = theme === "dark" ||
+          (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+        root.classList.toggle("dark", dark);
+        if (localStorage.getItem("cc-switch-ui-style") === "pixel") {
+          root.dataset.uiStyle = "pixel";
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,5 +1,90 @@
 # Agent feature coverage
 
+## Application appearance
+
+The inventory in the pixel cat table below also applies to the optional
+Pixel style. All entries, including desktop and CLI editions and native
+audit-only connections, share renderer presentation on macOS and Windows.
+The selector is in General settings. The workspace, dialogs, notifications
+and quick panel read one window-level preference, independent of color
+mode. Protocols, native integrations and request processing use their
+existing paths. On macOS arm64, Chromium with synthetic Tauri responses
+exercised all seven workspaces, reload persistence, light and dark modes,
+and switching back to Classic with the quick panel open. Chromium checked
+both styles in all four languages with macOS and simulated Windows platform
+detection at 900×600. With 21 synthetic Agent rows at 900×600, 1200×650 and
+1050×828, the last row scrolled fully into view and the list frame ended
+16 CSS pixels above the footer. The solid sidebar color extends through
+the footer to the window edge. An isolated WKWebView confirmed
+the same footer and scrolling behavior in Simplified Chinese at 900×600
+and 1050×828 for Classic and Pixel in both light and dark modes.
+Installed-client visual checks are pending for each row on both platforms.
+
+## Pixel cat expressions and routing gateway blink
+
+The per-Agent matrix below also defines the expression rollout on macOS
+and Windows. Each routed entry uses the shared HTTP diagnostics middleware
+through response-body completion, including Qoder TLS. Each uses the same
+tray, panel and routing stage state. A confirmed DLP block can also arrive
+through the native audit path. Subscription and gateway budget exhaustion
+apply at terminal routing decisions only. Doubao Work has the audit path
+only, GLM is historical and omp uses the Pi adapter. External gateway
+clients enter through gateway Chat, Messages or Responses. Synthetic path
+selection and response lifecycle tests cover the APP_IDS inventory. The
+historical and audit-only rows are excluded from routed activity. Additional
+fixtures exercise gateway and Qoder TLS paths, concurrent streams, cancellation,
+interrupted 200 responses, 429 responses, expiry and alert precedence. Native
+client checks and per-Agent end-to-end alert delivery remain unverified.
+
+Inventory before implementation against APP_IDS and the backend connection
+registry, including separate native bridges. On macOS and Windows the shared
+stage draws a bare pixel cat. Each visible forward packet triggers one blink
+at the gateway. Return legs, retries within a request, idle states, explicit
+replay and reduced motion keep the eyes still. The input is an existing
+RoutingTrace. Verification below covers synthetic renderer inputs. Installed
+client and Windows WebView checks remain pending for every row.
+
+| Agent | Entry and native adapter | Stage and verification |
+| --- | --- | --- |
+| Claude Code | CLI Messages | Synthetic arrival passed |
+| Claude Desktop | Code and Cowork Messages | Synthetic arrival passed |
+| Codex | CLI and Desktop Responses | Synthetic arrival passed |
+| Gemini | CLI and ACP Gemini Native | Synthetic arrival passed |
+| Grok Build | CLI Responses and Chat | Synthetic arrival passed |
+| OpenCode | CLI and Desktop Chat | Synthetic arrival passed |
+| OpenClaw | Gateway Chat | Synthetic arrival passed |
+| Hermes | CLI and Desktop Chat and Messages | Synthetic arrival passed |
+| Pi | CLI native provider adapters | Synthetic arrival passed |
+| WorkBuddy | China desktop Chat | Synthetic arrival passed |
+| WorkBuddy AI | International desktop Chat | Synthetic arrival passed |
+| Qoder | China desktop Chat | Synthetic arrival passed |
+| Doubao Work | Desktop audit only | Synthetic arrival passed, no routed ingress |
+| TRAE | China IDE Chat and Responses | Synthetic arrival passed |
+| TRAE International | International IDE Chat and Responses | Synthetic arrival passed |
+| Kimi | CLI Chat | Synthetic arrival passed |
+| Qwen | CLI Chat | Synthetic arrival passed |
+| ZCode | Desktop Chat | Synthetic arrival passed |
+| DeepSeek Harness | Desktop and CLI Chat, Messages and Responses | Synthetic arrival passed |
+| GLM | Historical ID | Synthetic arrival passed, no active ingress |
+| T3 Code | Desktop Responses | Synthetic arrival passed |
+| BosAgent | Desktop Chat | Synthetic arrival passed |
+| omp | External legacy Pi identity | Synthetic arrival passed |
+| External gateway | Chat, Messages and Responses | Synthetic Messages path passed |
+
+On macOS arm64 over ecf2f6c6c, the routing renderer tests passed for the
+listed synthetic identities, including retry and response suppression. A
+local Chromium fixture exercised the actual stage with consecutive synthetic
+Codex requests, light and dark themes, narrow layout and reduced motion.
+The Cobalt and Pixel working tree used macOS 27.3.1 arm64, Node 24.11.0,
+pnpm 10.12.3 and Rust 1.98.1. The [development checks](../development.md#checks)
+passed, including 5,536 renderer tests, the renderer build, type checking,
+formatting, helper tests, production audit, workspace Clippy and 137 Rust
+integration tests. The native changes also passed a Windows MSVC cross-check.
+Eight opt-in Rust tests were ignored. A Chromium fixture rendered all five
+expressions through synthetic shell events. Native asset tests exercised
+both tray image formats. The menu bar and packaged desktop clients still
+require native visual confirmation.
+
 ## Doubao Work repository-linked prompts
 
 The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)

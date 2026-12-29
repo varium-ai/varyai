@@ -144,6 +144,27 @@ window, Official website and Quit. On macOS, the menu is attached to the status
 item only while it is being displayed. On Windows, the notification area opens
 the menu directly.
 
+The app uses a white terminal cat on a cobalt gradient, with a 17 by 13
+pixel grid. The macOS menu bar uses a monochrome template that follows the
+system appearance. Windows uses a color tray icon. The tray, quick panel
+header and live routing stage share the same five expressions. The Security
+tab shows the current audit setting.
+
+The gateway counts concurrent model requests through response body completion.
+The prompt appears on activity. The final successful response produces a
+1.5-second smile. After 60 seconds of inactivity the cat closes its eyes.
+Confirmed DLP blocks and terminal subscription or gateway budget exhaustion
+show distinct alerts for three seconds. A block takes priority. An ordinary
+HTTP 429, cancellation or failed stream cannot trigger a smile or quota alert.
+The header blinks on entry to the working state when motion is enabled.
+The native tray changes only when the visible expression changes.
+
+The shell subscribes to a coalesced in-memory activity snapshot. Webviews
+listen for `pixel-cat-state` before reading `pixel_cat_state` on mount. Both
+channels carry only an expression name. The shared eye patterns live in
+`src/assets/icons/pixel-cat.json`. Dock, taskbar and navigation icons use
+the static prompt.
+
 Treat this surface as a quick panel: use a compact segmented tab control and
 uniform Agent rows with an icon, name, current model and disclosure button.
 Place the Agent list in one opaque white card with an 11-point radius, a subtle

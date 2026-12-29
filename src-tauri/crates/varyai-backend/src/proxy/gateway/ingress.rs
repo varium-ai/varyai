@@ -59,6 +59,7 @@ pub fn error(err: GatewayError) -> Response {
     let mut body = json!({"error":{"code":code,"message":message,"resets_at":reset}});
     let exhausted = matches!(err, GatewayError::Exhausted(_));
     if exhausted {
+        crate::pixel_cat::exhausted();
         body["error"]["type"] = json!("insufficient_quota");
     }
     let mut response = (status, Json(body)).into_response();

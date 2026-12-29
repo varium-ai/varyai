@@ -2702,6 +2702,9 @@ async fn execute(
                      status: StatusCode,
                      code: &'static str,
                      reason: Option<trace::FailureReason>| {
+        if code == "routing_subscription_quota_exhausted" {
+            crate::pixel_cat::exhausted();
+        }
         if let Some(diag) = &diag {
             diag.record_error_if_unset("intent_execute", code);
         }
@@ -6162,7 +6165,7 @@ async fn execute(
             }
             if trace_failed {
                 if let Some(diag) = &invitation_diag {
-                    diag.exclude_from_star_invitation();
+                    diag.mark_stream_failed();
                 }
             }
             if trace_failed { account_scheduling.failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp()); }

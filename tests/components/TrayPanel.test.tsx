@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -22,6 +23,7 @@ import zh from "@/i18n/locales/zh.json";
 import ja from "@/i18n/locales/ja.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
 import { TrayPanel } from "@/components/tray/TrayPanel";
+import { emitTauriEvent } from "../msw/tauriMocks";
 import { readFileSync } from "node:fs";
 import { calendarDays, localDateKey } from "@/components/tray/trayUsageData";
 import { trayPanelApi } from "@/lib/trayPanel";
@@ -145,6 +147,13 @@ function mount(
     </QueryClientProvider>,
   );
 }
+it("reflects gateway expressions in the quick panel header", async () => {
+  const { container } = mount();
+  const cat = container.querySelector(".tray-brand .rt-cat");
+  expect(cat).toHaveAttribute("data-expression", "normal");
+  await act(async () => emitTauriEvent("pixel-cat-state", "blocked"));
+  expect(cat).toHaveAttribute("data-expression", "blocked");
+});
 it.each([false, true])(
   "hides the update entry without an available update while checking is %s",
   (isChecking) => {

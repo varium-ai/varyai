@@ -45,7 +45,12 @@ navigation, and reduced-motion settings suppress control and stage movement.
 - The header links to groups, opens a new group dialog, and masks account
   identities in the stage and group editor.
 - The workspace stage uses a centered compact flow, with Agent icons above names,
-  a circular Vary gateway and bounded candidate labels joined by curved paths.
+  a frameless pixel cat at the gateway and bounded candidate labels joined by curved paths.
+  The cat blinks when the outbound dot reaches the gateway. Simultaneous arrivals
+  share a blink. Retries, return traffic, explicit replay and reduced motion
+  skip the blink. The prompt changes color while a request is active.
+  The live stage mirrors [tray expressions](tray-panel.md) for completion,
+  idle, blocks and exhausted budgets. Replay shows the static prompt.
   The gateway exposes its actual listener and strategy in its tooltip. The compact
   tray keeps horizontal client labels and its own gateway dimensions. Live requests
   retain independent packet players, including a response already returning when

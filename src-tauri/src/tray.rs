@@ -182,32 +182,11 @@ pub(crate) fn show_main(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn security_audit_icon(enabled: bool) -> tauri::Result<tauri::image::Image<'static>> {
-    let bytes: &[u8] = if enabled {
-        include_bytes!("../icons/tray/macos/statusbar_audit_enabled_3x.png")
-    } else {
-        include_bytes!("../icons/tray/macos/statusbar_template_3x.png")
-    };
-    tauri::image::Image::from_bytes(bytes)
+pub(crate) fn menu_bar_icon() -> tauri::Result<tauri::image::Image<'static>> {
+    tauri::image::Image::from_bytes(include_bytes!(
+        "../icons/tray/macos/statusbar_template_3x.png"
+    ))
 }
-
-#[cfg(target_os = "macos")]
-pub(crate) fn update_security_audit_icon(app: &tauri::AppHandle, enabled: bool) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        match security_audit_icon(enabled) {
-            Ok(icon) => {
-                if let Err(error) = tray.set_icon(Some(icon)) {
-                    log::warn!("Failed to update macOS status bar icon: {error}");
-                }
-            }
-            Err(error) => log::warn!("Failed to load macOS status bar icon: {error}"),
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn update_security_audit_icon(_app: &tauri::AppHandle, _enabled: bool) {}
 
 #[cfg(target_os = "macos")]
 pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
@@ -251,6 +230,20 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
 mod tests {
     use super::*;
     use tauri::{PhysicalPosition, PhysicalSize, Rect};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_bar_template_has_a_single_ink_color_and_a_transparent_prompt() {
+        let icon = menu_bar_icon().expect("decode menu bar template");
+        assert_eq!((icon.width(), icon.height()), (54, 54));
+        for pixel in icon.rgba().chunks_exact(4).filter(|p| p[3] != 0) {
+            assert_eq!(&pixel[..3], &[0, 0, 0]);
+        }
+        let alpha = |x: usize, y: usize| icon.rgba()[(y * 54 + x) * 4 + 3];
+        assert_eq!(alpha(27, 27), 255);
+        assert_eq!(alpha(19, 30), 0);
+        assert_eq!(alpha(36, 37), 0);
+    }
 
     #[test]
     fn tray_clicks_select_the_panel_or_the_native_menu_once() {
