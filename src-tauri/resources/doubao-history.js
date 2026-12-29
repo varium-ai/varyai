@@ -291,6 +291,23 @@ async function varyaiDoubaoHistory(input) {
     };
     const isImageAttachment = (value) =>
       value?.type === "image" || value?.type === 8 || value?.type === "8";
+    // The desktop client stores older repository-linked user prompts as
+    // Composite (10), SamanthaText (2001), or CodeAssistantInput (2070).
+    const legacyUserTextTypes = new Set([10, 2001, 2070]);
+    const repositoryLink = (candidate) => {
+      const metadata = safeParseObject(candidate?.extra) ?? candidate;
+      if (!(typeof metadata?.repo_id === "string" && metadata.repo_id) &&
+          !Number.isSafeInteger(metadata?.repo_id) &&
+          !(typeof metadata?.repo_name === "string" && metadata.repo_name)) return null;
+      if (typeof candidate?.url !== "string" || candidate.url.length > 1024) return null;
+      const url = /^https:\/\/github\.com\/([a-z\d-]{1,39})\/([a-z\d_.-]{1,100})\/?$/i.exec(candidate.url);
+      if (!url || [".", ".."].includes(url[2])) return null;
+      const name = url[1] + "/" + url[2];
+      const branch = typeof metadata.ref === "string" && /^[a-z\d_./-]{1,96}$/i.test(metadata.ref)
+        ? " · " + metadata.ref
+        : "";
+      return { key: name.toLowerCase(), text: "[" + name + "](https://github.com/" + name + ")" + branch };
+    };
     const safeRasterDataUrl = (url) =>
       typeof url === "string" &&
       /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
@@ -726,6 +743,13 @@ async function varyaiDoubaoHistory(input) {
       const steps = [];
       const imageUrls = [];
       const localImagePaths = [];
+      const repositories = new Map();
+      const addRepository = (value) => {
+        const repository = repositoryLink(value);
+        if (repository && !repositories.has(repository.key) && repositories.size < 8) {
+          repositories.set(repository.key, repository.text);
+        }
+      };
       const completedSvgs = new Set();
       let images = 0;
       let richMediaCardImages = 0;
@@ -843,6 +867,7 @@ async function varyaiDoubaoHistory(input) {
           const attachments = block?.content?.attachment_block?.attachments;
           if (Array.isArray(attachments)) {
             for (const value of attachments) {
+              if (row.user_type === 1 && value?.type === "link") addRepository(value);
               if (!isImageAttachment(value)) continue;
               images += 1;
               if (
@@ -901,6 +926,24 @@ async function varyaiDoubaoHistory(input) {
           }
         }
       }
+      const legacyUser = row.user_type === 1 && legacyUserTextTypes.has(row.content_type);
+      if (legacyUser) {
+        const plain = safeParseObject(row.content);
+        const parsed = safeParseObject(row.content_obj);
+        const caption = [parsed?.text, plain?.text].find(
+          (value) => typeof value === "string" && value.trim(),
+        );
+        if (!texts.length && caption) {
+          texts.push(caption);
+        }
+        addRepository(parsed?.link_model);
+        addRepository(plain?.link_model);
+      }
+      if (row.user_type === 1 && Array.isArray(row.attachments)) {
+        for (const attachment of row.attachments.slice(0, 32)) {
+          if (attachment?.type === "link") addRepository(attachment);
+        }
+      }
       if (
         !texts.length &&
         !steps.some((step) => step.kind === "progress") &&
@@ -941,7 +984,8 @@ async function varyaiDoubaoHistory(input) {
           }
         }
       }
-      const text = texts.join(hasSvg ? "\n\n" : "\n");
+      let text = texts.join(hasSvg ? "\n\n" : "\n");
+      if (repositories.size) text = [...repositories.values(), text].filter(Boolean).join("\n\n");
       const showOutputs = !images && !hasSvg && completedSvgs.size === 1 &&
         layoutFallbackBlocks.some((layout) => Array.isArray(layout?.media) &&
           layout.media.some((item) => item?.image_item && typeof item.image_item === "object"));
@@ -966,7 +1010,7 @@ async function varyaiDoubaoHistory(input) {
         });
       } else {
         skippedEmpty += 1;
-        if (row.user_type === 2) preserved = false;
+        preserved = false;
         if (skippedShapes.length < 10) {
           const blockKeys = Array.isArray(row.content_block)
             ? [

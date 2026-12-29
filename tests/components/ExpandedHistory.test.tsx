@@ -1102,6 +1102,100 @@ it("keeps the saved reply after a partial Doubao sync and can show desktop pages
   expect(screen.getByText("Saved complete answer")).toBeVisible();
 });
 
+it("shows a recovered Doubao repository prompt before its desktop reply", async () => {
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+    messages: [
+      {
+        role: "user",
+        text: "[fixture/project](https://github.com/fixture/project) · main\n\nHow do I download the release?",
+        images: 0,
+      },
+      { role: "assistant", text: "Open the Releases page.", images: 0 },
+    ],
+    next: null,
+    complete: true,
+    preserved: true,
+  });
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  const question = await screen.findByText("How do I download the release?");
+  const answer = screen.getByText("Open the Releases page.");
+  expect(
+    question.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.getByRole("link", { name: "fixture/project" })).toHaveAttribute(
+    "href",
+    "https://github.com/fixture/project",
+  );
+});
+
+it.each([
+  "sessionHistory.bodyNativeDisconnected",
+  "sessionHistory.doubaoAccountMismatch",
+])(
+  "handles a reopened Doubao conversation when the second sync returns %s",
+  async (reason) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const selected = { ...row("doubaowork"), nativeId: "123" };
+    const store = access("doubaowork");
+    const account = vi
+      .spyOn(nativeHistoryApi, "readDoubaoAccount")
+      .mockResolvedValueOnce({
+        messages: [
+          { role: "assistant", text: "Synced image description", images: 0 },
+        ],
+        next: null,
+        complete: true,
+        preserved: true,
+      })
+      .mockRejectedValue(reason);
+    const panel = (visible: boolean) => (
+      <QueryClientProvider client={client}>
+        {visible && (
+          <HistoryTranscript
+            row={selected}
+            stores={[store]}
+            trashBusy={false}
+            onTrash={vi.fn()}
+            onRefresh={vi.fn()}
+          />
+        )}
+      </QueryClientProvider>
+    );
+    const view = render(panel(true));
+    expect(await screen.findByText("Synced image description")).toBeVisible();
+    view.rerender(panel(false));
+    view.rerender(panel(true));
+    await waitFor(() => expect(account).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByText(
+        reason === "sessionHistory.bodyNativeDisconnected"
+          ? "sessionHistory.doubaoHistoryDisconnected"
+          : reason,
+      ),
+    ).toBeVisible();
+    if (reason === "sessionHistory.bodyNativeDisconnected") {
+      expect(screen.getByText("Synced image description")).toBeVisible();
+      expect(
+        screen.getByText("sessionHistory.desktopHistoryPreviousSync"),
+      ).toBeVisible();
+    } else {
+      expect(screen.queryByText("Synced image description")).toBeNull();
+      expect(screen.getByText("Fixture question")).toBeVisible();
+    }
+    client.clear();
+  },
+);
+
 it.each([
   "sessionHistory.doubaoAccountUnavailable",
   "sessionHistory.doubaoAccountMismatch",

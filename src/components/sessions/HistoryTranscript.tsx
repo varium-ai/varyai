@@ -19,7 +19,12 @@ import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
 import { HistoryExport } from "./HistoryExport";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  useMutation,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -588,6 +593,7 @@ function GrantedTranscript({
   trashBusy,
 }: TranscriptProps & { store: HistoryAccess }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [inspect, setInspect] = useState(false);
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
@@ -628,8 +634,9 @@ function GrantedTranscript({
     retry: false,
     gcTime: 0,
   });
+  const accountKey = [...detailKey, "doubao-desktop-history"] as const;
   const account = useInfiniteQuery({
-    queryKey: [...detailKey, "doubao-desktop-history"],
+    queryKey: accountKey,
     queryFn: async ({ pageParam }) => {
       try {
         const page = await nativeHistoryApi.readDoubaoAccount(
@@ -650,6 +657,18 @@ function GrantedTranscript({
         );
         return page;
       } catch (err) {
+        const reason = historyError(err);
+        if (
+          reason !== "sessionHistory.bodyNativeDisconnected" &&
+          !(
+            pageParam !== null &&
+            reason === "sessionHistory.doubaoAccountUnavailable"
+          )
+        ) {
+          queryClient.setQueryData(accountKey, (previous) =>
+            previous ? { pages: [], pageParams: [] } : undefined,
+          );
+        }
         reportFrontendError(
           "[DoubaoHistory] fetch page failed",
           err,
@@ -666,11 +685,23 @@ function GrantedTranscript({
     enabled:
       row.reference.agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId),
     retry: false,
-    gcTime: 0,
+    gcTime: 5 * 60 * 1000,
     staleTime: 0,
     refetchOnWindowFocus: false,
   });
-  const desktopPages = account.data?.pages;
+  const desktopDisconnected =
+    account.isError &&
+    historyError(account.error) === "sessionHistory.bodyNativeDisconnected";
+  const desktopPages =
+    account.isFetchedAfterMount &&
+    account.data?.pages.length &&
+    (!account.isError ||
+      desktopDisconnected ||
+      (account.isFetchNextPageError &&
+        historyError(account.error) ===
+          "sessionHistory.doubaoAccountUnavailable"))
+      ? account.data.pages
+      : undefined;
   const desktopMessages = desktopPages
     ? [...desktopPages].reverse().flatMap((page) => page.messages)
     : undefined;
@@ -970,7 +1001,7 @@ function GrantedTranscript({
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ?? [];
   const canChooseSource =
-    (!!desktopProjectionPartial || account.isError) &&
+    (!!desktopProjectionPartial || (account.isError && !desktopDisconnected)) &&
     !!desktopMessages?.length &&
     localMessages.some(
       (message) =>
@@ -1244,7 +1275,13 @@ function GrantedTranscript({
                   </span>
                 )}
                 {account.isError && hasVisibleTranscript && (
-                  <span>{t(historyError(account.error))}</span>
+                  <span>
+                    {t(
+                      desktopDisconnected
+                        ? "sessionHistory.doubaoHistoryDisconnected"
+                        : historyError(account.error),
+                    )}
+                  </span>
                 )}
                 {continuationNote && <span>{continuationNote}</span>}
               </>
@@ -1285,17 +1322,21 @@ function GrantedTranscript({
             }
           >
             {t(
-              account.isError && hasVisibleTranscript
-                ? "sessionHistory.desktopHistorySyncUnavailable"
-                : account.isError
-                  ? historyError(account.error)
-                  : account.data
-                    ? desktopComplete
-                      ? "sessionHistory.desktopHistoryLoaded"
-                      : "sessionHistory.partialTranscript"
-                    : localTranscript
-                      ? "sessionHistory.doubaoTaskHistory"
-                      : "sessionHistory.doubaoNoLocalTranscript",
+              desktopDisconnected && desktopMessages?.length && !localTranscript
+                ? "sessionHistory.desktopHistoryPreviousSync"
+                : account.isError && hasVisibleTranscript
+                  ? "sessionHistory.desktopHistorySyncUnavailable"
+                  : account.isError
+                    ? desktopDisconnected
+                      ? "sessionHistory.doubaoHistoryDisconnected"
+                      : historyError(account.error)
+                    : account.data
+                      ? desktopComplete
+                        ? "sessionHistory.desktopHistoryLoaded"
+                        : "sessionHistory.partialTranscript"
+                      : localTranscript
+                        ? "sessionHistory.doubaoTaskHistory"
+                        : "sessionHistory.doubaoNoLocalTranscript",
             )}
           </HistoryStatus>
         )}
@@ -1322,7 +1363,7 @@ function GrantedTranscript({
             )}
           </HistoryStatus>
         )}
-        {account.data && account.hasNextPage && (
+        {desktopPages && account.hasNextPage && (
           <button
             className="history-more"
             disabled={account.isFetching}

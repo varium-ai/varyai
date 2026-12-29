@@ -5317,6 +5317,8 @@
     "desktopHistoryLoading": "会話本文を読み込み中",
     "desktopHistoryUnavailable": "会話本文を読み取れません",
     "desktopHistoryLoaded": "Doubao Work から会話本文を同期しました。",
+    "desktopHistoryPreviousSync": "前回同期した会話を表示しています。現在、豆包工作に接続できません。",
+    "doubaoHistoryDisconnected": "ローカル接続を利用できません。「ツール / Agent」で豆包工作を監査モードで開くか再起動し、会話を再同期してください。",
     "desktopHistoryLocal": "ローカルの記録を表示中",
     "desktopHistorySyncUnavailable": "保存済みの本文は下に表示されています。デスクトップの会話全体はまだ同期できていません。",
     "doubaoSyncFullHistory": "会話全体を同期",

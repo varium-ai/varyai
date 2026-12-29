@@ -107,6 +107,42 @@ test("desktop history extracts only visible block text and orders native indexes
   );
   assert.equal(JSON.stringify(result).includes("Synthetic tool input"), false);
 });
+
+test("restores legacy repository-linked prompts before their assistant reply", async () => {
+  for (const contentType of [10, 2001, 2070]) {
+    const content = { text: "How do I download the release?", internal: "Synthetic private field" };
+    const link = { url: "https://github.com/fixture/project", repo_name: "fixture/project", repo_id: "internal", ref: "main" };
+    const user = { ...row(1, 1, ""), content_type: contentType, content_block: [] };
+    if (contentType === 10) user.content = JSON.stringify({ ...content, link_model: link });
+    if (contentType === 2001) {
+      user.content = JSON.stringify(content);
+      user.attachments = [{ type: "link", url: link.url, extra: link }];
+    }
+    if (contentType === 2070) {
+      user.content_obj = content;
+      user.content_block = [{ content: { attachment_block: { attachments: [{ type: "link", url: link.url, extra: link }] } } }];
+    }
+    const page = await fixture({ response: { code: 0, data: { messages: [row(2, 2, "Synthetic answer"), user], has_more: false } } }).read(input);
+    assert.equal(page.messages.length, 2);
+    assert.equal(page.messages[0].role, "user");
+    assert.equal(page.messages[0].text, "[fixture/project](https://github.com/fixture/project) · main\n\nHow do I download the release?");
+    assert.equal(page.messages[1].text, "Synthetic answer");
+    assert.equal(page.complete, true);
+    assert.doesNotMatch(JSON.stringify(page), /Synthetic private field|repo_id/);
+  }
+});
+
+test("a missing native user prompt leaves the history partial without exposing repository metadata", async () => {
+  const unsupported = { ...row(1, 1, ""), content_type: 999, content_block: [],
+    content: JSON.stringify({ secret: "Synthetic private field" }),
+    attachments: [{ type: "link", url: "https://github.com/fixture/project?token=private", extra: { repo_id: "internal", repo_name: "fixture/project", ref: "main" } }],
+  };
+  const page = await fixture({ response: { code: 0, data: { messages: [unsupported, row(2, 2, "Synthetic answer")], has_more: false } } }).read(input);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.preserved, false);
+  assert.equal(page.complete, false);
+  assert.doesNotMatch(JSON.stringify(page), /Synthetic private field|token=private|repo_id/);
+});
 test("desktop steps retain public progress and omit private payloads", async () => {
   const blocks = [
     { thinking_block: {text:"private"} },
@@ -258,7 +294,7 @@ test("foreign conversation rows cannot claim completeness and non-visible bodies
   const page = await g.read(input);
   assert.equal(page.messages.length, 1);
   assert.equal(page.messages[0].text, "Visible reply");
-  assert.equal(page.complete, true);
+  assert.equal(page.complete, false);
   assert.equal(JSON.stringify(page).includes("tool_input"), false);
 });
 
@@ -407,7 +443,7 @@ test("ordinary desktop chats decode only the typed JSON text field", async () =>
     });
     const page = await invalid.read(input);
     assert.equal(page.messages.length, 0);
-    assert.equal(page.complete, true);
+    assert.equal(page.complete, false);
   }
 });
 

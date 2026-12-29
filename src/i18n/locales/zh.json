@@ -5391,6 +5391,8 @@
     "desktopHistoryLoading": "正在读取桌面端正文",
     "desktopHistoryUnavailable": "暂时无法读取正文",
     "desktopHistoryLoaded": "已同步豆包工作中的会话正文。",
+    "desktopHistoryPreviousSync": "下方显示上次同步的桌面会话。当前无法连接豆包工作。",
+    "doubaoHistoryDisconnected": "本地连接不可用。请在「工具 / Agent」中以审计模式打开或重启豆包工作，再同步完整会话。",
     "desktopHistoryLocal": "已显示本地记录",
     "desktopHistorySyncUnavailable": "本地正文可正常查看，暂未同步桌面端的完整会话。",
     "doubaoSyncFullHistory": "同步完整会话",

@@ -5397,6 +5397,8 @@
     "desktopHistoryLoading": "Loading desktop transcript",
     "desktopHistoryUnavailable": "Transcript unavailable",
     "desktopHistoryLoaded": "Conversation synced from Doubao Work.",
+    "desktopHistoryPreviousSync": "The last synced desktop transcript is shown below. The current desktop connection is unavailable.",
+    "doubaoHistoryDisconnected": "The local connection is unavailable. In Tools / Agents, open or restart Doubao Work in audit mode, then sync again.",
     "desktopHistoryLocal": "Local conversation available",
     "desktopHistorySyncUnavailable": "The saved transcript is available below. The full desktop conversation could not be synced.",
     "doubaoSyncFullHistory": "Sync full conversation",

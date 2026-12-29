@@ -1,5 +1,48 @@
 # Agent feature coverage
 
+## Doubao Work repository-linked prompts
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines all supported Agent entries on macOS and Windows. This change targets
+the Doubao Work desktop SDK projection for older composite and code-assistant
+prompts. The shared transcript renders the recovered user text and repository
+link. The local task journal and all other Agent readers retain their existing
+paths. Verification covers the installed client's schema definitions and
+synthetic native pages, including unsupported user messages and hidden fields.
+The reported historical conversation is not available in this local profile.
+
+On macOS 27.3.1 ARM64 over 05224b1a5, the installed client's definitions
+confirmed the composite and older coding-message types and repository link
+fields. The 22 desktop SDK helper tests, 10 Rust account-history tests, and
+5,423 frontend unit tests passed. Type checking, renderer build, frontend
+formatting, Rust formatting, and Cargo check passed. The reported conversation
+and the Windows native client remain unverified.
+
+Submission checks on this same working tree also passed workspace Clippy,
+library and workspace tests (4,815 backend, 472 history, and 137 integration
+tests), 16 CI and development helper suites, and the production dependency audit.
+One backend and six history opt-in tests remained ignored.
+
+## Doubao Work history after disconnection
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the native Agent inventory for macOS and Windows. This follow-up targets
+the Doubao Work desktop account reader and its local trajectory fallback. The
+renderer retains successfully loaded account pages in memory across
+conversation navigation and show them after a confirmed connection outage.
+Access changes and account mismatches must hide the earlier account pages.
+Fixtures cover reopen, refresh, partial pages, and a changed account. The
+other native and gateway readers use their existing history paths.
+
+The December 29 screen recording shows the native conversation alongside
+Vary AI's saved transcript. Local logs separately show a failed loopback
+discovery request and fallback to saved messages. The renderer checks passed
+on macOS 27.3.1 ARM64 over 05224b1a5 with Node 24.11.0 and pnpm 10.12.3,
+including type checking, formatting, renderer build, and 5,422 unit tests.
+Rust formatting and Cargo check passed. The disconnect and account-mismatch
+cases were replayed with synthetic data. Live reconnect and Windows UI
+acceptance remain pending.
+
 ## Saved command details in Agent history
 
 The follow-up covers the existing history inventory below. The shared renderer
