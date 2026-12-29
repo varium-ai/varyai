@@ -639,7 +639,7 @@ fn assistant_steps(
             match field(p, "type") {
                 Some("thinking" | "redacted_thinking" | "reasoning") => steps.thinking(),
                 Some(kind) if kind == call_kind => {
-                    steps.call(
+                    steps.shell_call(
                         field(p, "id"),
                         field(p, "name"),
                         p.get("input").unwrap_or(&p["arguments"]),
@@ -670,6 +670,70 @@ fn visible_message(parsed: &mut native::Parsed, role: &str, parts: &[Value], at:
         .collect::<Vec<_>>()
         .join("\n");
     push_media(parsed, role, &text, part_images(parts), at);
+}
+
+fn qoder_shell_steps(steps: &mut steps::Steps, role: &str, msg: &Value) {
+    if !native::visible_visual_block(msg) {
+        return;
+    }
+    for part in msg["content"].as_array().into_iter().flatten() {
+        if !native::visible_visual_block(part) {
+            continue;
+        }
+        match (role, field(part, "type")) {
+            ("assistant", Some("tool_use")) if part["name"] == "Bash" => {
+                steps.terminal_call("Bash", field(part, "id"), &part["input"]);
+            }
+            ("user", Some("tool_result")) => steps.terminal_result(
+                "Bash",
+                field(part, "tool_use_id"),
+                part["is_error"] == true,
+                &part["content"],
+            ),
+            _ => (),
+        }
+    }
+}
+
+pub(super) fn openclaw_steps(steps: &mut steps::Steps, msg: &Value) {
+    if !native::visible_visual_block(msg) {
+        return;
+    }
+    match field(msg, "role") {
+        Some("assistant") => {
+            for call in msg["content"].as_array().into_iter().flatten() {
+                if call["type"] == "toolCall"
+                    && call["name"] == "exec"
+                    && native::visible_visual_block(call)
+                    && call["partialArgs"].is_null()
+                {
+                    steps.terminal_call("exec", field(call, "id"), &call["arguments"]);
+                }
+            }
+        }
+        Some("toolResult") if msg["toolName"] == "exec" => steps.terminal_result(
+            "exec",
+            field(msg, "toolCallId"),
+            msg["isError"] == true,
+            &msg["content"],
+        ),
+        _ => (),
+    }
+}
+
+pub(super) fn hermes_calls(steps: &mut steps::Steps, calls: &Value) {
+    for call in calls.as_array().into_iter().flatten() {
+        if call["type"] == "function"
+            && call["function"]["name"] == "terminal"
+            && native::visible_visual_block(call)
+        {
+            steps.terminal_call(
+                "terminal",
+                field(call, "id"),
+                &call["function"]["arguments"],
+            );
+        }
+    }
 }
 
 fn part_images(parts: &[Value]) -> Vec<String> {
@@ -967,7 +1031,7 @@ fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) 
                                 steps.fold_update(parsed);
                             }
                             parents.insert(key.to_owned(), parent.to_owned());
-                            steps.call(id, Some(name), &event["args"]);
+                            steps.shell_call(id, Some(name), &event["args"]);
                         }
                     }
                     Some("tool.result") => {
@@ -983,7 +1047,7 @@ fn kimi_wire(parsed: &mut native::Parsed, wire: &Path, buf: &[u8], whole: bool) 
                                         parsed.turns[slot].steps.push(result);
                                     }
                                 } else {
-                                    steps.result(id, failed);
+                                    steps.shell_result(id, failed, &event["result"]["output"]);
                                 }
                             }
                         }
@@ -1092,12 +1156,14 @@ fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
 
     let mut prompt_ids = HashSet::new();
     let mut visible_id = None;
+    let mut steps = steps::Steps::default();
     for v in branch.iter().rev().flatten() {
         let role = field(v, "type");
         // Ordinary Qwen turns contain bookkeeping and tool results in the parent chain.
         // A rewind is represented by its new parent. Compacted content stays private.
         match (role, field(v, "subtype")) {
             (Some("user" | "assistant"), None) if v["subtype"].is_null() => (),
+            (Some("tool_result"), None) if v["provenance"] == "tool_result" => (),
             (Some("user"), Some("mid_turn_user_message" | "realtime_message"))
             | (Some("assistant"), Some("realtime_message")) => (),
             // Metadata and injected prompts can be part of the active parent chain.
@@ -1113,12 +1179,28 @@ fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
                 (_, None)
                     | (Some("user"), Some("real_user"))
                     | (Some("assistant"), Some("assistant_output"))
+                    | (Some("tool_result"), Some("tool_result"))
             )
         {
             continue;
         }
-        if role == Some("user") {
+        if matches!(role, Some("user" | "tool_result")) {
             let parts = &v["message"]["parts"];
+            for part in parts.as_array().into_iter().flatten() {
+                let response = &part["functionResponse"];
+                if response["name"] == "run_shell_command" && native::visible_visual_block(part) {
+                    let body = &response["response"];
+                    let error = body["error"].as_str();
+                    steps.shell_result(
+                        field(response, "id"),
+                        error.is_some(),
+                        error.map_or(&body["output"], |_| &body["error"]),
+                    );
+                }
+            }
+            if role == Some("tool_result") {
+                continue;
+            }
             let text = match v
                 .pointer("/systemPayload/displayText")
                 .and_then(Value::as_str)
@@ -1153,14 +1235,25 @@ fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
                         }
                     }
                 } else {
+                    steps.finish(parsed);
                     push_media(parsed, "user", &text, images, field(v, "timestamp"));
                 }
                 visible_id = key;
             }
         } else {
-            message(parsed, role, &v["message"]["parts"], field(v, "timestamp"));
+            let parts = &v["message"]["parts"];
+            for part in parts.as_array().into_iter().flatten() {
+                let call = &part["functionCall"];
+                if call["name"] == "run_shell_command" && native::visible_visual_block(part) {
+                    steps.shell_call(field(call, "id"), Some("run_shell_command"), &call["args"]);
+                }
+            }
+            let before = parsed.turns.len();
+            message(parsed, role, parts, field(v, "timestamp"));
+            steps.attach(parsed.turns.get_mut(before));
         }
     }
+    steps.finish(parsed);
     if !branch.is_empty()
         && nodes
             .values()
@@ -1293,11 +1386,15 @@ pub(super) fn project_branch(
         if agent == Agent::Qoder && role == Some("user") && v["origin"]["kind"] == "human" {
             if let Some(text) = field(&v["humanInput"], "text") {
                 prompts += 1;
+                steps.finish(parsed);
                 qoder_user(parsed, text, v, field(v, "timestamp"));
                 continue;
             }
         }
         if field(&v["message"], "role") == role {
+            if agent == Agent::Qoder && native::visible_visual_block(v) {
+                qoder_shell_steps(&mut steps, role.unwrap_or_default(), &v["message"]);
+            }
             if agent == Agent::ClaudeDesktop {
                 let content = &v["message"]["content"];
                 if role == Some("assistant") {
@@ -1323,7 +1420,11 @@ pub(super) fn project_branch(
                             p["type"] == "tool_result" && native::visible_visual_block(p)
                         })
                     {
-                        steps.result(field(part, "tool_use_id"), part["is_error"] == true);
+                        steps.shell_result(
+                            field(part, "tool_use_id"),
+                            part["is_error"] == true,
+                            &part["content"],
+                        );
                     }
                 }
                 if let Some(path) = journal {
@@ -1341,6 +1442,9 @@ pub(super) fn project_branch(
                 let content = &v["message"]["content"];
                 if !visible_text(content).trim().is_empty() || has_attachment(content) {
                     prompts += 1;
+                    if agent == Agent::Qoder {
+                        steps.finish(parsed);
+                    }
                 } else if !content.as_array().is_some_and(|parts| {
                     !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
                 }) {
@@ -1365,6 +1469,9 @@ pub(super) fn project_branch(
             }
             if agent == Agent::Qwen && role == Some("user") && parsed.turns.len() > before {
                 qwen_parent = field(v, "uuid");
+            }
+            if agent == Agent::Qoder {
+                steps.attach(parsed.turns.get_mut(before));
             }
         }
     }
@@ -1627,7 +1734,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                             if !name.ends_with("show_widget") {
                                 steps.fold_update(&mut parsed);
                             }
-                            steps.call(id, Some(name), &v["arguments"]);
+                            steps.shell_call(id, Some(name), &v["arguments"]);
                         }
                     }
                     Some("function_call_result")
@@ -1636,7 +1743,11 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                             Some("completed" | "failed" | "error" | "incomplete")
                         ) || v["isError"] == true =>
                     {
-                        steps.result(id, v["status"] != "completed" || v["isError"] == true);
+                        steps.shell_result(
+                            id,
+                            v["status"] != "completed" || v["isError"] == true,
+                            &v["output"],
+                        );
                     }
                     _ => (),
                 }
@@ -1655,7 +1766,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                         Some("assistant")
                     }
                     Some("tool/call") => {
-                        steps.call(
+                        steps.shell_call(
                             field(&v["data"], "callId"),
                             field(&v["data"], "name"),
                             &v["data"]["arguments"],
@@ -1664,7 +1775,13 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     }
                     Some("tool/result") => {
                         let msg = &v["data"]["message"];
-                        steps.result(field(msg, "toolCallId"), msg["isError"] == true);
+                        if native::visible_visual_block(msg) {
+                            steps.shell_result(
+                                field(msg, "toolCallId"),
+                                msg["isError"] == true,
+                                &msg["content"],
+                            );
+                        }
                         continue;
                     }
                     _ => None,
@@ -1695,10 +1812,12 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 {
                     return Err(STALE);
                 }
+                qoder_shell_steps(&mut steps, ty.unwrap_or_default(), &v["message"]);
                 if ty == Some("user") {
                     let content = &v["message"]["content"];
                     if !visible_text(content).trim().is_empty() || has_attachment(content) {
                         record_prompt(&mut parsed);
+                        steps.finish(&mut parsed);
                     } else if !content.as_array().is_some_and(|parts| {
                         !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
                     }) {
@@ -1711,7 +1830,9 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     if ty == Some("user") {
                         qoder_user(&mut parsed, &visible_text(&v["message"]["content"]), &v, at);
                     } else {
+                        let before = parsed.turns.len();
                         message(&mut parsed, ty, &v["message"]["content"], at);
+                        steps.attach(parsed.turns.get_mut(before));
                     }
                 }
             }
@@ -1719,6 +1840,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 // Legacy journals do not have an authoritative active window after a reset.
                 if agent == Agent::Openclaw && (!v.is_object() || ty == Some("reset")) {
                     parsed.countable_history = false;
+                    steps.finish(&mut parsed);
                 }
                 let msg = if ty == Some("message") {
                     &v["message"]
@@ -1729,6 +1851,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 };
                 let role = field(msg, "role");
                 if role == Some("user") {
+                    steps.finish(&mut parsed);
                     record_prompt(&mut parsed);
                 } else if agent == Agent::Openclaw && role.is_none() {
                     parsed.countable_history = false;
@@ -1742,12 +1865,28 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                         })
                     })
                     .flatten();
+                if agent == Agent::Openclaw {
+                    openclaw_steps(&mut steps, msg);
+                } else if native::visible_visual_block(msg) {
+                    match role {
+                        Some("assistant") => hermes_calls(&mut steps, &msg["tool_calls"]),
+                        Some("tool") if msg["tool_name"] == "terminal" => steps.terminal_result(
+                            "terminal",
+                            field(msg, "tool_call_id"),
+                            msg["isError"] == true,
+                            &msg["content"],
+                        ),
+                        _ => (),
+                    }
+                }
+                let before = parsed.turns.len();
                 message(
                     &mut parsed,
                     role,
                     &msg["content"],
                     hermes_at.as_deref().or(at),
                 );
+                steps.attach(parsed.turns.get_mut(before));
             }
             _ => return Err(UNSUPPORTED),
         }

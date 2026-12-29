@@ -27,7 +27,16 @@ struct Message {
     images: Vec<String>,
     #[serde(default, rename = "pasteFiles")]
     paste_files: Vec<String>,
+    #[serde(default)]
+    commands: Vec<Command>,
     time: i64,
+}
+
+#[derive(Deserialize)]
+struct Command {
+    command: String,
+    output: Option<String>,
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -198,11 +207,13 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
     parsed.title = file.summary.as_ref().and_then(|(title, _)| title.clone());
     let mut hash = Sha256::new();
     hash.update(file.id.as_bytes());
+    let mut activity = super::steps::Steps::default();
     for message in snapshot.messages.into_iter().take(120) {
         if !matches!(message.role.as_str(), "user" | "assistant")
             || (message.text.trim().is_empty()
                 && message.images.is_empty()
-                && (message.role != "user" || message.paste_files.is_empty()))
+                && (message.role != "user" || message.paste_files.is_empty())
+                && (message.role != "assistant" || message.commands.is_empty()))
         {
             continue;
         }
@@ -227,6 +238,20 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
             hash.update(url.as_bytes());
             turn.images.push(url);
         }
+        if turn.role == "assistant" {
+            use crate::history::command_preview;
+            for command in message.commands.into_iter().take(100) {
+                activity.tool_status_with_preview(
+                    "command_execution",
+                    command.status.as_deref().unwrap_or_default(),
+                    &Value::Null,
+                    command_preview::command(&command.command),
+                    command.output.as_deref().and_then(command_preview::output),
+                );
+            }
+            activity.attach(Some(&mut turn));
+            hash.update(serde_json::to_vec(&turn.steps).map_err(|_| FAILED)?);
+        }
         parsed.turns.push(turn);
     }
     Ok((parsed, format!("{:x}", hash.finalize())))
@@ -236,6 +261,38 @@ fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[serial_test::serial]
+    fn both_bridge_editions_redact_commands_and_keep_outcomes() {
+        varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        for agent in [Agent::Trae, Agent::TraeIntl] {
+            let file = entry(
+                agent,
+                dir.path(),
+                "683cf837cfaa001122334455".into(),
+                NATIVE_SOURCE.into(),
+                0,
+            );
+            let (detail, _) = project(&file, json!({"complete":true,"messages":[
+                {"role":"user","text":"Question","time":0,"commands":[{"command":"omit-user"}]},
+                {"role":"assistant","text":"Answer","time":0,"commands":[
+                    {"command":"printf fixture","output":"fixture output","status":"completed"},
+                    {"command":"TOKEN={{SECRET_zsuupgan}}","output":"fixture error","status":"failed"}
+                ]}
+            ]})).unwrap();
+            let view =
+                serde_json::to_value(images::messages(detail.turns.into_iter(), &[])).unwrap();
+            assert!(view[0].get("steps").is_none());
+            let steps = &view[1]["steps"];
+            assert_eq!(steps[0]["command"], "printf fixture");
+            assert_eq!(steps[1]["output"], "fixture output");
+            assert_eq!(steps[2]["command"], "TOKEN=<redacted>");
+            assert_eq!(steps[3]["failed"], true);
+            assert!(!view.to_string().contains("omit-user"));
+        }
+    }
 
     #[test]
     fn native_model_labels_and_unmapped_ids_survive_without_treating_urls_as_models() {

@@ -106,7 +106,27 @@ fn record_activity(message: &Value, activity: &mut steps::Steps) {
             Some("error") => "error",
             _ => "",
         };
-        activity.tool_status(name, status, &call["args"]);
+        if name == "run_shell_command" {
+            let command = call["args"]["command"]
+                .as_str()
+                .and_then(crate::history::command_preview::command);
+            let output = call["result"]
+                .as_array()
+                .and_then(|parts| {
+                    parts.iter().find_map(|part| {
+                        let response = &part["functionResponse"];
+                        if response["name"] != name || response["id"] != call["id"] {
+                            return None;
+                        }
+                        let body = &response["response"];
+                        body["output"].as_str().or_else(|| body["error"].as_str())
+                    })
+                })
+                .and_then(crate::history::command_preview::output);
+            activity.tool_status_with_preview(name, status, &call["args"], command, output);
+        } else {
+            activity.tool_status(name, status, &call["args"]);
+        }
     }
 }
 

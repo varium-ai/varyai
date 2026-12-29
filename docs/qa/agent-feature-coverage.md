@@ -1,5 +1,70 @@
 # Agent feature coverage
 
+## Saved command details in Agent history
+
+The follow-up covers the existing history inventory below. The shared renderer
+omits private reasoning markers and renders status-only tools as plain rows.
+Public progress and recorded tools remain visible. ToolSearch exposes the
+recorded tool names and DeferExecuteTool exposes the delegated tool name in
+both WorkBuddy editions. The reported WorkBuddy AI image conversation records
+ImageGen for both calls and a separate file delivery.
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the frontend and backend Agent inventory on macOS and Windows.
+The review follows each native storage path. A warning or successful provider
+route does not establish that a transcript contains a command or its output.
+Existing history grants govern access. All Agents use the shared activity renderer.
+
+| Entry points | Native adapter and UI state | Verification on macOS |
+| --- | --- | --- |
+| T3 Code Desktop and standalone CLI | Modern SQLite command turn items for the selected thread and run supply command and output previews. Legacy indexes provide their existing message projection. | SQLite fixture and read-only local replay of 17 commands and 17 outputs. Standalone acceptance pending. |
+| Kimi Code Desktop and CLI | Main wire journal Bash and Shell calls supply the recorded command and pair results by call ID and parent UUID. | Fixture for both names and output formats. Read-only local replay of 12 commands and 12 outputs. Independent CLI acceptance pending. |
+| Claude Code CLI | JSONL tool-use and tool-result blocks feed the shared projection for existing shell records. | Local replay found 17 commands with outputs in the sampled conversations. |
+| Claude Desktop Code and Cowork | Recognized Bash calls and tool-result blocks on the selected branch supply previews. | Native branch fixture passed. The available Desktop journals had no matching Bash sample. |
+| Codex CLI and Desktop | Rollout response items feed the shared projection for existing shell records. | Local rollout replay displayed commands and outputs. Separate native client acceptance pending. |
+| Gemini CLI and ACP | JSON and JSONL readers project run_shell_command arguments and matching function responses. | Both fixtures passed. Local records confirmed the function-response envelope through a file read. Native shell samples pending. |
+| Grok Build CLI | ACP session updates feed the shared projection for existing shell records. | Local replay of five terminal calls and outputs. |
+| OpenCode CLI and Desktop | SQLite and file session parts feed the shared projection for existing shell records. | Read-only SQLite inspection found Bash commands and outputs. Local replay displayed both. Separate native client acceptance pending. |
+| OpenClaw CLI and Desktop | Active SQLite transcript events and legacy journals pair exec tool calls and results. | Journal and SQLite fixtures cover matching IDs and reset boundaries. Local SQLite confirmed the envelope for other tools. Native terminal samples pending. |
+| Hermes CLI and Desktop | Message journals and active SQLite rows pair terminal calls and results. | Journal and SQLite fixtures cover same-session, active receipts and missing matches. Local SQLite confirmed the pair envelope for a file-search operation. Native terminal samples pending. |
+| Pi CLI | Branch journals feed the shared projection for existing shell records. | Local replay displayed commands and outputs. |
+| oh-my-pi CLI | Registered Pi-style branch adapter feeds the same projection. | Local history access was unavailable during replay. Native acceptance pending. |
+| WorkBuddy China Desktop and CLI | Regional task indexes and project journals supply paired Bash calls and results. | Fixture and read-only local replay of 147 commands and outputs. Independent CLI acceptance pending. |
+| WorkBuddy International Desktop and CLI | The edition-specific history entry point uses the project-journal schema for shell calls, ToolSearch, and DeferExecuteTool. | Edition fixtures passed. The reported local session has ImageGen tool-name details and no shell call. Independent CLI shell sample pending. |
+| Qoder China/International Desktop and CLI | Desktop branch and CLI transcript readers match native Bash tool-use and tool-result blocks. | Fixtures cover both reader paths and unmatched results. The local China transcript confirmed the tool block envelope for a file write. Native Bash samples and international acceptance remain pending. |
+| Doubao Work Desktop | Paired Bash events in the local task trajectory supply previews. The account bridge supplies its own transcript projection. | Local fixture and read-only replay of 29 commands and outputs. Account-bridge command details pending. |
+| TRAE China Desktop | Native bridge projects explicit RunCommand fields from visible assistant plan items when present. | Bridge and edition projection fixtures passed. The on-disk Agent database did not open as SQLite and the native history bridge was offline. Live command field and outcome acceptance pending. |
+| TRAE International Desktop | The edition's native bridge projects the same explicit plan fields when present. | Bridge and independent edition projection fixtures passed. The on-disk Agent database did not open as SQLite and the native history bridge was offline. Live command field and outcome acceptance pending. |
+| Qwen Code CLI | Parts-based active branches project matching run_shell_command calls and results. | Local replay displayed the command and its separately saved error result. Modern content-block journal acceptance pending. |
+| ZCode Desktop and companion CLI | Desktop task index and companion SQLite project text command fields from the selected task. | WAL fixture and local replay confirmed a command with output. Independent CLI acceptance pending. |
+| DeepSeek Harness CLI and Desktop | Versioned and compressed journals project paired Bash calls and results. | Fixture and local replay confirmed commands and outputs. Independent client acceptance pending. |
+| BosAgent legacy, China and international | The Pi-style history adapters feed the shared projection for existing shell records. | China journal inspection and local replay showed commands and outputs. Legacy and international terminal samples pending. |
+| GLM gateway | Gateway history | No native terminal journal is registered. |
+
+Command and output previews are plain text. The existing transcript sanitizer
+applies built-in and locally configured detection before the display cap.
+Unsupported data and previews that cannot be safely constructed retain the
+recorded status. Windows runtime, installed Vary AI UI, and independent native
+entry-point acceptance remain pending where indicated.
+
+Verification on the working tree based on 2c5d157e8 used macOS 27.3.1 ARM64,
+Rust/Cargo 1.98.1, Node 24.11.0, and pnpm 10.12.3. Type checking, renderer build,
+formatting, 5,419 frontend tests, and the production dependency audit passed.
+Cargo check, workspace Clippy, Rust formatting, library tests, and the full
+workspace test run passed. The run reported 4,815 backend, 466 history, and
+137 integration tests passing, with existing opt-in tests skipped. The three
+native history helper suites passed 40 tests. The local replay used the history
+list and detail APIs with existing grants and reported aggregate results only.
+
+The follow-up used the same revision base and toolchains. The exact WorkBuddy
+AI conversation replay returned ImageGen for both named tools and retained the
+saved image. All 22 renderer identity fixtures exercise the status-only row
+and omitted reasoning marker. Type checking, formatting, renderer build,
+5,420 frontend tests, 106 TRAE bridge tests, and the dependency audit passed.
+Rust formatting, Cargo check, workspace Clippy, library and full workspace
+tests passed with 4,815 backend, 472 history, and 137 integration tests. Six
+existing history opt-in tests and one backend opt-in test were ignored.
+
 ## Doubao Work history recovery
 
 The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers all supported Agent identities and their desktop and CLI variants on macOS and Windows. This follow-up changes the Doubao Work desktop row's local task journal, signed raster previews, and desktop SDK history. The shared transcript displays a partial-history notice and offers the saved transcript when both sources are available. Other Agent readers do not use the Doubao journal or SDK. Synthetic coverage includes unavailable debugger endpoints, unsupported desktop answer content, and matching or unrelated local tool results. Installed-client acceptance is pending on both platforms.

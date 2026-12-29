@@ -2,7 +2,9 @@ use super::*;
 use serde_json::json;
 
 #[test]
+#[serial_test::serial]
 fn gemini_projects_saved_activity_for_json_and_journal() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
     for journal in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -17,6 +19,7 @@ fn gemini_projects_saved_activity_for_json_and_journal() {
             {"id":"r", "name":"read_file", "status":"success", "args":{"file_path":"C:\\fixture\\example.txt"}, "result":"Hidden result"},
             {"id":"e", "name":"replace", "status":"error", "args":{"file_path":"/fixture/edit.txt", "old_string":"Hidden input"}},
             {"id":"p", "name":"run_shell_command", "status":"scheduled", "args":{"command":"Hidden command"}},
+            {"id":"b", "name":"run_shell_command", "status":"success", "args":{"command":"printf fixture"}, "result":[{"functionResponse":{"id":"wrong","name":"run_shell_command","response":{"output":"Hidden result"}}},{"functionResponse":{"id":"b","name":"run_shell_command","response":{"output":"fixture output"}}}]},
             {"id":"bad", "name":"invalid name", "status":"success"}
         ]);
         if journal {
@@ -54,10 +57,13 @@ fn gemini_projects_saved_activity_for_json_and_journal() {
                 {"kind":"toolResult", "name":"read_file", "callIndex":0, "failed":false},
                 {"kind":"toolCall", "name":"replace", "callIndex":1, "detail":"edit.txt"},
                 {"kind":"toolResult", "name":"replace", "callIndex":1, "failed":true},
-                {"kind":"toolCall", "name":"run_shell_command", "callIndex":2}
+                {"kind":"toolCall", "name":"run_shell_command", "callIndex":2, "command":"Hidden command"},
+                {"kind":"toolCall", "name":"run_shell_command", "callIndex":3, "command":"printf fixture"},
+                {"kind":"toolResult", "name":"run_shell_command", "callIndex":3, "failed":false, "output":"fixture output"}
             ])
         );
-        assert!(!view.to_string().contains("Hidden"));
+        assert!(!view.to_string().contains("Hidden result"));
+        assert!(!view.to_string().contains("Hidden reasoning"));
     }
 }
 
@@ -162,6 +168,155 @@ fn t3_activity_is_bound_to_the_message_run() {
 }
 
 #[test]
+#[serial_test::serial]
+fn t3_projects_saved_command_and_output_with_redaction() {
+    use varyai_backend::proxy::security::runtime::set_security_runtime_for_test;
+
+    set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("statev2.sqlite")).unwrap();
+    db.execute_batch(r#"
+      CREATE TABLE orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json,project_id);
+      CREATE TABLE projection_projects(project_id,workspace_root);
+      INSERT INTO projection_projects VALUES('p','project');
+      INSERT INTO orchestration_v2_projection_threads VALUES('one','Title',1,NULL,'{}','p');
+      CREATE TABLE orchestration_v2_projection_messages(thread_id,message_id,created_at,role,payload_json,run_id);
+      INSERT INTO orchestration_v2_projection_messages VALUES
+        ('one','u',1,'user','{"text":"Question"}','run'),
+        ('one','a',2,'assistant','{"text":"Answer"}','run');
+      CREATE TABLE orchestration_v2_projection_turn_items(thread_id,run_id,ordinal,type,status,payload_json,parent_item_id);
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('one','run',1,'command_execution','completed','{"title":null,"input":"printf fixture","output":"fixture result\nTOKEN=fixture-hidden-one"}',NULL),
+        ('one','run',2,'command_execution','failed','{"input":"API_KEY=fixture-hidden-two","output":{"unsupported":"omit-object"}}',NULL),
+        ('other','run',3,'command_execution','completed','{"input":"other-thread","output":"omit-other-thread"}',NULL),
+        ('one','other',3,'command_execution','completed','{"input":"other-run","output":"omit-other-run"}',NULL),
+        ('one','run',4,'assistant_message','completed','{"messageId":"a"}',NULL);
+    "#).unwrap();
+    drop(db);
+    let home = store(&root).unwrap();
+    let agent = Agent::T3code;
+    let rows = entries(agent, &root, &home).unwrap().0;
+    let parsed = load(agent, &root, &home, &rows[0], None).unwrap().0;
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    assert_eq!(view[1]["text"], "Answer");
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[0]["command"], "printf fixture");
+    assert_eq!(steps[1]["output"], "fixture result\nTOKEN=<redacted>");
+    assert_eq!(steps[2]["command"], "API_KEY=<redacted>");
+    assert_eq!(steps[3]["failed"], true);
+    assert!(steps[3].get("output").is_none());
+    assert!(!view.to_string().contains("fixture-hidden"));
+    assert!(!view.to_string().contains("omit-"));
+}
+
+#[test]
+#[serial_test::serial]
+fn kimi_projects_saved_shell_commands_and_only_their_matched_results() {
+    use varyai_backend::proxy::security::runtime::set_security_runtime_for_test;
+
+    set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root, "sessions/work/one/state.json", r#"{"id":"one"}"#);
+    fixture(
+        root,
+        "sessions/work/one/agents/main/wire.jsonl",
+        r#"{"type":"turn.prompt","origin":{"kind":"user"},"input":"Question"}
+{"type":"context.append_loop_event","event":{"type":"tool.call","uuid":"u1","toolCallId":"a","name":"Bash","args":{"command":"printf fixture"}}}
+{"type":"context.append_loop_event","event":{"type":"tool.call","uuid":"u2","toolCallId":"b","name":"Shell","args":"{\"command\":\"TOKEN=fixture-hidden-one\"}"}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","parentUuid":"wrong","toolCallId":"a","result":{"output":"omit-wrong-parent"}}}
+{"type":"context.append_loop_event","agentId":"child","event":{"type":"tool.result","parentUuid":"u1","toolCallId":"a","result":{"output":"omit-child-result"}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","parentUuid":"u2","toolCallId":"b","result":{"isError":true,"output":[{"type":"text","text":"failed fixture"},{"type":"text","text":"PASSWORD=fixture-hidden-two"},{"type":"image","text":"omit-nontext"}]}}}
+{"type":"context.append_loop_event","event":{"type":"tool.result","parentUuid":"u1","toolCallId":"a","result":{"isError":false,"output":"first fixture"}}}
+{"type":"context.append_loop_event","event":{"type":"content.part","part":{"type":"text","text":"Answer"}}}
+"#,
+    );
+    let home = store(root).unwrap();
+    let rows = entries(Agent::Kimi, root, &home).unwrap().0;
+    let parsed = load(Agent::Kimi, root, &home, &rows[0], None).unwrap().0;
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    assert_eq!(view[1]["text"], "Answer");
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[0]["command"], "printf fixture");
+    assert_eq!(steps[1]["command"], "TOKEN=<redacted>");
+    assert_eq!(steps[2]["callIndex"], steps[1]["callIndex"]);
+    assert_eq!(steps[2]["output"], "failed fixture\nPASSWORD=<redacted>");
+    assert_eq!(steps[2]["failed"], true);
+    assert_eq!(steps[3]["callIndex"], steps[0]["callIndex"]);
+    assert_eq!(steps[3]["output"], "first fixture");
+    assert!(!view.to_string().contains("fixture-hidden"));
+    assert!(!view.to_string().contains("omit-"));
+}
+
+#[test]
+#[serial_test::serial]
+fn regional_workbuddy_and_harness_project_shell_results() {
+    use varyai_backend::proxy::security::runtime::set_security_runtime_for_test;
+
+    set_security_runtime_for_test(Default::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(
+        root,
+        "projects/work/one.jsonl",
+        r#"{"sessionId":"one","type":"message","role":"user","content":"Question"}
+{"sessionId":"one","type":"function_call","callId":"a","name":"Bash","arguments":"{\"command\":\"printf fixture\"}"}
+{"sessionId":"one","type":"function_call_result","callId":"a","status":"failed","output":{"type":"text","text":"fixture error"}}
+{"sessionId":"one","type":"message","role":"assistant","content":"Answer"}
+"#,
+    );
+    fixture(
+        root,
+        "sessions/work/session-two/session.v4.jsonl",
+        r#"{"type":"session","id":"session-two"}
+{"type":"user/message","data":{"source":{"kind":"user"},"content":[{"type":"text","text":"Question"}]}}
+{"type":"tool/call","data":{"callId":"a","name":"bash","arguments":"{\"command\":\"printf fixture\"}"}}
+{"type":"tool/result","data":{"message":{"role":"tool","toolCallId":"a","isError":true,"content":[{"type":"text","text":"fixture error"}]}}}
+{"type":"assistant/message","data":{"message":{"role":"assistant","content":[{"type":"text","text":"Answer"}]}}}
+"#,
+    );
+    let home = store(root).unwrap();
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi, Agent::DeepseekHarness] {
+        let rows = entries(agent, root, &home).unwrap().0;
+        assert_eq!(rows.len(), 1, "{agent:?}");
+        let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+        let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+        assert_eq!(view[1]["text"], "Answer", "{agent:?}");
+        let steps = view[1]["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["command"], "printf fixture", "{agent:?}");
+        assert_eq!(steps[1]["output"], "fixture error", "{agent:?}");
+        assert_eq!(steps[1]["failed"], true, "{agent:?}");
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn doubao_projects_local_command_results() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root,"Default/.doubaowork/agent_mode/workspace/.sessions/123/agents/m_first/system/trajectory.jsonl",r#"{"role":"user","content":"Question"}
+{"role":"assistant","tool_calls":[{"type":"function","id":"call-1","function":{"name":"Bash","arguments":{"command":"printf fixture"}}}]}
+{"role":"tool","tool_call_id":"other","content":"unmatched fixture"}
+{"role":"tool","tool_call_id":"call-1","content":"fixture output"}
+{"role":"assistant","content":"Answer"}
+"#);
+    let home = store(root).unwrap();
+    let agent = Agent::DoubaoWork;
+    let rows = entries(agent, root, &home).unwrap().0;
+    let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["command"], "printf fixture");
+    assert_eq!(steps[1]["output"], "fixture output");
+    assert!(!view.to_string().contains("unmatched fixture"));
+}
+
+#[test]
 fn desktop_branch_steps() {
     let mut parsed = native::Parsed::empty(false, None);
     let lines = [
@@ -190,6 +345,189 @@ fn desktop_branch_steps() {
     )
     .unwrap();
     verify("claudedesktop", parsed, "Answer", false);
+}
+
+#[test]
+#[serial_test::serial]
+fn desktop_branch_uses_the_correlated_native_shell_result() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let mut parsed = native::Parsed::empty(false, None);
+    let journal = r#"{"type":"user","sessionId":"session","uuid":"u","parentUuid":null,"message":{"role":"user","content":"Question"}}
+{"type":"assistant","sessionId":"session","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","id":"shell","input":{"command":"printf fixture"}}]}}
+{"type":"user","sessionId":"session","uuid":"t","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"unrelated","content":"omit-unrelated"},{"type":"tool_result","tool_use_id":"shell","content":"fixture result"}]}}
+{"type":"assistant","sessionId":"session","uuid":"b","parentUuid":"t","message":{"role":"assistant","content":"Answer"}}
+"#;
+    files::project_branch(
+        Agent::ClaudeDesktop,
+        &mut parsed,
+        journal.as_bytes(),
+        true,
+        "session",
+        None,
+    )
+    .unwrap();
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["command"], "printf fixture");
+    assert_eq!(steps[1]["output"], "fixture result");
+    assert!(!view.to_string().contains("omit-unrelated"));
+}
+
+#[test]
+#[serial_test::serial]
+fn qwen_projects_the_shell_call_on_the_active_branch() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(
+        root,
+        "projects/work/chats/one.jsonl",
+        r#"{"type":"user","sessionId":"one","uuid":"u","parentUuid":null,"message":{"parts":[{"text":"Question"}]}}
+{"type":"assistant","sessionId":"one","uuid":"old","parentUuid":"u","message":{"parts":[{"functionCall":{"id":"old","name":"run_shell_command","args":{"command":"omit-branch"}}}]}}
+{"type":"assistant","sessionId":"one","uuid":"a","parentUuid":"u","message":{"parts":[{"functionCall":{"id":"shell","name":"run_shell_command","args":{"command":"printf fixture"}}}]}}
+{"type":"tool_result","provenance":"tool_result","sessionId":"one","uuid":"r","parentUuid":"a","message":{"parts":[{"functionResponse":{"id":"shell","name":"run_shell_command","response":{"error":"fixture error"}}}]}}
+{"type":"assistant","sessionId":"one","uuid":"b","parentUuid":"r","message":{"parts":[{"text":"Answer"}]}}
+"#,
+    );
+    let home = store(root).unwrap();
+    let agent = Agent::Qwen;
+    let rows = entries(agent, root, &home).unwrap().0;
+    let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["command"], "printf fixture");
+    assert_eq!(steps[1]["output"], "fixture error");
+    assert_eq!(steps[1]["failed"], true);
+    assert!(!view.to_string().contains("omit-branch"));
+}
+
+#[test]
+#[serial_test::serial]
+fn openclaw_and_hermes_project_only_matched_terminal_results() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(
+        root,
+        "agents/main/sessions/one.jsonl",
+        r#"{"type":"session","id":"one","cwd":"/fixture"}
+{"type":"message","message":{"role":"user","content":"Question"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"exec","arguments":{"command":"printf fixture"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"unmatched","toolName":"exec","content":[{"type":"text","text":"omit-unmatched"}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"c","toolName":"exec","content":[{"type":"text","text":"fixture output"}],"isError":false}}
+{"type":"message","message":{"role":"assistant","content":"Answer"}}
+"#,
+    );
+    fixture(
+        root,
+        "sessions/one.jsonl",
+        r#"{"type":"session","id":"one"}
+{"role":"user","content":"Question"}
+{"role":"assistant","content":"","tool_calls":[{"type":"function","id":"c","function":{"name":"terminal","arguments":"{\"command\":\"printf fixture\"}"}}]}
+{"role":"tool","tool_call_id":"unmatched","tool_name":"terminal","content":"omit-unmatched"}
+{"role":"tool","tool_call_id":"c","tool_name":"terminal","content":"fixture output"}
+{"role":"assistant","content":"Answer"}
+"#,
+    );
+    let home = store(root).unwrap();
+    for agent in [Agent::Openclaw, Agent::Hermes] {
+        let rows = entries(agent, root, &home).unwrap().0;
+        let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+        verify_terminal_preview(parsed);
+    }
+}
+
+fn verify_terminal_preview(parsed: native::Parsed) {
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    let activity: Vec<_> = view
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["steps"].as_array().into_iter().flatten())
+        .collect();
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0]["command"], "printf fixture");
+    assert_eq!(activity[1]["output"], "fixture output");
+    assert_eq!(activity[0]["callIndex"], activity[1]["callIndex"]);
+    assert!(!view.to_string().contains("omit-unmatched"));
+}
+
+#[test]
+#[serial_test::serial]
+fn qoder_projects_terminal_details_in_desktop_and_cli_transcripts() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    for path in [
+        "projects/work/one.jsonl",
+        "projects/work/transcript/one.jsonl",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fixture(
+            root,
+            path,
+            r#"{"type":"session_meta","sessionId":"one"}
+{"type":"user","sessionId":"one","uuid":"u","parentUuid":null,"message":{"role":"user","content":"Question"}}
+{"type":"assistant","sessionId":"one","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"printf fixture"}}]}}
+{"type":"user","sessionId":"one","uuid":"r","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"wrong","content":"omit-unmatched"},{"type":"tool_result","tool_use_id":"c","content":"fixture output"}]}}
+{"type":"assistant","sessionId":"one","uuid":"b","parentUuid":"r","message":{"role":"assistant","content":"Answer"}}
+"#,
+        );
+        let home = store(root).unwrap();
+        let rows = entries(Agent::Qoder, root, &home).unwrap().0;
+        assert_eq!(rows.len(), 1, "{path}");
+        verify_terminal_preview(load(Agent::Qoder, root, &home, &rows[0], None).unwrap().0);
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn hermes_sqlite_projects_active_terminal_receipts() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch(r#"
+        CREATE TABLE sessions(id,title,cwd);
+        INSERT INTO sessions VALUES ('one','Fixture','/fixture');
+        CREATE TABLE messages(session_id,role,content,created_at,active,tool_calls,tool_name,tool_call_id);
+        INSERT INTO messages VALUES
+          ('one','user','Question',1,1,NULL,NULL,NULL),
+          ('one','assistant','',2,1,'[{"type":"function","id":"c","function":{"name":"terminal","arguments":"{\"command\":\"printf fixture\"}"}}]',NULL,NULL),
+          ('one','tool','omit-unmatched',3,0,NULL,'terminal','c'),
+          ('other','tool','omit-unmatched',3,1,NULL,'terminal','c'),
+          ('one','tool','{"output":"fixture output","exit_code":0}',4,1,NULL,'terminal','c'),
+          ('one','assistant','Answer',5,1,NULL,NULL,NULL);
+    "#).unwrap();
+    let home = store(&root).unwrap();
+    let rows = entries(Agent::Hermes, &root, &home).unwrap().0;
+    verify_terminal_preview(load(Agent::Hermes, &root, &home, &rows[0], None).unwrap().0);
+}
+
+#[test]
+fn regional_tool_search_and_deferred_calls_show_only_saved_tool_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(
+        root,
+        "projects/work/one.jsonl",
+        r#"{"sessionId":"one","type":"message","role":"user","content":"Question"}
+{"sessionId":"one","type":"function_call","callId":"a","name":"ToolSearch","arguments":{"tool_names":["ImageGen","invalid label"]}}
+{"sessionId":"one","type":"function_call_result","callId":"a","status":"completed","output":{"type":"text","text":"omit-raw-result"}}
+{"sessionId":"one","type":"function_call","callId":"b","name":"DeferExecuteTool","arguments":{"toolName":"ImageGen","params":{"prompt":"omit-raw-parameters"}}}
+{"sessionId":"one","type":"function_call_result","callId":"b","status":"completed"}
+{"sessionId":"one","type":"message","role":"assistant","content":"Answer"}
+"#,
+    );
+    let home = store(root).unwrap();
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let rows = entries(agent, root, &home).unwrap().0;
+        let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+        let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+        let steps = view[1]["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["detail"], "ImageGen");
+        assert_eq!(steps[2]["detail"], "ImageGen");
+        assert!(!view.to_string().contains("omit-raw"));
+    }
 }
 
 #[test]

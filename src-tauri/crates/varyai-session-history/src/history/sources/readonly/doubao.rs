@@ -287,7 +287,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
         }
         if value["role"] == "tool" {
             let id = value["tool_call_id"].as_str();
-            steps.result(id, value["is_error"] == true);
+            steps.shell_result(id, value["is_error"] == true, &value["content"]);
             if !preview
                 && id.and_then(|id| generated_calls.remove(id)) == Some(true)
                 && matches!(value["is_error"], Value::Null | Value::Bool(false))
@@ -354,7 +354,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
                             .or_insert(call["function"]["name"] == "image_gen");
                     }
                 }
-                steps.call(
+                steps.shell_call(
                     call["id"].as_str(),
                     call["function"]["name"].as_str(),
                     &call["function"]["arguments"],

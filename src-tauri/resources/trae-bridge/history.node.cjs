@@ -5,6 +5,59 @@ const { createHistory } = require("./history.cjs");
 const id = "683cf837cfaa001122334455";
 const other = "683cf837cfaa001122334456";
 
+test("projects only explicit RunCommand fields from visible assistant plan items", async () => {
+  const terminal = (name, command, extra = {}) => ({
+    type: "plan_item",
+    plan_item: {
+      ...extra,
+      tool_call_info: {
+        name,
+        params: { command, unrelated: "omit-private" },
+        result: {
+          output: "fixture output",
+          exit_code: 2,
+          internal: "omit-private",
+        },
+      },
+    },
+  });
+  const history = createHistory({
+    getClient: async () => ({
+      request: async () => ({
+        code: 0,
+        data: {
+          items: [
+            {
+              role: "assistant",
+              chat_session_id: id,
+              content: {
+                messages: [
+                  terminal("RunCommand", "printf fixture"),
+                  terminal("RunCommand", "omit-hidden", { hide: true }),
+                  terminal("mcp__foreign__RunCommand", "omit-foreign"),
+                  terminal("RunCommand", { text: "omit-object" }),
+                ],
+              },
+            },
+            {
+              role: "assistant",
+              chat_session_id: other,
+              content: {
+                messages: [terminal("RunCommand", "omit-other-session")],
+              },
+            },
+          ],
+        },
+      }),
+    }),
+  });
+  const result = await history.messages(id);
+  assert.deepEqual(result.messages[0].commands, [
+    { command: "printf fixture", output: "fixture output", status: "failed" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /omit-/);
+});
+
 test("reads historical model metadata from older pages without borrowing a model from another message body or session", async () => {
   const requests = [];
   const history = createHistory({
@@ -493,8 +546,14 @@ test("resolve only a visible user TOS image once through the native signed map",
   });
   const rows = (await history.messages(id)).messages;
   assert.equal(rows[0].imageUrls.length, 1);
-  assert.ok(rows[0].imageUrls[0] === "data:image/png;base64," + largePng.toString("base64"));
-  assert.deepEqual(rows.slice(1).map((x) => x.imageUrls), [[""], [""]]);
+  assert.ok(
+    rows[0].imageUrls[0] ===
+      "data:image/png;base64," + largePng.toString("base64"),
+  );
+  assert.deepEqual(
+    rows.slice(1).map((x) => x.imageUrls),
+    [[""], [""]],
+  );
   assert.equal(calls, 1);
   signed = "https://p16-copilot-sign-sg.traecdn.ai.invalid.example/bad";
   assert.deepEqual((await history.messages(id)).messages[0].imageUrls, [""]);

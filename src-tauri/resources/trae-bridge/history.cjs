@@ -155,6 +155,50 @@ function createHistory(manager) {
     }
     return textParts(value, images);
   };
+  const terminalSteps = (value, budget) => {
+    const envelope = metadata(value);
+    if (!Array.isArray(envelope?.messages)) return [];
+    const commands = [];
+    for (const entry of envelope.messages.slice(0, 100)) {
+      const plan = entry?.plan_item;
+      if (
+        entry?.type !== "plan_item" ||
+        entry.hide ||
+        entry.thought ||
+        plan?.hide
+      )
+        continue;
+      const tool = plan?.tool_call_info;
+      const command = tool?.params?.command;
+      if (
+        tool?.name !== "RunCommand" ||
+        typeof command !== "string" ||
+        !command.trim() ||
+        command.length > budget
+      )
+        continue;
+      budget -= command.length;
+      const result = tool.result;
+      const output =
+        typeof result?.output === "string" && result.output.length <= budget
+          ? result.output
+          : undefined;
+      budget -= output?.length ?? 0;
+      const status = Number.isInteger(result?.exit_code)
+        ? result.exit_code === 0
+          ? "completed"
+          : "failed"
+        : ["completed", "failed", "error"].includes(result?.status)
+          ? result.status
+          : undefined;
+      commands.push({
+        command,
+        ...(output !== undefined ? { output } : {}),
+        ...(status ? { status } : {}),
+      });
+    }
+    return commands;
+  };
   const sessionPage = async (project, sessions) => {
     let pageToken;
     for (let page = 0; page < 4; page++) {
@@ -335,6 +379,7 @@ function createHistory(manager) {
       let pageToken,
         complete = false;
       let remaining = 256 * 1024;
+      let commandBudget = 128 * 1024;
       let downloads = 8;
       // Share a deadline across all uploads so a slow CDN cannot stall the transcript.
       let mediaSignal;
@@ -386,11 +431,7 @@ function createHistory(manager) {
               continue;
             }
             let url = image.url || "";
-            if (
-              image.key &&
-              row.role === "user" &&
-              downloads > 0
-            ) {
+            if (image.key && row.role === "user" && downloads > 0) {
               downloads--;
               const signal = (mediaSignal ??= AbortSignal.timeout(3500));
               if (signal.aborted) {
@@ -416,13 +457,20 @@ function createHistory(manager) {
               url = "";
             imageUrls.push(url);
           }
-          if (body || imageUrls.length || pasteFiles.length)
+          const commands =
+            row.role === "assistant"
+              ? terminalSteps(row.content, commandBudget)
+              : [];
+          for (const step of commands)
+            commandBudget -= step.command.length + (step.output?.length ?? 0);
+          if (body || imageUrls.length || pasteFiles.length || commands.length)
             items.push({
               role: row.role,
               text: body,
               time: millis(row.created_at),
               ...(imageUrls.length ? { imageUrls } : {}),
               ...(pasteFiles.length ? { pasteFiles } : {}),
+              ...(commands.length ? { commands } : {}),
             });
         }
         messages.unshift(...items);

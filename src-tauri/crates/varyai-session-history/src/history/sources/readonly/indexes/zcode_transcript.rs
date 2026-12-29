@@ -96,15 +96,28 @@ pub(super) fn load(
                 'file_path',substr(json_extract(p.data,'$.state.input.file_path'),1,4096),
                 'path',substr(json_extract(p.data,'$.state.input.path'),1,4096),
                 'name',substr(json_extract(p.data,'$.state.input.name'),1,101),
-                'pattern',substr(json_extract(p.data,'$.state.input.pattern'),1,181)) END
+                'pattern',substr(json_extract(p.data,'$.state.input.pattern'),1,181)) END,
+        CASE WHEN {visible} AND json_extract(p.data,'$.type')='tool'
+            AND json_type(p.data,'$.state.input.command')='text'
+            AND length(CAST(json_extract(p.data,'$.state.input.command') AS BLOB))<=?3
+            THEN json_extract(p.data,'$.state.input.command') END,
+        CASE WHEN {visible} AND json_extract(p.data,'$.type')='tool'
+            AND json_type(p.data,'$.state.output')='text'
+            AND length(CAST(json_extract(p.data,'$.state.output') AS BLOB))<=?3
+            THEN json_extract(p.data,'$.state.output') END
         FROM session s LEFT JOIN message m ON m.session_id=s.id
         LEFT JOIN part p ON p.session_id=s.id AND p.message_id=m.id
         WHERE s.id=?1 {active} ORDER BY {message_order}m.time_created,m.id,{part_order}p.time_created,p.id LIMIT ?2");
     let mut stmt = conn.prepare(&query).map_err(|_| UNSUPPORTED)?;
     let mut rows = stmt
-        .query(params![task, MAX_RECORDS + 1])
+        .query(params![
+            task,
+            MAX_RECORDS + 1,
+            varyai_backend::services::tool_risk::sanitize::MAX_SOURCE_BYTES
+        ])
         .map_err(|_| UNSUPPORTED)?;
     let mut remaining = MAX_BYTES;
+    let mut preview_budget = MAX_BYTES;
     let mut steps = steps::Steps::default();
     let mut previous = None;
     let mut at_revert = false;
@@ -157,11 +170,24 @@ pub(super) fn load(
         let field = |i: usize| row.get::<_, String>(i).unwrap_or_default();
         match field(12).as_str() {
             "reasoning" => steps.thinking(),
-            "tool" => steps.tool_status(
-                &field(13),
-                &field(14),
-                &serde_json::from_str(&field(16)).unwrap_or_default(),
-            ),
+            "tool" => {
+                let name = field(13);
+                let input = serde_json::from_str(&field(16)).unwrap_or_default();
+                let mut text = |i| {
+                    let text = row.get_ref(i).ok()?.as_str().ok()?;
+                    preview_budget = preview_budget.checked_sub(text.len())?;
+                    Some(text)
+                };
+                let (command, output) = if steps::is_shell(&name) {
+                    (
+                        text(17).and_then(crate::history::command_preview::command),
+                        text(18).and_then(crate::history::command_preview::output),
+                    )
+                } else {
+                    (None, None)
+                };
+                steps.tool_status_with_preview(&name, &field(14), &input, command, output);
+            }
             "text" if field(15) == "tool-calls" && steps.progress(text) => {
                 remaining = remaining
                     .checked_sub(text.len())

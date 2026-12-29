@@ -24,7 +24,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   BookOpen,
-  Brain,
   FilePenLine,
   ImageIcon,
   Search,
@@ -212,6 +211,7 @@ function activityKind(name: string) {
     case "shell":
     case "terminal":
     case "exec_command":
+    case "exec":
     case "run_command":
     case "run_shell_command":
     case "command_execution":
@@ -244,6 +244,8 @@ function activityKind(name: string) {
     case "grep":
     case "search":
     case "web_search":
+    case "toolsearch":
+    case "tool_search":
       return activityKinds.search;
     case "skill":
       return activityKinds.skill;
@@ -265,7 +267,8 @@ function ActivityGroup({
 }) {
   const { t, i18n } = useTranslation();
   const elapsed = items.find((item) => item.step?.kind === "elapsed")?.step;
-  const entries: (TranscriptItem & { detail?: string })[] = [];
+  const entries: (TranscriptItem & { detail?: string; command?: string })[] =
+    [];
   const pending = new Map<number, number>();
   for (const item of items) {
     const step = item.step;
@@ -284,7 +287,7 @@ function ActivityGroup({
         call.name === step.name &&
         call.callIndex === step.callIndex
       ) {
-        entries[slot] = { ...item, detail: call.detail };
+        entries[slot] = { ...item, detail: call.detail, command: call.command };
         if (step.callIndex !== undefined) pending.delete(step.callIndex);
         continue;
       }
@@ -292,6 +295,7 @@ function ActivityGroup({
     entries.push({
       ...item,
       detail: step?.kind === "toolCall" ? step.detail : undefined,
+      command: step?.kind === "toolCall" ? step.command : undefined,
     });
   }
   const activity = new Set(
@@ -329,7 +333,7 @@ function ActivityGroup({
         <ChevronDown size={14} className="history-steps-chevron" aria-hidden />
       </summary>
       <div className="history-activity-list">
-        {entries.map(({ step, text, detail }, n) => {
+        {entries.map(({ step, text, detail, command }, n) => {
           if (!step)
             return (
               <pre key={n}>
@@ -340,40 +344,54 @@ function ActivityGroup({
           const kind = tool ? activityKind(step.name) : undefined;
           if (tool) {
             const Icon = kind?.icon ?? Wrench;
+            const output = step.kind === "toolResult" ? step.output : undefined;
+            const outcome =
+              step.kind === "toolResult" && step.failed ? "failed" : undefined;
+            const status = t(
+              step.kind !== "toolResult"
+                ? "sessionHistory.stepStatusUnknown"
+                : step.failed
+                  ? "sessionHistory.stepStatusFailed"
+                  : "sessionHistory.stepStatusCompleted",
+            );
+            const caption = (
+              <>
+                <Icon size={15} aria-hidden />
+                <span className="history-operation-caption">
+                  <span>
+                    {kind
+                      ? t(kind.label)
+                      : step.name || t("sessionHistory.stepTool")}
+                  </span>
+                  <span className="history-operation-detail">
+                    {detail ? (
+                      <HistoryHighlight text={detail} term={term} />
+                    ) : (
+                      status
+                    )}
+                  </span>
+                </span>
+              </>
+            );
+            if (!detail && !command && !output) {
+              return (
+                <div
+                  className="history-step-entry history-operation"
+                  key={n}
+                  data-outcome={outcome}
+                >
+                  <div className="history-operation-static">{caption}</div>
+                </div>
+              );
+            }
             return (
               <details
                 key={n}
                 className="history-step-entry history-operation"
-                data-outcome={
-                  step.kind === "toolResult" && step.failed
-                    ? "failed"
-                    : undefined
-                }
+                data-outcome={outcome}
               >
                 <summary>
-                  <Icon size={15} aria-hidden />
-                  <span className="history-operation-caption">
-                    <span>
-                      {kind
-                        ? t(kind.label)
-                        : step.name || t("sessionHistory.stepTool")}
-                    </span>
-                    {detail ? (
-                      <span className="history-operation-detail">
-                        <HistoryHighlight text={detail} term={term} />
-                      </span>
-                    ) : (
-                      <span className="history-operation-detail">
-                        {step.kind === "toolResult"
-                          ? t(
-                              step.failed
-                                ? "sessionHistory.stepStatusFailed"
-                                : "sessionHistory.stepStatusCompleted",
-                            )
-                          : t("sessionHistory.stepStatusUnknown")}
-                      </span>
-                    )}
-                  </span>
+                  {caption}
                   <ChevronDown
                     size={13}
                     className="history-operation-chevron"
@@ -381,13 +399,23 @@ function ActivityGroup({
                   />
                 </summary>
                 <div className="history-operation-body">
-                  <div className="history-operation-full-detail">
-                    {detail ? (
+                  {detail && (
+                    <div className="history-operation-full-detail">
                       <HistoryHighlight text={detail} term={term} />
-                    ) : (
-                      t("sessionHistory.stepDetailUnavailable")
-                    )}
-                  </div>
+                    </div>
+                  )}
+                  {command && (
+                    <>
+                      <span>{t("sessionHistory.stepCommandInput")}</span>
+                      <pre className="history-command-preview">{command}</pre>
+                    </>
+                  )}
+                  {output && (
+                    <>
+                      <span>{t("sessionHistory.stepCommandOutput")}</span>
+                      <pre className="history-command-preview">{output}</pre>
+                    </>
+                  )}
                   <HistoryHighlight text={text} term={term} />
                 </div>
               </details>
@@ -396,18 +424,11 @@ function ActivityGroup({
           return (
             <div className="history-step-entry" key={n}>
               <div className="history-step-label">
-                {step.kind === "thinking" ? (
-                  <Brain size={15} aria-hidden />
-                ) : step.kind === "fileRead" ? (
+                {step.kind === "fileRead" ? (
                   <BookOpen size={15} aria-hidden />
                 ) : null}
                 <HistoryHighlight text={text} term={term} />
               </div>
-              {step.kind === "thinking" && (
-                <small className="history-thinking-note">
-                  {t("sessionHistory.thinkingDetailUnavailable")}
-                </small>
-              )}
               {step.kind === "fileRead" && (
                 <div className="history-file-read">
                   <HistoryHighlight text={step.file} term={term} />
@@ -467,8 +488,10 @@ function Turn({
   }
   for (const m of messages) {
     if (m.role === "assistant" && m.steps?.length) {
-      for (const step of m.steps)
+      for (const step of m.steps) {
+        if (step.kind === "thinking") continue;
         append({ role: "assistant", step, text: stepLabel(step), images: 0 });
+      }
       if (!m.text.trim() && !m.images) continue;
     }
     append(m);

@@ -8,6 +8,7 @@ mod codex_list_tests;
 mod codex_pages;
 #[cfg(test)]
 mod codex_review_tests;
+mod command_preview;
 pub(crate) mod compression;
 mod desktop;
 pub mod doubao_account;
@@ -177,12 +178,16 @@ enum HistoryStep {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
         #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
         call_index: Option<usize>,
     },
     ToolResult {
         name: String,
         failed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
         #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
         call_index: Option<usize>,
     },
@@ -1016,7 +1021,7 @@ fn transcript_page_end(turns: &[Turn], offset: usize) -> usize {
 
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
-    let s = snapshot(&store(&grant.root)?, &grant, &r)?;
+    let mut s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = transcript_page_end(&s.parsed.turns, offset);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
@@ -1072,6 +1077,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     } else {
         Vec::new()
     };
+    command_preview::project_legacy(&mut s.parsed.turns);
     let messages = images::messages_with_assistant_roots(
         s.parsed
             .turns

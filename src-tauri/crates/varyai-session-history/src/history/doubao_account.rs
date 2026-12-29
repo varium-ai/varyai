@@ -266,6 +266,18 @@ where
                     name,
                     call_index,
                     detail: None,
+                    command: None,
+                },
+                HistoryStep::ToolResult {
+                    name,
+                    failed,
+                    call_index,
+                    ..
+                } => HistoryStep::ToolResult {
+                    name,
+                    failed,
+                    call_index,
+                    output: None,
                 },
                 other => other,
             })

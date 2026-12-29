@@ -137,29 +137,23 @@ it.each(inventory)(
     const groups = view.container.querySelectorAll<HTMLDetailsElement>(
       "details.history-steps",
     );
-    expect(groups).toHaveLength(2);
+    expect(groups).toHaveLength(1);
     expect(groups[0].open).toBe(false);
-    expect(groups[0].querySelectorAll(".history-step-entry")).toHaveLength(2);
+    expect(groups[0].querySelectorAll(".history-step-entry")).toHaveLength(1);
     expect(
       view.container.querySelector(".history-image-unavailable"),
     ).toBeVisible();
     const summary = groups[0].querySelector("summary")!;
     fireEvent.click(summary);
     expect(groups[0].open).toBe(true);
-    expect(groups[0]).toHaveTextContent("Thinking");
-    expect(groups[0]).toHaveTextContent("No thinking details available");
+    expect(groups[0]).not.toHaveTextContent("No thinking details available");
     expect(groups[0]).toHaveTextContent("Read");
-    expect(groups[0]).toHaveTextContent("failed");
-    const operation = groups[0].querySelector<HTMLDetailsElement>(
-      "details.history-operation",
-    )!;
-    expect(operation.open).toBe(false);
-    fireEvent.click(operation.querySelector("summary")!);
-    expect(operation.open).toBe(true);
+    expect(groups[0]).toHaveTextContent("Failed");
     expect(
-      operation.querySelector(".history-operation-body"),
-    ).toHaveTextContent("No additional details available");
-    expect(groups[1].open).toBe(false);
+      groups[0].querySelector(".history-operation-static"),
+    ).toHaveTextContent("Read");
+    expect(groups[0].querySelector("details.history-operation")).toBeNull();
+    expect(groups[0]).not.toHaveTextContent("No additional details available");
     fireEvent.click(summary);
     expect(groups[0].open).toBe(false);
   },
@@ -747,7 +741,7 @@ it.each([true, false])(
           role: "assistant",
           text: "Desktop reply",
           images: 0,
-          steps: [{ kind: "thinking" }],
+          steps: [{ kind: "progress", text: "Checking the image" }],
         },
       ],
     });
@@ -845,6 +839,131 @@ it("shows a concise activity summary and opens a tool's recorded detail", async 
   expect(screen.getByText("Final answer")).toBeVisible();
 });
 
+it("shows WorkBuddy AI discovery and deferred tool names without empty disclosures", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      {
+        role: "assistant",
+        text: "Image delivered",
+        images: 0,
+        steps: [
+          { kind: "thinking" },
+          {
+            kind: "toolCall",
+            name: "ToolSearch",
+            detail: "ImageGen",
+            callIndex: 0,
+          },
+          {
+            kind: "toolResult",
+            name: "ToolSearch",
+            failed: false,
+            callIndex: 0,
+          },
+          {
+            kind: "toolCall",
+            name: "DeferExecuteTool",
+            detail: "ImageGen",
+            callIndex: 1,
+          },
+          {
+            kind: "toolResult",
+            name: "DeferExecuteTool",
+            failed: false,
+            callIndex: 1,
+          },
+          { kind: "toolResult", name: "UnknownTool", failed: false },
+        ],
+      },
+    ],
+  });
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const view = mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("workbuddy-ai")}
+        stores={[access("workbuddy-ai")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText("Image delivered")).toBeVisible();
+  const group = view.container.querySelector(".history-steps")!;
+  fireEvent.click(group.querySelector("summary")!);
+  const recorded = group.querySelectorAll("details.history-operation");
+  expect(recorded).toHaveLength(2);
+  for (const operation of recorded) {
+    fireEvent.click(operation.querySelector("summary")!);
+    expect(
+      operation.querySelector(".history-operation-body"),
+    ).toHaveTextContent("ImageGen");
+  }
+  expect(group.querySelector(".history-operation-static")).toHaveTextContent(
+    "UnknownTool",
+  );
+  expect(group).not.toHaveTextContent("No additional details available");
+  expect(group).not.toHaveTextContent("No thinking details available");
+});
+
+it.each(["t3code", "kimi"] as const)(
+  "shows saved command details for %s when its operation is expanded",
+  async (agent) => {
+    const name = agent === "t3code" ? "command_execution" : "Bash";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          role: "assistant",
+          text: "Final answer",
+          images: 0,
+          steps: [
+            { kind: "toolCall", name, callIndex: 0, command: "printf fixture" },
+            { kind: "toolCall", name, callIndex: 1 },
+            { kind: "toolResult", name, callIndex: 1, failed: false },
+            {
+              kind: "toolResult",
+              name,
+              callIndex: 0,
+              failed: true,
+              output: "first line\n<redacted>",
+            },
+          ],
+        },
+      ],
+    });
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    const view = mount(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTranscript
+          row={row(agent)}
+          stores={[access(agent)]}
+          trashBusy={false}
+          onTrash={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText("Final answer")).toBeVisible();
+    fireEvent.click(view.container.querySelector(".history-steps > summary")!);
+    const [first, second] =
+      view.container.querySelectorAll(".history-operation");
+    expect(first).toHaveAttribute("data-outcome", "failed");
+    fireEvent.click(first.querySelector("summary")!);
+    expect(first.querySelectorAll("pre")[0].textContent).toBe("printf fixture");
+    expect(first.querySelectorAll("pre")[1].textContent).toBe(
+      "first line\n<redacted>",
+    );
+    expect(second).toHaveTextContent("Completed");
+    expect(second.querySelector("summary")).toBeNull();
+    expect(second.querySelector("pre")).toBeNull();
+  },
+);
+
 it("shows each concurrent Kimi media read once, including its outcome", async () => {
   vi.mocked(nativeHistoryApi.read).mockResolvedValue({
     ...detail,
@@ -877,8 +996,8 @@ it("shows each concurrent Kimi media read once, including its outcome", async ()
   await screen.findByText("Answer");
   const operations = view.container.querySelectorAll(".history-step-entry");
   expect(operations).toHaveLength(2);
-  expect(operations[0]).toHaveTextContent("sessionHistory.stepFailed");
-  expect(operations[1]).toHaveTextContent("sessionHistory.stepCompleted");
+  expect(operations[0]).toHaveTextContent("sessionHistory.stepStatusFailed");
+  expect(operations[1]).toHaveTextContent("sessionHistory.stepStatusCompleted");
 });
 
 it("renders a timed Doubao file operation and keeps the answer visible", async () => {
