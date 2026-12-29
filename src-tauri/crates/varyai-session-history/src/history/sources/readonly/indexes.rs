@@ -1034,6 +1034,7 @@ pub(super) fn load(
         None
     };
     let hermes_query;
+    let mut hermes_steps = steps::Steps::default();
     let query = match agent {
         Agent::Hermes => {
             let columns = schema(&db.conn, "messages")?;
@@ -1050,11 +1051,18 @@ pub(super) fn load(
                         FROM sessions s WHERE s.id=?1 {parent}"), [&file.id], |r| r.get(0),
                 ).ok()
             };
+            let tool_calls = if columns.contains("tool_calls") {
+                "CASE WHEN length(CAST(tool_calls AS BLOB))<=262144 THEN tool_calls END"
+            } else { "NULL" };
+            let tool_columns = columns.contains("tool_call_id") && columns.contains("tool_name");
+            let tools = if tool_columns { "OR (role='tool' AND tool_name='terminal')" } else { "" };
+            let tool_id = if tool_columns { "tool_call_id" } else { "NULL" };
             hermes_query = format!("SELECT role,
+                CASE WHEN role='tool' THEN CASE WHEN length(CAST(content AS BLOB))<=262144 THEN content END ELSE
                 CASE WHEN substr(ltrim(content),1,1)='[' AND length(content)<={MAX_BYTES}
-                     THEN content ELSE substr(content,1,65536) END,
-                CAST({time} AS TEXT) FROM messages
-                WHERE session_id=?1 AND role IN ('user','assistant'){active} ORDER BY {time},rowid LIMIT 4096");
+                     THEN content ELSE substr(content,1,65536) END END,
+                CAST({time} AS TEXT), NULL, {tool_calls}, {tool_id} FROM messages
+                WHERE session_id=?1 AND (role IN ('user','assistant') {tools}){active} ORDER BY {time},rowid LIMIT 4096");
             Some(hermes_query.as_str())
         }
         Agent::T3code if activity.is_some() => Some(t3_steps::MESSAGES),
@@ -1095,6 +1103,36 @@ pub(super) fn load(
                 let text: Option<String> = row.get(1).map_err(|_| UNSUPPORTED)?;
                 let at: Option<String> = row.get(2).map_err(|_| UNSUPPORTED)?;
                 let text = text.unwrap_or_default();
+                if agent == Agent::Hermes {
+                    if role == "user" {
+                        hermes_steps.finish(&mut parsed);
+                    } else if role == "assistant" {
+                        let raw = row.get::<_, Option<String>>(4).ok().flatten();
+                        if let Some(calls) =
+                            raw.as_deref().and_then(|s| serde_json::from_str(s).ok())
+                        {
+                            files::hermes_calls(&mut hermes_steps, &calls);
+                        }
+                    } else if role == "tool" {
+                        let id = row.get::<_, Option<String>>(5).ok().flatten();
+                        let body = serde_json::from_str::<Value>(&text).ok();
+                        let failed = body.as_ref().is_some_and(|v| {
+                            v["exit_code"].as_i64().is_some_and(|code| code != 0)
+                                || v["success"] == false
+                        });
+                        let output = body
+                            .as_ref()
+                            .and_then(|v| v["output"].as_str())
+                            .unwrap_or(&text);
+                        hermes_steps.terminal_result(
+                            "terminal",
+                            id.as_deref(),
+                            failed,
+                            &Value::String(output.into()),
+                        );
+                        continue;
+                    }
+                }
                 let attachments: Option<String> = if row.as_ref().column_count() > 3 {
                     row.get(3).map_err(|_| UNSUPPORTED)?
                 } else {
@@ -1120,7 +1158,9 @@ pub(super) fn load(
                             .as_array()
                             .is_some_and(|a| a.iter().any(native::is_image_block))
                         {
+                            let before = parsed.turns.len();
                             files::message(&mut parsed, Some(&role), &parts, Some(&at));
+                            hermes_steps.attach(parsed.turns.get_mut(before));
                             continue;
                         }
                     }
@@ -1140,6 +1180,9 @@ pub(super) fn load(
                     if let Some(activity) = &mut activity {
                         activity.project(&mut parsed, row, turn);
                     } else {
+                        if agent == Agent::Hermes {
+                            hermes_steps.attach(Some(&mut turn));
+                        }
                         parsed.turns.push(turn);
                     }
                 }
@@ -1148,6 +1191,12 @@ pub(super) fn load(
     }
     if let Some(activity) = activity {
         activity.finish(&mut parsed, &mut hash)?;
+    }
+    if agent == Agent::Hermes {
+        hermes_steps.finish(&mut parsed);
+        for turn in &parsed.turns {
+            hash.update(serde_json::to_vec(&turn.steps).map_err(|_| FAILED)?);
+        }
     }
     Ok((parsed, format!("{:x}", hash.finalize())))
 }
@@ -1274,6 +1323,7 @@ fn openclaw_messages(
     let mut prompts = 0;
     let mut invalid_messages = 0;
     let mut count = 0;
+    let mut command_steps = steps::Steps::default();
     while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
         use rusqlite::types::ValueRef;
         count += 1;
@@ -1318,10 +1368,11 @@ fn openclaw_messages(
         // Only the last active reset defines the client-visible history window.
         let position = (parsed.turns.len(), prompts, invalid_messages);
         if event["type"] == "reset" {
+            command_steps.finish(parsed);
             let kept = &event["firstKeptEntryId"];
             let retained = kept.as_str().and_then(|id| positions.get(id).copied());
             resolved_window = kept.is_null() || retained.is_some();
-            first_visible = retained.unwrap_or(position);
+            first_visible = retained.unwrap_or((parsed.turns.len(), prompts, invalid_messages));
         }
         if let Some(id) = event["id"].as_str() {
             positions.entry(id.to_owned()).or_insert(position);
@@ -1335,12 +1386,21 @@ fn openclaw_messages(
         let at: String = row.get(2).map_err(|_| UNSUPPORTED)?;
         let role = msg["role"].as_str();
         match role {
-            Some("user") => prompts += 1,
+            Some("user") => {
+                command_steps.finish(parsed);
+                prompts += 1;
+            }
             None | Some("") => invalid_messages += 1,
             _ => (),
         }
+        if billing.is_none() {
+            files::openclaw_steps(&mut command_steps, msg);
+        }
+        let before = parsed.turns.len();
         files::message(parsed, role, &msg["content"], Some(&at));
+        command_steps.attach(parsed.turns.get_mut(before));
     }
+    command_steps.finish(parsed);
     let (first_turn, skipped_prompts, skipped_invalid) = first_visible;
     parsed.native_prompt_count = (resolved_window && invalid_messages == skipped_invalid)
         .then_some(prompts - skipped_prompts);

@@ -32,12 +32,12 @@ struct NativeMessage {
     svg_outputs: Vec<PathBuf>,
 }
 
-fn chat_svg(home: &Path, path: &Path, remaining: &mut usize) -> Option<String> {
+fn chat_svg(home: &Path, path: &Path) -> Option<String> {
     let relative = path.strip_prefix(home.join("DoubaoWork/chats")).ok()?;
     if relative.components().count() != 3 || !path.extension()?.eq_ignore_ascii_case("svg") {
         return None;
     }
-    images::Attachment::Project(path.to_owned()).resolve(&[], Some(home), remaining)
+    images::Attachment::Project(path.to_owned()).resolve(&[], Some(home))
 }
 
 #[derive(Deserialize)]
@@ -114,7 +114,7 @@ fn project_with_roots(
         cursor,
         local_roots,
         &media::Receipts::default(),
-        |_, _| std::future::ready(None),
+        |_| std::future::ready(None),
     ))
 }
 
@@ -123,7 +123,7 @@ async fn project_with_media<F>(
     cursor: Option<&str>,
     local_roots: &[PathBuf],
     receipts: &media::Receipts,
-    mut download: impl FnMut(url::Url, usize) -> F,
+    mut download: impl FnMut(url::Url) -> F,
 ) -> Result<DesktopPage>
 where
     F: std::future::Future<Output = Option<String>>,
@@ -183,7 +183,6 @@ where
         );
         return Err(ACCOUNT_ERROR);
     }
-    let mut remaining_image_bytes = 24 * 1024 * 1024usize;
     let mut local_resolved = 0usize;
     let mut local_rejected: Vec<&'static str> = Vec::new();
     let mut remaining_downloads = media::DOWNLOAD_LIMIT;
@@ -193,13 +192,12 @@ where
         let mut valid = Vec::new();
         if assistant && message.svg_outputs.len() == 1 {
             let home = varyai_backend::config::get_home_dir();
-            if let Some(url) = chat_svg(&home, &message.svg_outputs[0], &mut remaining_image_bytes)
-            {
+            if let Some(url) = chat_svg(&home, &message.svg_outputs[0]) {
                 valid.push(url);
             }
         }
         for url in message.image_urls {
-            if let Some(url) = images::preview_url(&url, assistant, &mut remaining_image_bytes) {
+            if let Some(url) = images::preview_url(&url, assistant) {
                 valid.push(url);
             }
         }
@@ -216,18 +214,12 @@ where
                 }
                 continue;
             }
-            let resolved = images::local_image(path, local_roots, &mut remaining_image_bytes);
+            let resolved = images::local_image(path, local_roots);
             #[cfg(target_os = "macos")]
             let resolved = resolved.or_else(|| {
                 let s = path.to_str()?;
                 (s.starts_with("/tmp/") || s.starts_with("/var/folders/"))
-                    .then(|| {
-                        images::local_image(
-                            Path::new(&format!("/private{s}")),
-                            local_roots,
-                            &mut remaining_image_bytes,
-                        )
-                    })
+                    .then(|| images::local_image(Path::new(&format!("/private{s}")), local_roots))
                     .flatten()
             });
             if let Some(data_url) = resolved {
@@ -235,13 +227,12 @@ where
                 valid.push(data_url);
                 continue;
             }
-            if !assistant && remaining_downloads > 0 && remaining_image_bytes > 32 {
+            if !assistant && remaining_downloads > 0 {
                 if let Some(link) = receipts.url(path) {
                     remaining_downloads -= 1;
-                    if let Some(data_url) =
-                        download(link, remaining_image_bytes).await.and_then(|url| {
-                            images::preview_url(&url, false, &mut remaining_image_bytes)
-                        })
+                    if let Some(data_url) = download(link)
+                        .await
+                        .and_then(|url| images::preview_url(&url, false))
                     {
                         valid.push(data_url);
                         continue;
@@ -260,7 +251,6 @@ where
                 images::MarkdownSource::DoubaoAccount { assistant },
                 None,
                 local_roots,
-                &mut remaining_image_bytes,
             );
             text = rewritten;
             images = images.saturating_add(urls.len());
@@ -276,6 +266,18 @@ where
                     name,
                     call_index,
                     detail: None,
+                    command: None,
+                },
+                HistoryStep::ToolResult {
+                    name,
+                    failed,
+                    call_index,
+                    ..
+                } => HistoryStep::ToolResult {
+                    name,
+                    failed,
+                    call_index,
+                    output: None,
                 },
                 other => other,
             })
@@ -467,16 +469,10 @@ async fn read_page(
     );
     let local_roots = images::assistant_roots(&image_roots, None);
     let mut media_client = None;
-    let page = project_with_media(
-        value,
-        cursor.as_deref(),
-        &local_roots,
-        &receipts,
-        |url, remaining| {
-            let client = media_client.get_or_insert_with(media::client).clone();
-            async move { media::download(client?, url, remaining).await }
-        },
-    )
+    let page = project_with_media(value, cursor.as_deref(), &local_roots, &receipts, |url| {
+        let client = media_client.get_or_insert_with(media::client).clone();
+        async move { media::download(client?, url).await }
+    })
     .await?;
     tauri::async_runtime::spawn_blocking(move || {
         if !db
@@ -570,7 +566,7 @@ mod tests {
             {"role":"user","text":"","images":2,"localImagePaths":[other,outside]}
         ]});
         let mut calls = Vec::new();
-        let page = project_with_media(data, None, &[clipboard], &links, |url, _| {
+        let page = project_with_media(data, None, &[clipboard], &links, |url| {
             calls.push(url);
             std::future::ready(Some("data:image/png;base64,iVBORw0KGgo=".into()))
         })
@@ -657,8 +653,7 @@ mod tests {
         let file = home.join("DoubaoWork/chats/2026-12-24/task/bird.svg");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "<svg><circle/></svg>").unwrap();
-        let mut budget = 4096;
-        assert!(chat_svg(&home, &file, &mut budget).is_some());
+        assert!(chat_svg(&home, &file).is_some());
         // Joining onto a verbatim Windows path would normalize away the parent component.
         let mut traversal = file.parent().unwrap().to_path_buf();
         for part in ["..", "task", "bird.svg"] {
@@ -670,8 +665,8 @@ mod tests {
         assert!(traversal
             .components()
             .any(|part| part == std::path::Component::ParentDir));
-        assert!(chat_svg(&home, &traversal, &mut budget).is_none());
-        assert!(chat_svg(&home.join("other"), &file, &mut budget).is_none());
+        assert!(chat_svg(&home, &traversal).is_none());
+        assert!(chat_svg(&home.join("other"), &file).is_none());
     }
 
     #[test]

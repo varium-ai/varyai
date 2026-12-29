@@ -7,9 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_IMAGE: usize = 4 * 1024 * 1024;
-const MAX_PAGE: usize = 24 * 1024 * 1024;
-
 // Keep references out of the serialized transcript. Resolve only the requested
 // page, after access checks, using the owning session's directory capability.
 #[derive(Clone, Debug)]
@@ -89,11 +86,7 @@ fn project_relative<'a>(path: &'a Path, cwd: &Path) -> Option<&'a Path> {
 }
 
 pub(super) fn project_svg_write(cwd: &Path, path: &str, content: &str) -> Option<Attachment> {
-    if content.is_empty()
-        || content.len() > MAX_IMAGE
-        || path.len() > 4096
-        || path.chars().any(char::is_control)
-    {
+    if content.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return None;
     }
     let relative = project_relative(Path::new(path), cwd)?;
@@ -157,16 +150,9 @@ fn raster_extension(mime: &str) -> Option<&'static str> {
 
 // ZCode names uploads with a generated prefix. Only an unambiguous match in
 // the selected task's own artifact directory can supply its data URL.
-fn zcode_upload(
-    root: &Path,
-    task: &str,
-    artifact: &str,
-    mime: &str,
-    size: u64,
-    remaining: &mut usize,
-) -> Option<String> {
+fn zcode_upload(root: &Path, task: &str, artifact: &str, mime: &str, size: u64) -> Option<String> {
     use super::sources::pi;
-    if !root.ends_with("v2") || size == 0 || size > MAX_IMAGE.min(*remaining) as u64 {
+    if !root.ends_with("v2") || size == 0 {
         return None;
     }
     let mut dir = store(root.parent()?).ok()?;
@@ -193,8 +179,9 @@ fn zcode_upload(
         return None;
     }
     let mut url = String::new();
-    file.take(size + 1).read_to_string(&mut url).ok()?;
-    *remaining = remaining.checked_sub(url.len())?;
+    file.take(size.checked_add(1)?)
+        .read_to_string(&mut url)
+        .ok()?;
     (url.len() as u64 == size
         && url.starts_with(&format!("data:{mime};base64,"))
         && native::valid_image(&url))
@@ -202,15 +189,7 @@ fn zcode_upload(
 }
 
 impl Attachment {
-    pub(super) fn resolve(
-        &self,
-        roots: &[PathBuf],
-        cwd: Option<&Path>,
-        remaining: &mut usize,
-    ) -> Option<String> {
-        if *remaining == 0 {
-            return None;
-        }
+    pub(super) fn resolve(&self, roots: &[PathBuf], cwd: Option<&Path>) -> Option<String> {
         let mut expected_mime = None;
         let mut expected_size = None;
         let (base, relative, integrity) = match self {
@@ -240,7 +219,7 @@ impl Attachment {
                 artifact,
                 mime,
                 size,
-            } => return zcode_upload(roots.first()?, task, artifact, mime, *size, remaining),
+            } => return zcode_upload(roots.first()?, task, artifact, mime, *size),
             Self::T3 { id, mime, size } => {
                 expected_mime = Some(mime.as_str());
                 expected_size = Some(*size);
@@ -310,34 +289,32 @@ impl Attachment {
         if !image_path(&relative) && !matches!(self, Self::DeepSeek { .. }) {
             return None;
         }
-        let mut file = scoped_file(base, &relative)?;
+        let file = scoped_file(base, &relative)?;
         let size = file.metadata().ok()?.len();
         if size == 0
-            || size > MAX_IMAGE.min(*remaining) as u64
             || expected_size.is_some_and(|n| n != size)
             || integrity.is_some_and(|(_, n)| n != size)
         {
             return None;
         }
         let mut bytes = Vec::new();
-        file.by_ref().take(size + 1).read_to_end(&mut bytes).ok()?;
-        *remaining = remaining.saturating_sub(bytes.len());
+        file.take(size.checked_add(1)?)
+            .read_to_end(&mut bytes)
+            .ok()?;
         if bytes.len() as u64 != size
             || integrity.is_some_and(|(hash, _)| super::digest(&bytes) != *hash)
         {
             return None;
         }
-        let url = if is_svg_extension(&relative) {
-            super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?)?
+        if is_svg_extension(&relative) {
+            super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?)
         } else {
             let mime = native::sniff_raster_mime(&bytes)?;
             if expected_mime.is_some_and(|expected| expected != mime) {
                 return None;
             }
-            format!("data:{mime};base64,{}", STANDARD.encode(&bytes))
-        };
-        *remaining = remaining.checked_sub(url.len().saturating_sub(bytes.len()))?;
-        Some(url)
+            Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))
+        }
     }
 }
 
@@ -494,16 +471,11 @@ fn attachment_roots(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(super) fn local_image(path: &Path, roots: &[PathBuf], remaining: &mut usize) -> Option<String> {
-    local_preview(path, roots, remaining, false)
+pub(super) fn local_image(path: &Path, roots: &[PathBuf]) -> Option<String> {
+    local_preview(path, roots, false)
 }
 
-fn local_preview(
-    path: &Path,
-    roots: &[PathBuf],
-    remaining: &mut usize,
-    assistant: bool,
-) -> Option<String> {
+fn local_preview(path: &Path, roots: &[PathBuf], assistant: bool) -> Option<String> {
     if !path.is_absolute() {
         return None;
     }
@@ -520,37 +492,23 @@ fn local_preview(
         let Ok(dir): Result<Dir, _> = store(root) else {
             continue;
         };
-        let mut file = dir.open(relative).ok()?;
+        let file = dir.open(relative).ok()?;
         let meta = file.metadata().ok()?;
-        let size = usize::try_from(meta.len()).ok()?;
-        if !meta.is_file() || size > MAX_IMAGE || size > *remaining {
+        let size = meta.len();
+        if !meta.is_file() {
             return None;
         }
         let mut bytes = Vec::new();
-        file.by_ref()
-            .take((MAX_IMAGE + 1) as u64)
+        file.take(size.checked_add(1)?)
             .read_to_end(&mut bytes)
             .ok()?;
-        if bytes.len() != size {
+        if bytes.len() as u64 != size {
             return None;
         }
         if assistant && is_svg_extension(path) {
-            let url = super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?)?;
-            *remaining = remaining.checked_sub(url.len())?;
-            return Some(url);
+            return super::svg::sanitize_visualize_svg(std::str::from_utf8(&bytes).ok()?);
         }
-        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
-        } else if bytes.starts_with(b"\xff\xd8\xff") {
-            "image/jpeg"
-        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-            "image/gif"
-        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            "image/webp"
-        } else {
-            return None;
-        };
-        *remaining -= size;
+        let mime = native::sniff_raster_mime(&bytes)?;
         return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
     }
     None
@@ -561,23 +519,18 @@ fn is_svg_extension(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
 }
 
-pub(super) fn preview_url(url: &str, assistant: bool, remaining: &mut usize) -> Option<String> {
-    if url.len() > *remaining {
-        return None;
-    }
-    let preview = if native::valid_image(url) {
-        url.to_owned()
+pub(super) fn preview_url(url: &str, assistant: bool) -> Option<String> {
+    if native::valid_image(url) {
+        Some(url.to_owned())
     } else if assistant {
         let cleaned = super::svg::sanitize_data_url(url)?;
         if !super::svg::valid_svg_data_url(&cleaned) {
             return None;
         }
-        cleaned
+        Some(cleaned)
     } else {
-        return None;
-    };
-    *remaining = remaining.checked_sub(preview.len())?;
-    Some(preview)
+        None
+    }
 }
 
 pub(super) fn is_raster_extension(path: &Path) -> bool {
@@ -707,7 +660,6 @@ pub(super) fn resolve_markdown_images(
     source: MarkdownSource,
     cwd: Option<&Path>,
     roots: &[PathBuf],
-    remaining: &mut usize,
 ) -> (String, Vec<String>) {
     let assistant = !matches!(source, MarkdownSource::DoubaoAccount { assistant: false });
     let encoded = matches!(source, MarkdownSource::DoubaoAccount { .. }) && text.contains("!&#91;");
@@ -774,7 +726,7 @@ pub(super) fn resolve_markdown_images(
 
         if encoded && inline_ticks == 0 && bytes[i] == b'!' {
             if let Some((dest, len)) = doubao_inline_image(&text[i..]) {
-                if let Some(url) = preview_url(dest, assistant, remaining) {
+                if let Some(url) = preview_url(dest, assistant) {
                     urls.push(url);
                     i += len;
                     at_line_start = false;
@@ -802,7 +754,7 @@ pub(super) fn resolve_markdown_images(
                 let dest_start = i + 2 + close_bracket_rel + 2;
                 let dest = &text[dest_start..dest_end_rel];
                 if dest.starts_with("data:image/") {
-                    if let Some(url) = preview_url(dest, true, remaining) {
+                    if let Some(url) = preview_url(dest, true) {
                         urls.push(url);
                         i = dest_end_rel + 1;
                         at_line_start = false;
@@ -815,18 +767,13 @@ pub(super) fn resolve_markdown_images(
                         cwd.map(|base| base.join(parsed))
                     };
                     if let Some(path) = candidate {
-                        let resolved = local_preview(&path, roots, remaining, true);
+                        let resolved = local_preview(&path, roots, true);
                         #[cfg(target_os = "macos")]
                         let resolved = resolved.or_else(|| {
                             let raw = path.to_str()?;
                             (raw.starts_with("/tmp/") || raw.starts_with("/var/folders/"))
                                 .then(|| {
-                                    local_preview(
-                                        Path::new(&format!("/private{raw}")),
-                                        roots,
-                                        remaining,
-                                        true,
-                                    )
+                                    local_preview(Path::new(&format!("/private{raw}")), roots, true)
                                 })
                                 .flatten()
                         });
@@ -852,13 +799,13 @@ pub(super) fn resolve_markdown_images(
         at_line_start = ch == '\n';
     }
     // Project links are fallbacks. Wait for explicit images anywhere in
-    // the reply before spending the page budget, then restore reference order.
+    // the reply before resolving links, then restore reference order.
     let mut inserted = 0;
     for (relative, index) in references {
         if inline_files.contains(&relative) {
             continue;
         }
-        if let Some(url) = Attachment::Project(relative).resolve(&[], cwd, remaining) {
+        if let Some(url) = Attachment::Project(relative).resolve(&[], cwd) {
             urls.insert(index + inserted, url);
             inserted += 1;
         }
@@ -898,7 +845,6 @@ pub(super) fn messages_with_assistant_roots(
     cwd: Option<&Path>,
     assistant_image_roots: &[PathBuf],
 ) -> Vec<Message> {
-    let mut remaining = MAX_PAGE;
     let mut presented = std::collections::HashSet::new();
     turns
         .map(|turn| {
@@ -923,7 +869,6 @@ pub(super) fn messages_with_assistant_roots(
                     MarkdownSource::Assistant,
                     cwd,
                     assistant_image_roots,
-                    &mut remaining,
                 );
                 if !resolved.is_empty() {
                     text = rewritten;
@@ -947,9 +892,9 @@ pub(super) fn messages_with_assistant_roots(
                         consumed.insert(index);
                         turn.images
                             .get(index)
-                            .and_then(|image| preview_url(image, allow_svg, &mut remaining))
+                            .and_then(|image| preview_url(image, allow_svg))
                     })
-                    .or_else(|| local_image(Path::new(path), roots, &mut remaining));
+                    .or_else(|| local_image(Path::new(path), roots));
                 if let Some(image) = image {
                     urls.push(image);
                 } else {
@@ -960,14 +905,14 @@ pub(super) fn messages_with_assistant_roots(
                 if consumed.contains(&index) {
                     continue;
                 }
-                if let Some(url) = preview_url(image, allow_svg, &mut remaining) {
+                if let Some(url) = preview_url(image, allow_svg) {
                     urls.push(url);
                 } else {
                     missing += 1;
                 }
             }
             for attachment in &turn.attachments {
-                if let Some(url) = attachment.resolve(roots, cwd, &mut remaining) {
+                if let Some(url) = attachment.resolve(roots, cwd) {
                     if allow_svg {
                         presented.insert(super::digest(url.as_bytes()));
                     }
@@ -979,10 +924,18 @@ pub(super) fn messages_with_assistant_roots(
             urls.extend(markdown_urls.into_iter().filter(|url| {
                 presented.is_empty() || !presented.contains(&super::digest(url.as_bytes()))
             }));
+            if let Some((end, _)) = text.char_indices().nth(65_536) {
+                // Keep complete SVG source for the renderer's isolated preview and code view.
+                let svg_crosses_boundary =
+                    allow_svg && text[end..].contains("</svg>") && text[..end].contains("<svg");
+                if !svg_crosses_boundary {
+                    text.truncate(end);
+                }
+            }
             Message {
                 steps: turn.steps,
                 role: turn.role,
-                text: text.chars().take(65536).collect(),
+                text,
                 images: urls.len() + missing,
                 image_urls: urls,
             }
@@ -1025,14 +978,9 @@ mod tests {
         let denied = messages(std::iter::once(turn()), &[]);
         assert_eq!(denied[0].images, 1);
         assert!(denied[0].image_urls.is_empty());
-        assert!(
-            local_image(&root.join("../fixture.png"), &[root.clone()], &mut {
-                MAX_PAGE
-            })
-            .is_none()
-        );
+        assert!(local_image(&root.join("../fixture.png"), std::slice::from_ref(&root)).is_none());
         std::fs::write(&image, b"not an image").unwrap();
-        assert!(local_image(&image, &[root], &mut { MAX_PAGE }).is_none());
+        assert!(local_image(&image, &[root]).is_none());
     }
 
     #[test]
@@ -1066,5 +1014,5 @@ fn attachment_symlinks_cannot_escape_the_granted_root() {
     std::fs::write(&outside, b"\x89PNG\r\n\x1a\nfixture").unwrap();
     let link = root.join("link.png");
     std::os::unix::fs::symlink(&outside, &link).unwrap();
-    assert!(local_image(&link, &[root], &mut { MAX_PAGE }).is_none());
+    assert!(local_image(&link, &[root]).is_none());
 }

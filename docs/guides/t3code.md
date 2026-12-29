@@ -31,6 +31,13 @@ This integration does not implement VaryAI's legacy per-provider configuration,
 MCP/Skills synchronization or profile bundles. Installation detection and
 version inspection do not launch or install any application.
 
+## Command details in history
+
+Open a conversation and expand a command in its activity list to see the command
+and recorded output from T3 Code's local thread database. Vary AI displays
+bounded, redacted text previews and keeps the recorded execution status visible
+when a detail is unavailable.
+
 ## Manual acceptance
 
 1. Quit T3 Code before changing its settings. To test an uninstalled VaryAI source

@@ -2,6 +2,7 @@ import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RoutingTrace } from "@/lib/api/routingTrace";
 import { RoutingPackets } from "@/components/routing/RoutingPackets";
+import { APP_IDS } from "@/config/appConfig";
 
 const request: RoutingTrace = {
   id: "synthetic-flight",
@@ -79,6 +80,57 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete (SVGElement.prototype as Partial<SVGPathElement>).getTotalLength;
   delete (SVGElement.prototype as Partial<SVGPathElement>).getPointAtLength;
+});
+
+it.each([...APP_IDS, "omp"])(
+  "signals one gateway crossing for %s despite polling, failover and return traffic",
+  (agent) => {
+    const arrival = vi.fn();
+    const row = { ...request, agent };
+    const props = { paths, active: true, onHubArrival: arrival };
+    const view = render(<RoutingPackets {...props} row={row} />);
+    frame(0);
+    frame(600);
+    expect(arrival).not.toHaveBeenCalled();
+    frame(120);
+    expect(arrival).toHaveBeenCalledOnce();
+    view.rerender(
+      <RoutingPackets
+        {...props}
+        row={{
+          ...row,
+          state: "completed",
+          steps: [
+            ...row.steps,
+            { kind: "rejected", atMs: 10, candidate: 0 },
+            { kind: "attempt", atMs: 12, candidate: 1 },
+            { kind: "completed", atMs: 50, candidate: 1 },
+          ],
+        }}
+      />,
+    );
+    finishFlights();
+    expect(arrival).toHaveBeenCalledOnce();
+  },
+);
+
+it("signals compact and fast requests but stays still on replay and reduced motion", () => {
+  const arrival = vi.fn();
+  const props = { paths, active: true, onHubArrival: arrival };
+  const view = render(<RoutingPackets {...props} row={request} compact />);
+  frame(0);
+  frame(420);
+  expect(arrival).toHaveBeenCalledOnce();
+  const fast = { ...request, id: "fast", state: "completed" as const };
+  view.rerender(<RoutingPackets {...props} row={fast} />);
+  finishFlights();
+  expect(arrival).toHaveBeenCalledTimes(2);
+  view.rerender(<RoutingPackets {...props} row={fast} replay />);
+  finishFlights();
+  reduced = true;
+  view.rerender(<RoutingPackets {...props} row={request} />);
+  finishFlights();
+  expect(arrival).toHaveBeenCalledTimes(2);
 });
 
 it("flies a glowing dot through both wires, holds for the real response, and returns after completion", () => {

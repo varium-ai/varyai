@@ -8,6 +8,7 @@ mod codex_list_tests;
 mod codex_pages;
 #[cfg(test)]
 mod codex_review_tests;
+mod command_preview;
 pub(crate) mod compression;
 mod desktop;
 pub mod doubao_account;
@@ -177,12 +178,16 @@ enum HistoryStep {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
         #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
         call_index: Option<usize>,
     },
     ToolResult {
         name: String,
         failed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
         #[serde(default, rename = "callIndex", skip_serializing_if = "Option::is_none")]
         call_index: Option<usize>,
     },
@@ -1016,7 +1021,7 @@ fn transcript_page_end(turns: &[Turn], offset: usize) -> usize {
 
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
-    let s = snapshot(&store(&grant.root)?, &grant, &r)?;
+    let mut s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = transcript_page_end(&s.parsed.turns, offset);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
@@ -1072,6 +1077,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     } else {
         Vec::new()
     };
+    command_preview::project_legacy(&mut s.parsed.turns);
     let messages = images::messages_with_assistant_roots(
         s.parsed
             .turns
@@ -1165,12 +1171,7 @@ pub async fn detail_with_doubao_previews(
     use futures::{stream, StreamExt};
     let downloads = stream::iter(previews.into_iter().map(|(index, url)| {
         let client = client.clone();
-        async move {
-            (
-                index,
-                doubao_account::media::download(client, url, 6 * 1024 * 1024).await,
-            )
-        }
+        async move { (index, doubao_account::media::download(client, url).await) }
     }))
     .buffered(4)
     .collect::<Vec<_>>()
@@ -1233,19 +1234,11 @@ fn generated_doubao_previews_only_fill_existing_assistant_image_slots() {
 }
 
 fn apply_doubao_previews(messages: &mut [Message], downloads: Vec<(usize, Option<String>)>) {
-    let used: usize = messages
-        .iter()
-        .flat_map(|m| &m.image_urls)
-        .map(String::len)
-        .sum();
-    let mut remaining = (24usize * 1024 * 1024).saturating_sub(used);
     for (index, downloaded) in downloads {
         let Some(message) = messages.get_mut(index).filter(|m| m.role == "assistant") else {
             continue;
         };
-        if let Some(url) =
-            downloaded.and_then(|url| images::preview_url(&url, false, &mut remaining))
-        {
+        if let Some(url) = downloaded.and_then(|url| images::preview_url(&url, false)) {
             if message.image_urls.len() < message.images && !message.image_urls.contains(&url) {
                 message.image_urls.push(url);
             }

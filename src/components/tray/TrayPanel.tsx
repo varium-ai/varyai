@@ -23,7 +23,7 @@ import { securityEventsApi } from "@/lib/api/securityEvents";
 import { trayUsageKey } from "@/lib/api/trayUsage";
 import { panelTab, trayPanelApi, type PanelTab } from "@/lib/trayPanel";
 import { MANAGED_APP_IDS } from "@/config/appConfig";
-import appIcon from "@/assets/icons/app-icon.png";
+import { PixelCat } from "@/components/PixelCat";
 import "./tray-panel.css";
 import { TrayQuotaPanel } from "./TrayQuotaPanel";
 import { TrayUsagePanel } from "./TrayUsagePanel";
@@ -159,7 +159,7 @@ export function TrayPanel() {
     >
       <header className="tray-header">
         <div className="tray-brand">
-          <img src={appIcon} alt="" />
+          <PixelCat />
           Vary AI
         </div>
         {update.hasUpdate && (

@@ -7,8 +7,6 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-const MAX_SVG_BYTES: usize = 512 * 1024;
-const MAX_SVG_DATA_LEN: usize = 6 * 1024 * 1024;
 const SVG_DATA_PREFIX: &str = "data:image/svg+xml;base64,";
 
 const DROPPED_ELEMENTS: &[&str] = &[
@@ -40,17 +38,16 @@ const URL_ATTRIBUTES: &[&str] = &[
 
 pub(super) fn sanitize_visualize_svg(raw: &str) -> Option<String> {
     let clean = sanitize_svg_str(raw)?;
-    let encoded = format!("{SVG_DATA_PREFIX}{}", STANDARD.encode(clean.as_bytes()));
-    (encoded.len() <= MAX_SVG_DATA_LEN).then_some(encoded)
+    Some(format!(
+        "{SVG_DATA_PREFIX}{}",
+        STANDARD.encode(clean.as_bytes())
+    ))
 }
 
 /// A visualization may put a heading before the drawing and controls after it.
 /// Only the SVG goes through to the image renderer. Never search arbitrary HTML
 /// for drawings inside scripts, templates or hidden containers.
 pub(super) fn claude_widget_svg(raw: &str) -> Option<String> {
-    if raw.len() > MAX_SVG_BYTES {
-        return None;
-    }
     let drawing = strip_widget_label(raw.trim(), "h2")?;
     let Some(end) = drawing.rfind("</svg>") else {
         return sanitize_visualize_svg(drawing);
@@ -81,9 +78,6 @@ fn strip_widget_label<'a>(raw: &'a str, tag: &str) -> Option<&'a str> {
 /// Never trust a data URL's declared SVG MIME type. Decode and sanitize it
 /// before it can reach an assistant preview, even for native image blocks.
 pub(super) fn sanitize_data_url(url: &str) -> Option<String> {
-    if url.len() > MAX_SVG_DATA_LEN {
-        return None;
-    }
     let (header, payload) = url.split_once(',')?;
     let decoded = match header {
         "data:image/svg+xml;base64" => String::from_utf8(STANDARD.decode(payload).ok()?).ok()?,
@@ -102,7 +96,7 @@ pub(super) fn valid_svg_data_url(url: &str) -> bool {
     let Some(data) = url.strip_prefix(SVG_DATA_PREFIX) else {
         return false;
     };
-    if data.is_empty() || data.len() > MAX_SVG_DATA_LEN {
+    if data.is_empty() {
         return false;
     }
     let Ok(bytes) = STANDARD.decode(data) else {
@@ -116,9 +110,6 @@ pub(super) fn valid_svg_data_url(url: &str) -> bool {
 
 fn sanitize_svg_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}').trim_start();
-    if trimmed.is_empty() || trimmed.len() > MAX_SVG_BYTES {
-        return None;
-    }
     // A standalone file can carry an XML declaration, unlike an inline widget.
     // Do not accept a DTD, stylesheet or any other prologue.
     let trimmed = if trimmed.starts_with("<?xml ") {
@@ -286,9 +277,6 @@ fn sanitize_svg_str(raw: &str) -> Option<String> {
     }
 
     if !seen_root || !root_closed || !stack.is_empty() || !skip_stack.is_empty() {
-        return None;
-    }
-    if out.len() > MAX_SVG_BYTES {
         return None;
     }
     let out_lower = out.to_ascii_lowercase();
@@ -623,9 +611,18 @@ mod tests {
         ] {
             assert!(claude_widget_svg(raw).is_none());
         }
-        let oversized = format!("{}<svg></svg>", " ".repeat(MAX_SVG_BYTES));
-        assert!(claude_widget_svg(&oversized).is_none());
         assert!(sanitize_visualize_svg("<h2>Title</h2><svg></svg>").is_none());
+    }
+
+    #[test]
+    fn large_widgets_still_sanitize_svg_content() {
+        let text = "a".repeat(512 * 1024);
+        let widget = format!("<h2>Title</h2><svg><script>bad()</script><text>{text}</text></svg>");
+        let url = claude_widget_svg(&widget).unwrap();
+        assert!(valid_svg_data_url(&url));
+        let clean = decode(&url);
+        assert!(clean.contains(&text));
+        assert!(!clean.contains("<script"));
     }
 
     #[test]

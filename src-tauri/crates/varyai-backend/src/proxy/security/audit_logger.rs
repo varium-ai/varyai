@@ -296,6 +296,9 @@ fn batch_insert_failure_context(category: &'static str, count: usize) -> String 
 }
 
 pub fn emit_audit_event(event: PendingAuditEvent) {
+    if event.log.action_taken == "block" {
+        crate::pixel_cat::blocked();
+    }
     if let Some(sender) = AUDIT_LOG_SENDER.get() {
         if let Err(error) = sender.try_send(event) {
             let category = match error {

@@ -38,6 +38,14 @@ semantic colors directly. Older workspace surfaces read aliases that resolve
 to the same tokens. Window, sidebar and chart fill opacity are defined by
 their respective surfaces.
 
+Settings → General → Appearance & language → Interface style switches the
+workspace and quick panel between Classic (default) and Pixel. The renderer
+stores this choice in `cc-switch-ui-style` independently of light, dark or
+system mode. The startup script and theme provider set `data-ui-style="pixel"`
+on the document root. Scope Pixel overrides in
+[`src/pixel-theme.css`](../src/pixel-theme.css) so portal content and the
+main workspace use the same palette.
+
 Standard single-line fields and small action buttons share `--compact-control-height`
 (2rem, normally 32px). Size bordered search and URL wrappers with this token and
 let the inner field fill the wrapper. Multiline editors keep their own sizing.

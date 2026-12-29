@@ -69,11 +69,7 @@ impl Deliveries {
     }
 }
 
-pub(super) fn resolve_images<'a>(
-    root: &Path,
-    content: &'a Value,
-    remaining: &mut usize,
-) -> Cow<'a, Value> {
+pub(super) fn resolve_images<'a>(root: &Path, content: &'a Value) -> Cow<'a, Value> {
     let Some(blocks) = content.as_array() else {
         return Cow::Borrowed(content);
     };
@@ -102,7 +98,7 @@ pub(super) fn resolve_images<'a>(
         }) else {
             continue;
         };
-        if let Some(data) = read_image_blob(root, hash, mime, remaining) {
+        if let Some(data) = read_image_blob(root, hash, mime) {
             result.to_mut()[index]["data"] = Value::String(data);
             // The data field is authoritative for this native blob reference.
             if let Some(block) = result.to_mut()[index].as_object_mut() {
@@ -113,33 +109,26 @@ pub(super) fn resolve_images<'a>(
     result
 }
 
-fn read_image_blob(root: &Path, hash: &str, mime: &str, remaining: &mut usize) -> Option<String> {
-    const MAX_IMAGE: usize = 4 * 1024 * 1024;
+fn read_image_blob(root: &Path, hash: &str, mime: &str) -> Option<String> {
     if root.file_name()? != "sessions" || root.parent()?.file_name()? != "runtime" {
         return None;
     }
     let runtime = store(root.parent()?).ok()?;
     let config = pi::child(&runtime, Path::new("config")).ok()?;
     let blobs = pi::child(&config, Path::new("blobs")).ok()?;
-    let mut file = pi::regular(&blobs, Path::new(hash)).ok()?;
-    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
-    if size == 0 || size > MAX_IMAGE || size > *remaining {
-        return None;
-    }
+    let file = pi::regular(&blobs, Path::new(hash)).ok()?;
+    let size = file.metadata().ok()?.len();
     let mut bytes = Vec::new();
-    file.by_ref()
-        .take((MAX_IMAGE + 1) as u64)
+    file.take(size.checked_add(1)?)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() != size || format!("{:x}", Sha256::digest(&bytes)) != hash {
+    if bytes.len() as u64 != size
+        || native::sniff_raster_mime(&bytes) != Some(mime)
+        || format!("{:x}", Sha256::digest(&bytes)) != hash
+    {
         return None;
     }
-    let data = STANDARD.encode(&bytes);
-    if !native::valid_image(&format!("data:{mime};base64,{data}")) {
-        return None;
-    }
-    *remaining -= size;
-    Some(data)
+    Some(STANDARD.encode(&bytes))
 }
 
 pub(in crate::history) fn current_input(text: &str) -> &str {
@@ -360,27 +349,22 @@ mod tests {
             let blobs = runtime.join("config/blobs");
             std::fs::create_dir_all(&root).unwrap();
             std::fs::create_dir_all(&blobs).unwrap();
-            let bytes = b"\x89PNG\r\n\x1a\nSynthetic raster";
-            let hash = format!("{:x}", Sha256::digest(bytes));
+            let mut bytes = b"\x89PNG\r\n\x1a\nSynthetic raster".to_vec();
+            bytes.resize(7 * 1024 * 1024, 0);
+            let hash = format!("{:x}", Sha256::digest(&bytes));
             let path = blobs.join(&hash);
             std::fs::write(&path, bytes).unwrap();
             let content = json!([{ "type":"text", "text":"Synthetic question" }, { "type":"image", "mimeType":"image/png", "data":format!("blob:sha256:{hash}") }]);
-            let mut budget = 1024;
-            let resolved = resolve_images(&root, &content, &mut budget);
+            let resolved = resolve_images(&root, &content);
             assert_eq!(resolved[0], content[0]);
             assert!(native::valid_image(&pi::image_url(&resolved[1])));
-            assert_eq!(budget, 1024 - bytes.len());
             assert_eq!(content[1]["data"], format!("blob:sha256:{hash}"));
             let invalid_mime = json!([{ "type":"image", "mimeType":"image/jpeg", "data":format!("blob:sha256:{hash}") }]);
-            assert_eq!(
-                *resolve_images(&root, &invalid_mime, &mut 1024),
-                invalid_mime
-            );
-            assert_eq!(*resolve_images(&root, &content, &mut 0), content);
+            assert_eq!(*resolve_images(&root, &invalid_mime), invalid_mime);
             std::fs::write(&path, b"modified").unwrap();
-            assert_eq!(*resolve_images(&root, &content, &mut 1024), content);
+            assert_eq!(*resolve_images(&root, &content), content);
             std::fs::remove_file(&path).unwrap();
-            assert_eq!(*resolve_images(&root, &content, &mut 1024), content);
+            assert_eq!(*resolve_images(&root, &content), content);
             for malformed in [
                 "blob:sha256:../outside",
                 "blob:sha256:invalid",
@@ -388,7 +372,7 @@ mod tests {
                 "blob:sha256:",
             ] {
                 let content = json!([{ "type":"image", "mimeType":"image/png", "data":malformed }]);
-                assert_eq!(*resolve_images(&root, &content, &mut 1024), content);
+                assert_eq!(*resolve_images(&root, &content), content);
             }
         }
     }
@@ -408,7 +392,7 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(bytes));
         std::os::unix::fs::symlink(&outside, blobs.join(&hash)).unwrap();
         let content = json!([{ "type":"image", "mimeType":"image/png", "data":format!("blob:sha256:{hash}") }]);
-        assert_eq!(*resolve_images(&root, &content, &mut 1024), content);
+        assert_eq!(*resolve_images(&root, &content), content);
     }
 
     #[test]

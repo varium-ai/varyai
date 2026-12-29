@@ -1208,11 +1208,7 @@ impl ProxyService {
         crate::proxy::security::runtime::update_security_runtime(&self.db, |db| {
             db.update_security_settings(settings)
         })
-        .map_err(|e| e.to_string())?;
-        if let Some(app) = self.app_handle.read().await.as_ref() {
-            crate::tray_hooks::update_security_audit_icon(app, settings.enabled);
-        }
-        Ok(())
+        .map_err(|e| e.to_string())
     }
 
     /// 启动代理服务器

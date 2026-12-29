@@ -1,5 +1,198 @@
 # Agent feature coverage
 
+## Application appearance
+
+The inventory in the pixel cat table below also applies to the optional
+Pixel style. All entries, including desktop and CLI editions and native
+audit-only connections, share renderer presentation on macOS and Windows.
+The selector is in General settings. The workspace, dialogs, notifications
+and quick panel read one window-level preference, independent of color
+mode. Protocols, native integrations and request processing use their
+existing paths. On macOS arm64, Chromium with synthetic Tauri responses
+exercised all seven workspaces, reload persistence, light and dark modes,
+and switching back to Classic with the quick panel open. Chromium checked
+both styles in all four languages with macOS and simulated Windows platform
+detection at 900×600. With 21 synthetic Agent rows at 900×600, 1200×650 and
+1050×828, the last row scrolled fully into view and the list frame ended
+16 CSS pixels above the footer. The solid sidebar color extends through
+the footer to the window edge. An isolated WKWebView confirmed
+the same footer and scrolling behavior in Simplified Chinese at 900×600
+and 1050×828 for Classic and Pixel in both light and dark modes.
+Installed-client visual checks are pending for each row on both platforms.
+
+## Pixel cat expressions and routing gateway blink
+
+The per-Agent matrix below also defines the expression rollout on macOS
+and Windows. Each routed entry uses the shared HTTP diagnostics middleware
+through response-body completion, including Qoder TLS. Each uses the same
+tray, panel and routing stage state. A confirmed DLP block can also arrive
+through the native audit path. Subscription and gateway budget exhaustion
+apply at terminal routing decisions only. Doubao Work has the audit path
+only, GLM is historical and omp uses the Pi adapter. External gateway
+clients enter through gateway Chat, Messages or Responses. Synthetic path
+selection and response lifecycle tests cover the APP_IDS inventory. The
+historical and audit-only rows are excluded from routed activity. Additional
+fixtures exercise gateway and Qoder TLS paths, concurrent streams, cancellation,
+interrupted 200 responses, 429 responses, expiry and alert precedence. Native
+client checks and per-Agent end-to-end alert delivery remain unverified.
+
+Inventory before implementation against APP_IDS and the backend connection
+registry, including separate native bridges. On macOS and Windows the shared
+stage draws a bare pixel cat. Each visible forward packet triggers one blink
+at the gateway. Return legs, retries within a request, idle states, explicit
+replay and reduced motion keep the eyes still. The input is an existing
+RoutingTrace. Verification below covers synthetic renderer inputs. Installed
+client and Windows WebView checks remain pending for every row.
+
+| Agent | Entry and native adapter | Stage and verification |
+| --- | --- | --- |
+| Claude Code | CLI Messages | Synthetic arrival passed |
+| Claude Desktop | Code and Cowork Messages | Synthetic arrival passed |
+| Codex | CLI and Desktop Responses | Synthetic arrival passed |
+| Gemini | CLI and ACP Gemini Native | Synthetic arrival passed |
+| Grok Build | CLI Responses and Chat | Synthetic arrival passed |
+| OpenCode | CLI and Desktop Chat | Synthetic arrival passed |
+| OpenClaw | Gateway Chat | Synthetic arrival passed |
+| Hermes | CLI and Desktop Chat and Messages | Synthetic arrival passed |
+| Pi | CLI native provider adapters | Synthetic arrival passed |
+| WorkBuddy | China desktop Chat | Synthetic arrival passed |
+| WorkBuddy AI | International desktop Chat | Synthetic arrival passed |
+| Qoder | China desktop Chat | Synthetic arrival passed |
+| Doubao Work | Desktop audit only | Synthetic arrival passed, no routed ingress |
+| TRAE | China IDE Chat and Responses | Synthetic arrival passed |
+| TRAE International | International IDE Chat and Responses | Synthetic arrival passed |
+| Kimi | CLI Chat | Synthetic arrival passed |
+| Qwen | CLI Chat | Synthetic arrival passed |
+| ZCode | Desktop Chat | Synthetic arrival passed |
+| DeepSeek Harness | Desktop and CLI Chat, Messages and Responses | Synthetic arrival passed |
+| GLM | Historical ID | Synthetic arrival passed, no active ingress |
+| T3 Code | Desktop Responses | Synthetic arrival passed |
+| BosAgent | Desktop Chat | Synthetic arrival passed |
+| omp | External legacy Pi identity | Synthetic arrival passed |
+| External gateway | Chat, Messages and Responses | Synthetic Messages path passed |
+
+On macOS arm64 over ecf2f6c6c, the routing renderer tests passed for the
+listed synthetic identities, including retry and response suppression. A
+local Chromium fixture exercised the actual stage with consecutive synthetic
+Codex requests, light and dark themes, narrow layout and reduced motion.
+The Cobalt and Pixel working tree used macOS 27.3.1 arm64, Node 24.11.0,
+pnpm 10.12.3 and Rust 1.98.1. The [development checks](../development.md#checks)
+passed, including 5,536 renderer tests, the renderer build, type checking,
+formatting, helper tests, production audit, workspace Clippy and 137 Rust
+integration tests. The native changes also passed a Windows MSVC cross-check.
+Eight opt-in Rust tests were ignored. A Chromium fixture rendered all five
+expressions through synthetic shell events. Native asset tests exercised
+both tray image formats. The menu bar and packaged desktop clients still
+require native visual confirmation.
+
+## Doubao Work repository-linked prompts
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines all supported Agent entries on macOS and Windows. This change targets
+the Doubao Work desktop SDK projection for older composite and code-assistant
+prompts. The shared transcript renders the recovered user text and repository
+link. The local task journal and all other Agent readers retain their existing
+paths. Verification covers the installed client's schema definitions and
+synthetic native pages, including unsupported user messages and hidden fields.
+The reported historical conversation is not available in this local profile.
+
+On macOS 27.3.1 ARM64 over 05224b1a5, the installed client's definitions
+confirmed the composite and older coding-message types and repository link
+fields. The 22 desktop SDK helper tests, 10 Rust account-history tests, and
+5,423 frontend unit tests passed. Type checking, renderer build, frontend
+formatting, Rust formatting, and Cargo check passed. The reported conversation
+and the Windows native client remain unverified.
+
+Submission checks on this same working tree also passed workspace Clippy,
+library and workspace tests (4,815 backend, 472 history, and 137 integration
+tests), 16 CI and development helper suites, and the production dependency audit.
+One backend and six history opt-in tests remained ignored.
+
+## Doubao Work history after disconnection
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the native Agent inventory for macOS and Windows. This follow-up targets
+the Doubao Work desktop account reader and its local trajectory fallback. The
+renderer retains successfully loaded account pages in memory across
+conversation navigation and show them after a confirmed connection outage.
+Access changes and account mismatches must hide the earlier account pages.
+Fixtures cover reopen, refresh, partial pages, and a changed account. The
+other native and gateway readers use their existing history paths.
+
+The December 29 screen recording shows the native conversation alongside
+Vary AI's saved transcript. Local logs separately show a failed loopback
+discovery request and fallback to saved messages. The renderer checks passed
+on macOS 27.3.1 ARM64 over 05224b1a5 with Node 24.11.0 and pnpm 10.12.3,
+including type checking, formatting, renderer build, and 5,422 unit tests.
+Rust formatting and Cargo check passed. The disconnect and account-mismatch
+cases were replayed with synthetic data. Live reconnect and Windows UI
+acceptance remain pending.
+
+## Saved command details in Agent history
+
+The follow-up covers the existing history inventory below. The shared renderer
+omits private reasoning markers and renders status-only tools as plain rows.
+Public progress and recorded tools remain visible. ToolSearch exposes the
+recorded tool names and DeferExecuteTool exposes the delegated tool name in
+both WorkBuddy editions. The reported WorkBuddy AI image conversation records
+ImageGen for both calls and a separate file delivery.
+
+The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the frontend and backend Agent inventory on macOS and Windows.
+The review follows each native storage path. A warning or successful provider
+route does not establish that a transcript contains a command or its output.
+Existing history grants govern access. All Agents use the shared activity renderer.
+
+| Entry points | Native adapter and UI state | Verification on macOS |
+| --- | --- | --- |
+| T3 Code Desktop and standalone CLI | Modern SQLite command turn items for the selected thread and run supply command and output previews. Legacy indexes provide their existing message projection. | SQLite fixture and read-only local replay of 17 commands and 17 outputs. Standalone acceptance pending. |
+| Kimi Code Desktop and CLI | Main wire journal Bash and Shell calls supply the recorded command and pair results by call ID and parent UUID. | Fixture for both names and output formats. Read-only local replay of 12 commands and 12 outputs. Independent CLI acceptance pending. |
+| Claude Code CLI | JSONL tool-use and tool-result blocks feed the shared projection for existing shell records. | Local replay found 17 commands with outputs in the sampled conversations. |
+| Claude Desktop Code and Cowork | Recognized Bash calls and tool-result blocks on the selected branch supply previews. | Native branch fixture passed. The available Desktop journals had no matching Bash sample. |
+| Codex CLI and Desktop | Rollout response items feed the shared projection for existing shell records. | Local rollout replay displayed commands and outputs. Separate native client acceptance pending. |
+| Gemini CLI and ACP | JSON and JSONL readers project run_shell_command arguments and matching function responses. | Both fixtures passed. Local records confirmed the function-response envelope through a file read. Native shell samples pending. |
+| Grok Build CLI | ACP session updates feed the shared projection for existing shell records. | Local replay of five terminal calls and outputs. |
+| OpenCode CLI and Desktop | SQLite and file session parts feed the shared projection for existing shell records. | Read-only SQLite inspection found Bash commands and outputs. Local replay displayed both. Separate native client acceptance pending. |
+| OpenClaw CLI and Desktop | Active SQLite transcript events and legacy journals pair exec tool calls and results. | Journal and SQLite fixtures cover matching IDs and reset boundaries. Local SQLite confirmed the envelope for other tools. Native terminal samples pending. |
+| Hermes CLI and Desktop | Message journals and active SQLite rows pair terminal calls and results. | Journal and SQLite fixtures cover same-session, active receipts and missing matches. Local SQLite confirmed the pair envelope for a file-search operation. Native terminal samples pending. |
+| Pi CLI | Branch journals feed the shared projection for existing shell records. | Local replay displayed commands and outputs. |
+| oh-my-pi CLI | Registered Pi-style branch adapter feeds the same projection. | Local history access was unavailable during replay. Native acceptance pending. |
+| WorkBuddy China Desktop and CLI | Regional task indexes and project journals supply paired Bash calls and results. | Fixture and read-only local replay of 147 commands and outputs. Independent CLI acceptance pending. |
+| WorkBuddy International Desktop and CLI | The edition-specific history entry point uses the project-journal schema for shell calls, ToolSearch, and DeferExecuteTool. | Edition fixtures passed. The reported local session has ImageGen tool-name details and no shell call. Independent CLI shell sample pending. |
+| Qoder China/International Desktop and CLI | Desktop branch and CLI transcript readers match native Bash tool-use and tool-result blocks. | Fixtures cover both reader paths and unmatched results. The local China transcript confirmed the tool block envelope for a file write. Native Bash samples and international acceptance remain pending. |
+| Doubao Work Desktop | Paired Bash events in the local task trajectory supply previews. The account bridge supplies its own transcript projection. | Local fixture and read-only replay of 29 commands and outputs. Account-bridge command details pending. |
+| TRAE China Desktop | Native bridge projects explicit RunCommand fields from visible assistant plan items when present. | Bridge and edition projection fixtures passed. The on-disk Agent database did not open as SQLite and the native history bridge was offline. Live command field and outcome acceptance pending. |
+| TRAE International Desktop | The edition's native bridge projects the same explicit plan fields when present. | Bridge and independent edition projection fixtures passed. The on-disk Agent database did not open as SQLite and the native history bridge was offline. Live command field and outcome acceptance pending. |
+| Qwen Code CLI | Parts-based active branches project matching run_shell_command calls and results. | Local replay displayed the command and its separately saved error result. Modern content-block journal acceptance pending. |
+| ZCode Desktop and companion CLI | Desktop task index and companion SQLite project text command fields from the selected task. | WAL fixture and local replay confirmed a command with output. Independent CLI acceptance pending. |
+| DeepSeek Harness CLI and Desktop | Versioned and compressed journals project paired Bash calls and results. | Fixture and local replay confirmed commands and outputs. Independent client acceptance pending. |
+| BosAgent legacy, China and international | The Pi-style history adapters feed the shared projection for existing shell records. | China journal inspection and local replay showed commands and outputs. Legacy and international terminal samples pending. |
+| GLM gateway | Gateway history | No native terminal journal is registered. |
+
+Command and output previews are plain text. The existing transcript sanitizer
+applies built-in and locally configured detection before the display cap.
+Unsupported data and previews that cannot be safely constructed retain the
+recorded status. Windows runtime, installed Vary AI UI, and independent native
+entry-point acceptance remain pending where indicated.
+
+Verification on the working tree based on 2c5d157e8 used macOS 27.3.1 ARM64,
+Rust/Cargo 1.98.1, Node 24.11.0, and pnpm 10.12.3. Type checking, renderer build,
+formatting, 5,419 frontend tests, and the production dependency audit passed.
+Cargo check, workspace Clippy, Rust formatting, library tests, and the full
+workspace test run passed. The run reported 4,815 backend, 466 history, and
+137 integration tests passing, with existing opt-in tests skipped. The three
+native history helper suites passed 40 tests. The local replay used the history
+list and detail APIs with existing grants and reported aggregate results only.
+
+The follow-up used the same revision base and toolchains. The exact WorkBuddy
+AI conversation replay returned ImageGen for both named tools and retained the
+saved image. All 22 renderer identity fixtures exercise the status-only row
+and omitted reasoning marker. Type checking, formatting, renderer build,
+5,420 frontend tests, 106 TRAE bridge tests, and the dependency audit passed.
+Rust formatting, Cargo check, workspace Clippy, library and full workspace
+tests passed with 4,815 backend, 472 history, and 137 integration tests. Six
+existing history opt-in tests and one backend opt-in test were ignored.
+
 ## Doubao Work history recovery
 
 The [history entry-point matrix](2026-12-18-history-image-preview.md#agent-coverage) covers all supported Agent identities and their desktop and CLI variants on macOS and Windows. This follow-up changes the Doubao Work desktop row's local task journal, signed raster previews, and desktop SDK history. The shared transcript displays a partial-history notice and offers the saved transcript when both sources are available. Other Agent readers do not use the Doubao journal or SDK. Synthetic coverage includes unavailable debugger endpoints, unsupported desktop answer content, and matching or unrelated local tool results. Installed-client acceptance is pending on both platforms.
@@ -225,6 +418,42 @@ Computer Use opened the marked upload from each of 18 recorded conversations in 
 The history access page requires renewed consent for ZCode's companion artifacts and each TRAE edition's workspace storage when the saved grant only covers the previous paths. The TRAE bridge resolves visible international image IDs through the signed-in client. It allows bounded raster downloads from the supported signed CDN with redirects disabled. Missing files, expired links and unsupported formats retain the unavailable state.
 
 Local checks covered the working tree based on 87881df34 with macOS ARM64, Node 24.11.0, pnpm 10.12.3 and Cargo 1.98.1. Renderer type checking, production build, unit tests, formatting, CI helper suites, production audit, Rust formatting, check, workspace Clippy, library tests and workspace tests passed. Opt-in tests remained skipped. Cross-platform CI is pending.
+
+## Conversation image preview size (2026-12-28)
+
+Pre-implementation inventory checked against APP_IDS, both backend connection registries and the native history inventory. On macOS and Windows, all native entries use the consent-gated transcript and the same image viewer. Verify images above the former per-image and page thresholds, text and image order, denied access, malformed data, and missing or foreign files.
+
+| Agent | Entry and native adapter | Planned verification |
+| --- | --- | --- |
+| Claude Code | CLI JSONL and inline images | Shared projection |
+| Claude Desktop | Desktop Code and Cowork, inline images, widgets and delivered files | Shared projection and SVG sanitizer |
+| Codex | CLI and Desktop rollouts, inline images and local links | Shared projection and native rollout fixture |
+| Gemini | CLI and ACP journals and inline images | Shared projection |
+| Grok Build | CLI journals and native images | Shared projection |
+| OpenCode | CLI and Desktop files and SQLite image parts | Shared projection |
+| OpenClaw | Gateway and local files or databases | Shared projection |
+| Hermes | CLI and Desktop image records | Shared projection |
+| Pi | CLI and inline or tool images | Shared projection |
+| oh-my-pi | Standalone CLI and bundled runtime journals | Shared projection |
+| WorkBuddy China | Desktop and CLI journals, clipboard and delivered files | Large PNG delivery and scoped clipboard fixture |
+| WorkBuddy AI international | Separate Desktop and CLI store, clipboard and delivered files | Large PNG delivery and scoped clipboard fixture |
+| Qoder | Desktop and CLI journals | Shared projection |
+| Doubao Work | Desktop local history, signed media and account bridge | Large embedded and downloaded raster fixtures |
+| TRAE China | Desktop bridge and scoped paste files | Bridge response and shared projection |
+| TRAE international | Desktop bridge and signed CDN for image IDs | Large downloaded raster and bridge response fixtures |
+| Kimi Code | Desktop and CLI wire journals, indexed media and project files | Shared attachment projection |
+| Qwen Code | CLI message branch and inline images | Shared projection |
+| ZCode | Desktop and companion CLI task journals and upload artifacts | Artifact resolver and shared projection |
+| DeepSeek Harness | CLI journals and content-addressed uploads | Shared attachment projection |
+| T3 Code | Desktop SQLite threads, attachments and worktree outputs | Shared attachment projection |
+| BosAgent | Legacy, China and international Pi journals and edition-owned blobs | Large blob fixture and identity checks |
+| GLM | Gateway-only history | Inventory, no native image source |
+
+The shared viewer regression supplies a large raster to each of the 22 native history identities and checks the thumbnail, enlarged preview, zoom, text and consent. Rust fixtures exercise two WorkBuddy journals, three BosAgent runtime layouts, four inline images whose total exceeds the former page limit, and large SVG in assistant messages and widgets. Bridge fixtures exercise TRAE's signed image download and large DevTools and Unix socket replies, and Doubao Work's embedded and downloaded raster sources. Existing image-source consent, path, format and integrity checks still apply.
+
+Native macOS and Windows client verification is pending per entry. A read-only copy of the reported WorkBuddy China journal and its original 6.63 MiB PNG were replayed through the changed history list and detail APIs in a disposable macOS home. The assistant message returned a PNG preview with 9,270,828 encoded bytes. The screenshot session was not reopened in an installed build. Native record, document and pagination limits can still affect whether an embedded image reaches the preview layer.
+
+Local checks cover the working tree over `b0f12edde` on macOS 27.3.1 ARM64, with Rust and Cargo 1.98.1, Node 24.11.0, and pnpm 10.12.3. Renderer type checking, build, formatting and unit tests passed (5,417 tests), as did the CI helper checks and production dependency audit. The opt-in installed Qoder codec test was skipped. Cargo check, workspace formatting, strict workspace Clippy, library and workspace tests passed, including 459 history tests and 137 integration tests. History had six ignored tests. Remote CI and Windows-to-WSL2 verification were not run.
 
 ## Images in native conversation results (2026-12-24)
 
@@ -4705,6 +4934,22 @@ that Doubao Work was disabled with its existing availability metadata. The
 gateway menu fixture exercised its four protocol examples. See the
 [UI visual consistency verification](ui-visual-consistency.md) for computed
 styles, color measurements and browser coverage.
+
+## Tray mouse buttons (2026-12-28)
+
+Pre-implementation inventory checked against frontend APP_IDS and both backend connection registries. The Vary AI tray icon opens one shared panel for all entries. macOS uses an AppKit status item and nonactivating panel. Windows uses the notification-area icon and tray window. Agent adapters and requests are outside the tray input path.
+
+| Agent entries | Panel entry and adapter | Runtime, UI and planned verification |
+| --- | --- | --- |
+| Claude Code CLI and Claude Desktop Code/Cowork; Codex CLI/Desktop; Gemini CLI/ACP; Grok Build CLI; OpenCode CLI/Desktop; OpenClaw; Hermes CLI/Desktop; Pi CLI; external oh-my-pi | Shared native tray icon, then Agent tab | Verify left-click panel and right-click native menu with the shared button regression. Retain the selected tab and existing Agent rows. |
+| WorkBuddy China Desktop/CLI and WorkBuddy AI international Desktop/CLI; Qoder Desktop/CLI; Doubao Work; TRAE China and international; Kimi Code Desktop/CLI; Qwen Code CLI; ZCode Desktop/CLI; DeepSeek Harness; T3 Code; BosAgent legacy/China/international | Same icon and Agent tab with each registered edition's existing UI | Exercise the same click contract on macOS and Windows, including menu refresh and repeated left clicks. |
+| GLM | Gateway-only usage visible in applicable tray views | Verify the shared menu and viewer entry without a native Agent row. |
+
+Local verification covered the working tree over `6558a8c2a` on macOS 27.3.1 ARM64 with Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. The click dispatch regression, isolated macOS webview activation fixture, Windows MSVC cross-check, renderer type check, build, formatting and 5,417 unit tests passed. Rust formatting, check, strict workspace Clippy, library tests and the full workspace retry passed, including 137 integration tests. The first workspace run reported a Codex CLI WSL fixture exit mismatch. The fixture passed in isolation and the workspace retry passed. Live tray clicks in the installed macOS and Windows clients remain pending.
+
+The CI helper suites and production dependency audit passed before submission. The installed Qoder codec test is opt-in and was skipped.
+
+Linux and Windows CI on `50855c6cb` reported Rust 1.101's collapsible-match lint in the click dispatcher. The follow-up uses the existing warning as the error fallback. Formatting, Cargo check, workspace Clippy, Windows-target Clippy and all six tray-related unit tests passed locally after this change.
 
 ## Tray Usage (macOS and Windows)
 

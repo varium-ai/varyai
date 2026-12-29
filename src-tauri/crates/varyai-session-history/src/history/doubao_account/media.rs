@@ -4,7 +4,6 @@ use std::{path::Component, time::Duration};
 use url::Url;
 
 pub(in crate::history) const DOWNLOAD_LIMIT: usize = 8;
-const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Receipts(HashMap<String, Option<Url>>);
@@ -142,28 +141,12 @@ pub(in crate::history) fn client() -> Option<reqwest::Client> {
         .ok()
 }
 
-pub(in crate::history) async fn download(
-    client: reqwest::Client,
-    url: Url,
-    remaining: usize,
-) -> Option<String> {
-    let mut response = client.get(url).send().await.ok()?;
-    let max_bytes = remaining.saturating_sub(32).saturating_mul(3) / 4;
-    let limit = MAX_IMAGE_BYTES.min(max_bytes);
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|len| len > limit as u64)
-    {
+pub(in crate::history) async fn download(client: reqwest::Client, url: Url) -> Option<String> {
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
         return None;
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > limit - bytes.len() {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = response.bytes().await.ok()?;
     let mime = native::sniff_raster_mime(&bytes)?;
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
@@ -238,8 +221,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloader_bounds_transfer_and_rejects_redirects_and_non_images() {
-        async fn serve(response: &'static [u8], limit: usize) -> Option<String> {
+    async fn downloader_accepts_large_images_and_rejects_redirects_and_non_images() {
+        async fn serve(response: Vec<u8>) -> Option<String> {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let task = tokio::spawn(async move {
@@ -255,35 +238,43 @@ mod tests {
                         break;
                     }
                 }
-                socket.get_mut().write_all(response).await.unwrap();
+                socket.get_mut().write_all(&response).await.unwrap();
             });
             let url = Url::parse(&format!("http://{addr}/image")).unwrap();
-            let result = download(client().unwrap(), url, limit).await;
+            let result = download(client().unwrap(), url).await;
             task.await.unwrap();
             result
         }
         let png = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n\x89PNG\r\n\x1a\n";
         assert_eq!(
-            serve(png, 4096).await.as_deref(),
+            serve(png.to_vec()).await.as_deref(),
             Some("data:image/png;base64,iVBORw0KGgo=")
         );
-        assert!(serve(png, 40).await.is_none());
+        let size = 7 * 1024 * 1024;
+        let mut large = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+        let head = large.len();
+        large.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        large.resize(head + size, 0);
+        let preview = serve(large).await.unwrap();
+        let bytes = STANDARD
+            .decode(preview.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        assert_eq!(bytes.len(), size);
         assert!(serve(
-            b"HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\n\r\n",
-            4096
+            b"HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\n\r\n".to_vec()
         )
         .await
         .is_none());
         assert!(
-            serve(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<svg/>", 4096)
+            serve(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<svg/>".to_vec())
                 .await
                 .is_none()
         );
         assert!(
-            serve(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", 4096)
+            serve(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec())
                 .await
                 .is_none()
         );
-        assert!(serve(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n\x89PNG\r\n\x1a\n\r\n0\r\n\r\n", 40).await.is_none());
+        assert!(serve(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n\x89PNG\r\n\x1a\n\r\n0\r\n\r\n".to_vec()).await.is_some());
     }
 }

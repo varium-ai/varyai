@@ -29,7 +29,7 @@ function createHistory(manager) {
     return payload.data;
   };
   // Only native image IDs can request a signed URL. Never load a URL from chat text.
-  const download = async (key, budget, signal) => {
+  const download = async (key, signal) => {
     const data = await request(
       "get_resource_url",
       { uri_list: [key] },
@@ -51,33 +51,14 @@ function createHistory(manager) {
       referrerPolicy: "no-referrer",
     });
     const mime = response.headers.get("content-type")?.split(";")[0];
-    const size = Number(response.headers.get("content-length"));
-    if (
-      !response.ok ||
-      !/^image\/(png|jpeg|webp|gif)$/.test(mime) ||
-      !Number.isSafeInteger(size) ||
-      size <= 0 ||
-      (size * 4) / 3 > budget
-    ) {
+    if (!response.ok || !/^image\/(png|jpeg|webp|gif)$/.test(mime)) {
       await response.body?.cancel();
       return "";
     }
-    const reader = response.body.getReader();
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bytes.set(value, offset);
-        offset += value.length;
-      }
-    } finally {
-      await reader.cancel();
-    }
-    if (offset !== size) return "";
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length) return "";
     let binary = "";
-    for (let i = 0; i < size; i += 8192)
+    for (let i = 0; i < bytes.length; i += 8192)
       binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return "data:" + mime + ";base64," + btoa(binary);
   };
@@ -173,6 +154,50 @@ function createHistory(manager) {
       );
     }
     return textParts(value, images);
+  };
+  const terminalSteps = (value, budget) => {
+    const envelope = metadata(value);
+    if (!Array.isArray(envelope?.messages)) return [];
+    const commands = [];
+    for (const entry of envelope.messages.slice(0, 100)) {
+      const plan = entry?.plan_item;
+      if (
+        entry?.type !== "plan_item" ||
+        entry.hide ||
+        entry.thought ||
+        plan?.hide
+      )
+        continue;
+      const tool = plan?.tool_call_info;
+      const command = tool?.params?.command;
+      if (
+        tool?.name !== "RunCommand" ||
+        typeof command !== "string" ||
+        !command.trim() ||
+        command.length > budget
+      )
+        continue;
+      budget -= command.length;
+      const result = tool.result;
+      const output =
+        typeof result?.output === "string" && result.output.length <= budget
+          ? result.output
+          : undefined;
+      budget -= output?.length ?? 0;
+      const status = Number.isInteger(result?.exit_code)
+        ? result.exit_code === 0
+          ? "completed"
+          : "failed"
+        : ["completed", "failed", "error"].includes(result?.status)
+          ? result.status
+          : undefined;
+      commands.push({
+        command,
+        ...(output !== undefined ? { output } : {}),
+        ...(status ? { status } : {}),
+      });
+    }
+    return commands;
   };
   const sessionPage = async (project, sessions) => {
     let pageToken;
@@ -354,8 +379,7 @@ function createHistory(manager) {
       let pageToken,
         complete = false;
       let remaining = 256 * 1024;
-      // Stay inside the existing two MiB bridge response ceiling.
-      let imageBudget = 512 * 1024;
+      let commandBudget = 128 * 1024;
       let downloads = 8;
       // Share a deadline across all uploads so a slow CDN cannot stall the transcript.
       let mediaSignal;
@@ -407,12 +431,7 @@ function createHistory(manager) {
               continue;
             }
             let url = image.url || "";
-            if (
-              image.key &&
-              row.role === "user" &&
-              imageBudget &&
-              downloads > 0
-            ) {
+            if (image.key && row.role === "user" && downloads > 0) {
               downloads--;
               const signal = (mediaSignal ??= AbortSignal.timeout(3500));
               if (signal.aborted) {
@@ -425,28 +444,33 @@ function createHistory(manager) {
                 }),
               );
               url = await Promise.race([
-                download(image.key, imageBudget, signal).catch(() => ""),
+                download(image.key, signal).catch(() => ""),
                 timeout,
               ]);
               if (signal.aborted) downloads = 0;
             }
             if (
-              url.length > imageBudget ||
               !/^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(
                 url,
               )
             )
               url = "";
-            imageBudget -= url.length;
             imageUrls.push(url);
           }
-          if (body || imageUrls.length || pasteFiles.length)
+          const commands =
+            row.role === "assistant"
+              ? terminalSteps(row.content, commandBudget)
+              : [];
+          for (const step of commands)
+            commandBudget -= step.command.length + (step.output?.length ?? 0);
+          if (body || imageUrls.length || pasteFiles.length || commands.length)
             items.push({
               role: row.role,
               text: body,
               time: millis(row.created_at),
               ...(imageUrls.length ? { imageUrls } : {}),
               ...(pasteFiles.length ? { pasteFiles } : {}),
+              ...(commands.length ? { commands } : {}),
             });
         }
         messages.unshift(...items);

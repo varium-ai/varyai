@@ -1,0 +1,256 @@
+.workspace-nav-item .pixel-nav-icon {
+  display: none;
+}
+
+/* The style and OS color mode are orthogonal, including in portal roots. */
+:root[data-ui-style="pixel"] {
+  --background: 220 50% 98%;
+  --card: 0 0% 100%;
+  --foreground: 222 52% 16%;
+  --secondary-foreground: 220 30% 33%;
+  --muted: 220 44% 94%;
+  --accent: 219 100% 94%;
+  --border: 219 31% 82%;
+  --border-strong: #8599ba;
+  --primary: 219 92% 52%;
+  --primary-fill: 220 85% 47%;
+  --link-foreground: 221 84% 43%;
+  --primary-hover: #104ac9;
+  --primary-fill-hover: #103fa3;
+  --workspace-sidebar-fill: #edf3ff;
+  --workspace-content-fill: hsl(var(--background));
+  --workspace-nav-selected-fill: hsl(var(--primary-fill));
+  --workspace-nav-selected-opacity: 1;
+  --workspace-nav-selected-text: white;
+  --pixel-ink: #142f70;
+  --pixel-shadow: #dae3f4;
+  --pixel-edge: 2px 2px 0 var(--pixel-shadow);
+  --floating-shadow: 4px 4px 0 var(--pixel-shadow);
+  --mp-edge: 1px 1px 0 var(--pixel-shadow);
+  --page-title-weight: 700;
+  --panel-radius: 4px;
+  --radius: 4px;
+  --control-radius: 3px;
+  --select-radius: 2px;
+}
+
+:root[data-ui-style="pixel"].dark {
+  --background: 223 47% 10%;
+  --card: 222 38% 15%;
+  --foreground: 218 70% 95%;
+  --secondary-foreground: 218 45% 82%;
+  --muted: 222 36% 20%;
+  --accent: 220 52% 27%;
+  --border: 220 28% 32%;
+  --border-strong: #6a80a9;
+  --primary: 216 100% 67%;
+  --link-foreground: 216 100% 78%;
+  --primary-hover: #417ef1;
+  --workspace-sidebar-fill: #101c35;
+  --pixel-ink: #061024;
+  --pixel-shadow: #070e1e;
+}
+
+:root[data-ui-style="pixel"][data-renderer="application"] {
+  --primary-action: var(--primary-fill);
+  --primary-action-hover: var(--primary-fill-hover);
+  --primary-text: var(--link-foreground);
+}
+
+:root[data-ui-style="pixel"] .workspace-sidebar {
+  border-color: var(--mp-line);
+}
+:root[data-ui-style="pixel"] .workspace-brand {
+  color: var(--mp-fg);
+  font-family: var(--code-font);
+  font-weight: 800;
+  letter-spacing: -0.055em;
+}
+:root[data-ui-style="pixel"] .workspace-brand .rt-cat {
+  color: var(--mp-accent);
+}
+:root[data-ui-style="pixel"] .workspace-nav-item .lucide {
+  display: none;
+}
+:root[data-ui-style="pixel"] .workspace-nav-item .pixel-nav-icon {
+  display: block;
+}
+:root[data-ui-style="pixel"] .workspace-nav-selection {
+  border-radius: 2px;
+  box-shadow: 2px 2px 0 var(--pixel-ink);
+  transition-timing-function: steps(5, end);
+}
+:root[data-ui-style="pixel"] .workspace-nav-item[aria-current="page"] {
+  font-weight: 650;
+}
+:root[data-ui-style="pixel"] .workspace-footer {
+  border-color: var(--mp-line);
+  font-family: var(--code-font), var(--mp-font);
+}
+
+/* Apply the same frame to all seven workspaces and the quick panel. */
+:root[data-ui-style="pixel"]
+  .vary-agents
+  [role="tabpanel"]:has(.agent-directory-rows),
+:root[data-ui-style="pixel"]
+  :is(
+    .mp-agent-more,
+    .mp-list,
+    .pv-directory-panel,
+    .pv-add-method,
+    .rt,
+    .rt-group-panel,
+    .history-card,
+    .stats-surface,
+    .sc-surface,
+    .settings-list,
+    .settings-about,
+    .tray-card,
+    .tray-use-card,
+    .tray-quota-card,
+    .mp-agent-install-list,
+    .bg-card.border
+  ) {
+  border-radius: var(--panel-radius);
+  box-shadow: var(--pixel-edge);
+}
+:root[data-ui-style="pixel"]
+  :is(
+    .vary-dialog-surface[role="dialog"],
+    .mp-dialog[role="dialog"],
+    .mp-row-menu,
+    .tray-profile-menu,
+    [role="menu"],
+    [role="listbox"],
+    [data-sonner-toast][data-styled="true"]
+  ) {
+  border-radius: var(--panel-radius);
+  box-shadow: var(--floating-shadow);
+}
+:root[data-ui-style="pixel"]
+  :is(
+    button[data-variant],
+    [role="combobox"],
+    [role="tab"],
+    select,
+    textarea,
+    input:not([type="range"], [type="radio"], [type="checkbox"]),
+    .vary-segmented,
+    .tray-tabs,
+    .tray-use-segments,
+    .tray-use-segments button,
+    .history-search,
+    .history-control,
+    .history-folder,
+    .history-user,
+    .history-message pre,
+    .mp-agent-start,
+    .stats-agents,
+    .stats-agent-option,
+    .stats-breakdown > div,
+    .rt-src,
+    .rt-accts li,
+    .pv-query,
+    .pv-method-icon
+  ) {
+  border-radius: var(--control-radius);
+}
+:root[data-ui-style="pixel"]
+  :is(.vary-segmented-indicator, .tray-tab-selection, .tray-tabs > button) {
+  border-radius: var(--select-radius);
+  transition-timing-function: steps(4, end);
+}
+:root[data-ui-style="pixel"]
+  :is(.vary-segmented-indicator, .tray-tab-selection) {
+  background: var(--mp-card);
+  box-shadow:
+    inset 0 0 0 1px var(--mp-line),
+    inset 0 -2px var(--mp-accent);
+}
+:root[data-ui-style="pixel"]
+  :is(button[data-variant="default"], .history-primary):enabled:not(
+    :focus-visible
+  ) {
+  border-radius: 2px;
+  box-shadow: inset 0 -2px 0 var(--pixel-ink);
+}
+:root[data-ui-style="pixel"]
+  button[data-variant="default"]:enabled:active:not(:focus-visible) {
+  box-shadow: inset 0 2px 0 var(--pixel-ink);
+}
+:root[data-ui-style="pixel"] button[role="switch"],
+:root[data-ui-style="pixel"] button[role="switch"] > span {
+  border-radius: 2px;
+  transition-timing-function: steps(3, end);
+}
+:root[data-ui-style="pixel"]
+  :is(
+    .mp-agent-dot,
+    .rt-livedot,
+    .rt-accts .dot,
+    .tray-dot,
+    .tray-use-heat-cell,
+    .tray-use-bar
+  ) {
+  border-radius: 0;
+}
+:root[data-ui-style="pixel"]
+  :is(
+    .rt-stats b,
+    .security-metric dd,
+    .stats-consumption strong,
+    .stats-breakdown dd,
+    .tray-use-totals [data-metric],
+    .tray-quota-dial b,
+    .agent-directory-count
+  ) {
+  font-family: var(--code-font), var(--mp-font);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+:root[data-ui-style="pixel"]
+  :is(
+    .stats-hit-rate > span,
+    .rt-seat-bar,
+    .vary-routing .bar,
+    .tray-use-rank-bar
+  ) {
+  border-radius: 0;
+  mask-image: repeating-linear-gradient(
+    to right,
+    black 0 7px,
+    transparent 7px 9px
+  );
+}
+:root[data-ui-style="pixel"] .rt-wires path {
+  stroke-linecap: square;
+}
+:root[data-ui-style="pixel"] .history-card[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--mp-accent);
+}
+
+/* The tray owns a separate compact palette and native window outline. */
+:root[data-ui-style="pixel"] .tray-panel {
+  --tu-bg: hsl(var(--background));
+  --tu-card: hsl(var(--card));
+  --tu-border: hsl(var(--border));
+  --tu-text: hsl(var(--foreground));
+  --tu-muted: hsl(var(--muted-foreground));
+  --tu-selected: var(--tu-card);
+  --tray-agent-card: var(--tu-card);
+  --tray-agent-muted: var(--tu-muted);
+  --mp-card: var(--tu-card);
+  --mp-bg: hsl(var(--muted));
+  --mp-fg: var(--tu-text);
+  --mp-fg-2: hsl(var(--secondary-foreground));
+  --mp-line: var(--tu-border);
+  --mp-line-2: var(--tu-border);
+  --mp-accent: hsl(var(--primary));
+}
+:root[data-ui-style="pixel"] .tray-brand {
+  font-family: var(--code-font);
+  font-weight: 750;
+}
+:root[data-ui-style="pixel"] .tray-brand .rt-cat[data-expression="normal"] {
+  color: var(--mp-link);
+}

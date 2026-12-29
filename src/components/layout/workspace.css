@@ -168,20 +168,29 @@ html[data-platform="macos"] body:has(.vary-workspace) {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
   height: 32px;
-  padding: 0;
+  padding: 0 6px;
   color: var(--mp-fg);
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.045em;
   line-height: 22px;
 }
-.workspace-brand img {
-  width: 32px;
-  height: 32px;
+.workspace-brand .rt-cat {
+  width: 34px;
+  color: var(--mp-link);
+}
+.workspace-brand .rt-cat-eyes {
+  fill: var(--workspace-brand-eyes, white);
+}
+.dark .workspace-brand {
+  --workspace-brand-eyes: #0b1222;
 }
 .workspace-brand-accent {
-  color: var(--mp-accent);
+  color: var(--mp-link);
+  margin-inline-start: 0.1em;
+  font-weight: 700;
 }
 .workspace-sidebar nav {
   display: flex;
@@ -347,6 +356,7 @@ html:has(.vary-workspace) .tray-profile-menu {
 }
 .vary-agents:not(.tray-agents) {
   padding-top: 0;
+  padding-bottom: var(--workspace-module-gap);
 }
 .workspace-page-heading > p {
   margin: 0;

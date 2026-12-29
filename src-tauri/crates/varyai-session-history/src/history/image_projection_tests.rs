@@ -560,7 +560,7 @@ fn visual_results_project_preview_fallbacks_respect_explicit_images_and_file_ide
 }
 
 #[test]
-fn visual_results_project_links_keep_order_without_charging_twice() {
+fn visual_results_project_links_keep_order_without_duplicate_previews() {
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().canonicalize().unwrap();
     let mut expected = Vec::new();
@@ -569,17 +569,14 @@ fn visual_results_project_links_keep_order_without_charging_twice() {
         std::fs::write(cwd.join(format!("{radius}.svg")), &svg).unwrap();
         expected.push(super::super::svg::sanitize_visualize_svg(&svg).unwrap());
     }
-    let mut remaining = expected.iter().map(String::len).sum();
     let (text, urls) = resolve_markdown_images(
         "[First](1.svg) [Download](2.svg) ![Second](2.svg) [Last](3.svg)",
         MarkdownSource::Assistant,
         Some(&cwd),
         std::slice::from_ref(&cwd),
-        &mut remaining,
     );
     assert_eq!(text, "[First](1.svg) [Download](2.svg)  [Last](3.svg)");
     assert_eq!(urls, expected);
-    assert_eq!(remaining, 0);
 }
 
 #[test]
@@ -772,6 +769,40 @@ fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
         Err("sessionHistory.denied")
     ));
     assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
+}
+
+#[test]
+fn history_preview_accepts_large_inline_images_across_the_page() {
+    let url = embedded(&"a".repeat(7 * 1024 * 1024));
+    let turns = (0..4).map(|_| {
+        let mut turn = Turn::text("user", "Large embedded image", "");
+        turn.images.push(url.clone());
+        turn
+    });
+    let result = messages(turns, &[]);
+    assert_eq!(result.len(), 4);
+    for message in result {
+        assert_eq!(message.text, "Large embedded image");
+        assert_eq!(message.images, 1);
+        assert_eq!(message.image_urls.len(), 1);
+        assert!(message.image_urls[0] == url);
+    }
+}
+
+#[test]
+fn history_preview_keeps_large_svg_markup_for_the_renderer() {
+    let label = "a".repeat(512 * 1024);
+    let svg = format!("<svg><text>{label}</text></svg>");
+    let fenced = format!("Drawing\n\n~~~xml\n{svg}\n~~~\n\nDone");
+    let turns = [
+        Turn::text("assistant", &svg, ""),
+        Turn::text("assistant", &fenced, ""),
+        Turn::text("user", &label, ""),
+    ];
+    let result = messages(turns.into_iter(), &[]);
+    assert!(result[0].text == svg);
+    assert!(result[1].text == fenced);
+    assert_eq!(result[2].text.len(), 65_536);
 }
 
 #[test]

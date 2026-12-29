@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { HistoryMarkdown } from "@/components/sessions/HistoryMarkdown";
+import { parseSvgPreview } from "@/components/sessions/HistorySvgCodeBlock";
 import {
   safeRasterImageUrls,
   safeTranscriptImageUrls,
@@ -9,6 +10,16 @@ import {
 import { settingsApi } from "@/lib/api/settings";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("previews SVG code above the former byte limit and strips script elements", () => {
+  const label = "a".repeat(512 * 1024);
+  const svg = "<svg><script>bad()</script><text>" + label + "</text></svg>";
+  const preview = parseSvgPreview(svg);
+  expect(preview).not.toBeNull();
+  const decoded = atob(preview!.dataUrl.split(",")[1]);
+  expect(decoded.includes(label)).toBe(true);
+  expect(decoded.includes("<script")).toBe(false);
+});
 
 it("renders Markdown tables with headers, code, alignment and search highlights", () => {
   const { container } = render(

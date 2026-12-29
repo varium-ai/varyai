@@ -2564,9 +2564,13 @@ fn visual_results_workbuddy_clipboard_and_presented_files_stay_scoped() {
     fixture(&root, &blob, png);
     let svg = r#"<svg viewBox="0 0 40 20"><circle r="5"/><script>bad()</script></svg>"#;
     fixture(&cwd, "result.svg", svg);
+    let mut large_png = png.to_vec();
+    large_png.resize(7 * 1024 * 1024, 0);
+    fixture(&cwd, "result.png", &large_png);
     fixture(&root, "outside.svg", svg);
     let paths = json!([
         cwd.join("result.svg"),
+        cwd.join("result.png"),
         cwd.join("missing.png"),
         root.join("outside.svg"),
         cwd.join("../outside.svg"),
@@ -2609,8 +2613,9 @@ fn visual_results_workbuddy_clipboard_and_presented_files_stay_scoped() {
         assert_eq!(msgs[1].images, 0);
         assert_eq!(msgs[3].images, 0);
         for index in [2, 4] {
-            assert_eq!(msgs[index].image_urls.len(), 1);
+            assert_eq!(msgs[index].image_urls.len(), 2);
             assert!(svg::valid_svg_data_url(&msgs[index].image_urls[0]));
+            assert!(native::valid_image(&msgs[index].image_urls[1]));
             assert!(msgs[index].images >= 2);
         }
         fixture(&root, &blob, b"\x89PNG\r\n\x1a\nchanged");
@@ -2685,6 +2690,7 @@ fn workbuddy_message_envelopes_project_only_the_authored_question() {
 }
 
 #[test]
+#[serial_test::serial]
 fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap().join(".zcode");
@@ -2774,6 +2780,20 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
             "{term}"
         );
     }
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    db.execute_batch(r#"UPDATE part SET data='{"type":"tool","tool":"Bash","state":{"status":"completed","input":{"command":"printf fixture"},"output":"command fixture"}}' WHERE id='t';"#).unwrap();
+    let view = serde_json::to_value(images::messages(read().0.turns.into_iter(), &[])).unwrap();
+    let activity = view
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["steps"].as_array().into_iter().flatten());
+    assert!(activity
+        .clone()
+        .any(|step| step["command"] == "printf fixture"));
+    assert!(activity
+        .clone()
+        .any(|step| step["output"] == "command fixture"));
     db.execute_batch(
         "DELETE FROM part WHERE message_id='process'; DELETE FROM message WHERE id='process';",
     )
@@ -2873,6 +2893,54 @@ fn zcode_keeps_untitled_tasks_and_orders_by_each_tasks_native_activity() {
     );
     assert_eq!(page.rows[0].title.as_deref(), Some("CLI title"));
     assert_eq!(page.rows[0].project.as_deref(), Some("/fixture"));
+}
+
+#[test]
+#[serial_test::serial]
+fn openclaw_sqlite_keeps_terminal_pairs_inside_the_active_window() {
+    use serde_json::json;
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let path = "agents/main/agent/openclaw-agent.sqlite";
+    fixture(&root, path, "");
+    let db = rusqlite::Connection::open(root.join(path)).unwrap();
+    db.execute_batch("CREATE TABLE session_nodes(session_key,current_session_id,display_name,label,updated_at,archived_at);
+        CREATE TABLE session_windows(session_id,model,display_name);
+        CREATE TABLE session_transcript_active_events(session_id,active_position,event_seq,message_position);
+        CREATE TABLE transcript_events(session_id,seq,event_json TEXT,created_at);
+        INSERT INTO session_nodes VALUES('agent:main:main','one',NULL,'Test chat',1700000000000,NULL);
+        INSERT INTO session_windows VALUES('one',NULL,NULL);").unwrap();
+    let events = [
+        json!({"type":"message","id":"old","message":{"role":"assistant","content":[{"type":"toolCall","id":"orphan","name":"exec","arguments":{"command":"omit-old"}}]}}),
+        json!({"type":"reset","firstKeptEntryId":null}),
+        json!({"type":"message","id":"prompt","message":{"role":"user","content":"Question"}}),
+        json!({"type":"message","id":"call","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"exec","arguments":{"command":"printf fixture"}}]}}),
+        json!({"type":"message","id":"stray","message":{"role":"toolResult","toolName":"exec","toolCallId":"orphan","content":"omit-unmatched"}}),
+        json!({"type":"message","id":"result","message":{"role":"toolResult","toolName":"exec","toolCallId":"c","content":[{"type":"text","text":"fixture output"}]}}),
+        json!({"type":"message","id":"reply","message":{"role":"assistant","content":"Answer"}}),
+    ];
+    for (n, event) in events.iter().enumerate() {
+        db.execute(
+            "INSERT INTO transcript_events VALUES('one',?1,?2,1700000000000)",
+            rusqlite::params![n, event.to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_transcript_active_events VALUES('one',?1,?1,?2)",
+            rusqlite::params![n, (n != 1).then_some(n)],
+        )
+        .unwrap();
+    }
+    let home = store(&root).unwrap();
+    let rows = entries(Agent::Openclaw, &root, &home).unwrap().0;
+    let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    let answer = &view[1];
+    assert_eq!(answer["text"], "Answer");
+    assert_eq!(answer["steps"][0]["command"], "printf fixture");
+    assert_eq!(answer["steps"][1]["output"], "fixture output");
+    assert!(!view.to_string().contains("omit-"));
 }
 
 #[test]

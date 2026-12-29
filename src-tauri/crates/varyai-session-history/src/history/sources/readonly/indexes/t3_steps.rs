@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::command_preview;
 use std::collections::VecDeque;
 
 pub(super) const MESSAGES: &str =
@@ -13,7 +14,13 @@ pub(super) const MESSAGES: &str =
 enum Item {
     Message(String),
     Thinking,
-    Tool(String, String, Value),
+    Tool {
+        name: String,
+        status: String,
+        input: Value,
+        command: Option<String>,
+        output: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -31,13 +38,25 @@ impl Activity {
             WHEN 'dynamic_tool' THEN json_extract(payload_json,'$.toolName') END,
             json_object('description',substr(json_extract(payload_json,'$.title'),1,181),
                 'path',substr(json_extract(payload_json,'$.input.path'),1,4096),
-                'filePath',substr(json_extract(payload_json,'$.input.filePath'),1,4096))
+                'filePath',substr(json_extract(payload_json,'$.input.filePath'),1,4096)),
+            CASE WHEN type='command_execution' AND json_type(payload_json,'$.input')='text'
+                AND length(CAST(json_extract(payload_json,'$.input') AS BLOB))<=?2
+                THEN json_extract(payload_json,'$.input') END,
+            CASE WHEN type='command_execution' AND json_type(payload_json,'$.output')='text'
+                AND length(CAST(json_extract(payload_json,'$.output') AS BLOB))<=?2
+                THEN json_extract(payload_json,'$.output') END
             FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND parent_item_id IS NULL
             AND length(run_id) BETWEEN 1 AND 256 AND json_valid(payload_json)
             AND type IN ('assistant_message','reasoning','command_execution','dynamic_tool','file_change','web_search','mcp_tool_call')
             ORDER BY ordinal LIMIT 60000").ok()?;
-        let mut rows = stmt.query([thread]).ok()?;
+        let mut rows = stmt
+            .query(params![
+                thread,
+                varyai_backend::services::tool_risk::sanitize::MAX_SOURCE_BYTES
+            ])
+            .ok()?;
         let mut activity = Self::default();
+        let mut preview_budget = MAX_BYTES;
         while let Some(row) = rows.next().ok()? {
             let Ok(run) = row.get::<_, String>(0) else {
                 continue;
@@ -50,14 +69,22 @@ impl Activity {
                 "reasoning" => Item::Thinking,
                 _ => {
                     let name = if valid_tool_name(&value) { value } else { kind };
-                    Item::Tool(
+                    let mut text = |index| {
+                        let text = row.get_ref(index).ok()?.as_str().ok()?;
+                        preview_budget = preview_budget.checked_sub(text.len())?;
+                        Some(text)
+                    };
+                    Item::Tool {
                         name,
-                        row.get(2).unwrap_or_default(),
-                        row.get::<_, String>(4)
+                        status: row.get(2).unwrap_or_default(),
+                        input: row
+                            .get::<_, String>(4)
                             .ok()
                             .and_then(|raw| serde_json::from_str(&raw).ok())
                             .unwrap_or_default(),
-                    )
+                        command: text(5).and_then(command_preview::command),
+                        output: text(6).and_then(command_preview::output),
+                    }
                 }
             };
             activity.runs.entry(run).or_default().push_back(item);
@@ -79,7 +106,19 @@ impl Activity {
                     return items.iter().any(|item| matches!(item, Item::Message(_)));
                 }
                 Item::Thinking => self.steps.thinking(),
-                Item::Tool(name, status, input) => self.steps.tool_status(name, status, input),
+                Item::Tool {
+                    name,
+                    status,
+                    input,
+                    command,
+                    output,
+                } => self.steps.tool_status_with_preview(
+                    name,
+                    status,
+                    input,
+                    command.clone(),
+                    output.clone(),
+                ),
             }
             items.pop_front();
         }

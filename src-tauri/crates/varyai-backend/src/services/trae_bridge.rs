@@ -15,7 +15,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 pub const ENABLED_KEY: &str = "trae_audit_enabled";
 pub const CONSENT_KEY: &str = "trae_local_connection_consent";
-const HELPER_REVISION: u64 = 34;
+const HELPER_REVISION: u64 = 35;
+#[cfg(any(unix, target_os = "windows"))]
+const CONTROL_RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 static AUDIT_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 static CHINA_HELPER_START: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_HELPER_START: Mutex<()> = Mutex::new(());
@@ -80,10 +82,15 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
     stream.write_all(b"\n").map_err(|_| unavailable())?;
     let mut bytes = Vec::new();
     use std::io::Read;
-    BufReader::new(stream)
-        .take(2 * 1024 * 1024)
-        .read_until(b'\n', &mut bytes)
-        .map_err(|_| unavailable())?;
+    let mut reader = BufReader::new(stream);
+    if command["op"] == "history_messages" {
+        reader.read_until(b'\n', &mut bytes)
+    } else {
+        reader
+            .take(CONTROL_RESPONSE_LIMIT as u64)
+            .read_until(b'\n', &mut bytes)
+    }
+    .map_err(|_| unavailable())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     socket_response(command, value)
 }
@@ -204,10 +211,11 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
                     return Err(unavailable());
                 }
                 response.extend_from_slice(&buffer[..count]);
-                if response.len() > 2 * 1024 * 1024 {
+                if command["op"] != "history_messages" && response.len() > CONTROL_RESPONSE_LIMIT {
                     return Err(unavailable());
                 }
-                if let Some(end) = response.iter().position(|byte| *byte == b'\n') {
+                if let Some(end) = buffer[..count].iter().position(|byte| *byte == b'\n') {
+                    let end = response.len() - count + end;
                     response.truncate(end);
                     return serde_json::from_slice::<Value>(&response).map_err(|_| unavailable());
                 }
@@ -980,6 +988,35 @@ mod tests {
             assert_eq!(events.borrow()[0], "remove:old");
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn history_socket_accepts_large_responses() {
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge-agent-test.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let size = CONTROL_RESPONSE_LIMIT + 1024;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["op"],
+                "history_messages"
+            );
+            writeln!(
+                stream,
+                "{}",
+                json!({"result": {"imageUrls": ["a".repeat(size)]}})
+            )
+            .unwrap();
+        });
+        let response = request_socket(&path, &json!({"op":"history_messages"})).unwrap();
+        assert_eq!(response["imageUrls"][0].as_str().unwrap().len(), size);
+        server.join().unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn model_operation_errors_do_not_claim_disconnection_or_echo_native_details() {

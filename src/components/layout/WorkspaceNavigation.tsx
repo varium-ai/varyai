@@ -9,7 +9,8 @@ import {
   ScanEye,
   Settings,
 } from "lucide-react";
-import appIcon from "@/assets/icons/app-icon.png";
+import { CatMark } from "@/components/PixelCat";
+import { PixelNavIcon } from "./PixelNavIcon";
 import { UpdateBadge } from "@/components/UpdateBadge";
 export type WorkspaceView =
   | "agents"
@@ -110,9 +111,9 @@ export function WorkspaceNavigation({
         aria-label="Vary AI"
         onClick={() => onSelect("agents")}
       >
-        <img src={appIcon} alt="" />
+        <CatMark />
         <span>
-          Vary <span className="workspace-brand-accent">AI</span>
+          Vary<span className="workspace-brand-accent">AI</span>
         </span>
       </button>
       <nav>
@@ -126,6 +127,7 @@ export function WorkspaceNavigation({
               className="workspace-nav-item"
             >
               <Icon aria-hidden="true" strokeWidth={1.75} />
+              <PixelNavIcon view={id} />
               <span>{t(`workspaceNav.${id}`)}</span>
             </button>
             {id === "settings" && (

@@ -1,0 +1,55 @@
+.rt-cat {
+  flex: none;
+  height: auto;
+  color: #0d1631;
+}
+
+.rt-cat-eyes {
+  fill: #fff;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.dark .rt-cat {
+  color: #fff;
+}
+
+.dark .rt-cat-eyes {
+  fill: #0b1222;
+}
+
+.rt-cat[data-expression="working"],
+.rt-hub.working .rt-cat[data-expression="normal"],
+.rt-cat[data-expression="happy"] {
+  color: #1562f5;
+}
+
+.dark .rt-cat[data-expression="working"],
+.dark .rt-hub.working .rt-cat[data-expression="normal"],
+.dark .rt-cat[data-expression="happy"] {
+  color: #fff;
+  .rt-cat-eyes {
+    fill: #1562f5;
+  }
+}
+
+.rt-cat[data-expression="blocked"] {
+  color: #c54a0a;
+}
+
+.dark .rt-cat[data-expression="blocked"] {
+  color: #ffad65;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tray-brand .rt-cat[data-expression="working"] .rt-cat-eyes {
+    animation: cat-blink 220ms ease-in-out;
+  }
+}
+
+@keyframes cat-blink {
+  36%,
+  58% {
+    transform: scaleY(0.2);
+  }
+}

@@ -29,6 +29,13 @@ const applicationDark = {
   ...application,
   ...declarations(':root[data-renderer="application"].dark'),
 };
+const pixelCss = postcss.parse(readFileSync("src/pixel-theme.css", "utf8"));
+const pixel = declarations(':root[data-ui-style="pixel"]', pixelCss);
+const pixelDark = declarations(':root[data-ui-style="pixel"].dark', pixelCss);
+const pixelActions = declarations(
+  ':root[data-ui-style="pixel"][data-renderer="application"]',
+  pixelCss,
+);
 
 function color(value: string, tokens: Record<string, string>): RGB {
   const alias = value.match(/^var\((--[\w-]+)\)$/);
@@ -59,6 +66,8 @@ function contrast(a: RGB, b: RGB) {
 describe.each([
   ["light", light],
   ["dark", dark],
+  ["pixel light", { ...light, ...pixel }],
+  ["pixel dark", { ...dark, ...pixel, ...pixelDark }],
 ] as const)("%s WCAG AA text palette", (_theme, tokens) => {
   const rgb = (name: string) => color(tokens[name], tokens);
   for (const foreground of [
@@ -151,6 +160,11 @@ it("keeps text and filled backgrounds separate from brand/chart primary in Tailw
 describe.each([
   ["light", applicationLight],
   ["dark", applicationDark],
+  ["pixel light", { ...applicationLight, ...pixel, ...pixelActions }],
+  [
+    "pixel dark",
+    { ...applicationDark, ...pixel, ...pixelDark, ...pixelActions },
+  ],
 ] as const)("%s application actions", (_theme, tokens) => {
   const rgb = (name: string) => color(tokens[name], tokens);
 

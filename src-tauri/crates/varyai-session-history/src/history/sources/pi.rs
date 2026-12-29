@@ -617,7 +617,6 @@ pub(super) fn load(
             );
         }
     }
-    let mut image_budget = 24 * 1024 * 1024;
     let mut deliveries = super::bosagent::Deliveries::default();
     for i in path {
         let row = &entries[i];
@@ -651,7 +650,7 @@ pub(super) fn load(
                 let start = out.turns.len();
                 let resolved;
                 let content = if agent == Agent::Bosagent && export.is_none() {
-                    resolved = super::bosagent::resolve_images(root, content, &mut image_budget);
+                    resolved = super::bosagent::resolve_images(root, content);
                     resolved.as_ref()
                 } else {
                     content

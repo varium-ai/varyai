@@ -158,8 +158,20 @@ export type HistoryStep =
   | { kind: "fileRead"; file: string; failed: boolean }
   | { kind: "thinking" }
   | { kind: "progress"; text: string }
-  | { kind: "toolCall"; name: string; callIndex?: number; detail?: string }
-  | { kind: "toolResult"; name: string; failed: boolean; callIndex?: number };
+  | {
+      kind: "toolCall";
+      name: string;
+      callIndex?: number;
+      detail?: string;
+      command?: string;
+    }
+  | {
+      kind: "toolResult";
+      name: string;
+      failed: boolean;
+      callIndex?: number;
+      output?: string;
+    };
 
 export type HistoryDetail = {
   bodyUnavailable?: string | null;

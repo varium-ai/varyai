@@ -186,6 +186,7 @@ impl RequestDiagnosticsRegistry {
             upstream_hints: Vec::new(),
             stall_tier: 0,
             invitation_excluded: false,
+            stream_failed: false,
         }));
         if let Ok(mut map) = self.inner.active.lock() {
             map.insert(id, state.clone());
@@ -450,6 +451,7 @@ struct RequestDiagState {
     upstream_hints: Vec<&'static str>,
     stall_tier: u8,
     invitation_excluded: bool,
+    stream_failed: bool,
 }
 
 // Classify only stable protocol codes and observed upstream responses. HTTP
@@ -509,6 +511,13 @@ impl RequestDiagnosticHandle {
 
     pub(super) fn exclude_from_star_invitation(&self) {
         if let Ok(mut state) = self.state.lock() {
+            state.invitation_excluded = true;
+        }
+    }
+
+    pub(super) fn mark_stream_failed(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.stream_failed = true;
             state.invitation_excluded = true;
         }
     }
@@ -1027,6 +1036,20 @@ fn is_invitation_model_path(path: &str) -> bool {
         || path == QODER_OFFICIAL_MODEL_PATH
 }
 
+fn tracks_model_activity(method: &str, path: &str) -> bool {
+    method == "POST"
+        && !path.starts_with("/private/")
+        && !matches!(
+            infer_agent_from_path(path),
+            "unknown" | "glm" | "doubaowork"
+        )
+        && (is_invitation_model_path(path)
+            || path.ends_with("/responses/compact")
+            || path.ends_with("/images/generations")
+            || path.ends_with("/images/edits")
+            || path.ends_with("/alpha/search"))
+}
+
 fn qualifies_for_invitation(state: &RequestDiagState, status: u16) -> bool {
     !state.invitation_excluded
         && (200..300).contains(&status)
@@ -1038,6 +1061,7 @@ fn qualifies_for_invitation(state: &RequestDiagState, status: u16) -> bool {
 
 struct DiagBody {
     body: Body,
+    activity: Option<crate::pixel_cat::Request>,
     state: Arc<Mutex<RequestDiagState>>,
     guard: Option<ActiveGuard>,
     status: u16,
@@ -1046,7 +1070,14 @@ struct DiagBody {
 }
 
 impl DiagBody {
-    fn record_invitation_completion(&mut self) {
+    fn record_completion(&mut self) {
+        if let Some(mut activity) = self.activity.take() {
+            activity.success = (200..300).contains(&self.status)
+                && self
+                    .state
+                    .try_lock()
+                    .is_ok_and(|s| s.chunks > 0 && s.error_code.is_none() && !s.stream_failed);
+        }
         if !self.invitation_recorded
             && self
                 .state
@@ -1075,11 +1106,12 @@ impl http_body::Body for DiagBody {
                     s.last_chunk_at = Some(Instant::now());
                 }
                 if self.body.is_end_stream() {
-                    self.record_invitation_completion();
+                    self.record_completion();
                 }
             }
             Poll::Ready(Some(Err(_))) => {
                 self.finished = true;
+                self.activity.take();
                 if let Some(mut guard) = self.guard.take() {
                     guard.mark_resolved();
                 }
@@ -1104,7 +1136,7 @@ impl http_body::Body for DiagBody {
             }
             Poll::Ready(None) => {
                 self.finished = true;
-                self.record_invitation_completion();
+                self.record_completion();
                 if let Some(mut guard) = self.guard.take() {
                     guard.mark_resolved();
                 }
@@ -1226,6 +1258,7 @@ pub async fn observe(
 
     let agent = infer_agent_from_path(raw_path);
     let method = static_method(request.method());
+    let activity = tracks_model_activity(method, raw_path).then(crate::pixel_cat::Request::begin);
     let invitation_excluded = method != "POST"
         || !is_invitation_model_path(raw_path)
         || super::intent::trace::request_kind(request.headers(), false).is_some();
@@ -1317,6 +1350,7 @@ pub async fn observe(
         parts,
         Body::new(DiagBody {
             body,
+            activity,
             state,
             guard: Some(guard),
             status,

@@ -199,9 +199,8 @@ body:has(.tray-panel),
   font-weight: 600;
 }
 
-.tray-brand img {
-  width: 21px;
-  height: 21px;
+.tray-brand .rt-cat {
+  width: 25.5px;
 }
 
 .tray-header > button {

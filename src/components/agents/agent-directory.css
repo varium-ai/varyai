@@ -173,7 +173,12 @@
   white-space: normal;
 }
 
-.agent-directory-rows,
+/* Keep the frame fixed while the rows scroll inside it. */
+.vary-agents [role="tabpanel"]:has(.agent-directory-rows) {
+  flex: 0 1 auto;
+}
+
+.vary-agents [role="tabpanel"]:has(.agent-directory-rows),
 .vary-agents [role="tabpanel"] > .mp-agent-empty {
   border: 1px solid var(--mp-line);
   border-radius: var(--radius);

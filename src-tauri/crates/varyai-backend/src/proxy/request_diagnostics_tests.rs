@@ -132,6 +132,19 @@ fn agent_inventory_matches_app_config_and_infers_every_agent_route() {
     assert_eq!(frontend_ids, backend_ids);
 
     for id in &frontend_ids {
+        for endpoint in [
+            "chat/completions",
+            "messages",
+            "responses",
+            "models/test:streamGenerateContent",
+        ] {
+            let path = format!("/connections/{id}/v1/{endpoint}");
+            assert_eq!(
+                tracks_model_activity("POST", &path),
+                !matches!(*id, "glm" | "doubaowork")
+            );
+            assert!(!tracks_model_activity("GET", &path));
+        }
         assert_eq!(canonical_agent_id(id), Some(*id));
         assert_eq!(
             infer_agent_from_path(&format!("/connections/{id}/v1/chat/completions")),
@@ -771,6 +784,65 @@ fn stall_watchdog_detects_pre_header_and_stream_stalls_without_duplicate_spam() 
     assert!(registry
         .snapshot_active_requests(stage_at + Duration::from_secs(200), Duration::ZERO)
         .is_empty());
+}
+
+#[test]
+fn activity_tracks_model_calls_only() {
+    for path in [
+        QODER_OFFICIAL_MODEL_PATH,
+        "/gateway/v1/messages",
+        "/pi/v1/chat/completions",
+        "/v1/responses/compact",
+        "/v1/images/edits",
+        "/v1/images/generations",
+        "/v1/alpha/search",
+        "/v1beta/models/test:generateContent",
+    ] {
+        assert!(tracks_model_activity("POST", path), "{path}");
+    }
+    for path in [
+        "/connections/unknown/v1/responses",
+        "/status",
+        "/private/trae/audit",
+        "/v1/messages/count_tokens",
+        "/v1beta/models/test:countTokens",
+        "/v1/models",
+        "/private/tool-risk/trae",
+    ] {
+        assert!(!tracks_model_activity("POST", path), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn expressions_wait_for_successful_body_completion_and_reject_failed_streams() {
+    use crate::pixel_cat::{Expression, Request as ModelRequest};
+    let registry = RequestDiagnosticsRegistry::new();
+    for app in AppType::all() {
+        for (status, interrupted, expected) in [
+            (200, false, Expression::Happy),
+            (200, true, Expression::Normal),
+            (429, false, Expression::Normal),
+        ] {
+            let diag = registry.test_handle(canonical_agent_id(app.as_str()).unwrap());
+            if interrupted {
+                diag.mark_stream_failed();
+            }
+            let (activity, expression) = ModelRequest::isolated();
+            let stream = DiagBody {
+                body: Body::from("synthetic"),
+                activity: Some(activity),
+                state: diag.state,
+                guard: None,
+                status,
+                finished: false,
+                invitation_recorded: false,
+            };
+            assert_eq!(expression(), Expression::Working);
+            let bytes = axum::body::to_bytes(Body::new(stream), 64).await.unwrap();
+            assert_eq!(bytes, "synthetic");
+            assert_eq!(expression(), expected, "{}", app.as_str());
+        }
+    }
 }
 
 #[tokio::test]

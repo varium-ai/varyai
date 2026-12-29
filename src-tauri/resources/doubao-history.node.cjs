@@ -107,6 +107,42 @@ test("desktop history extracts only visible block text and orders native indexes
   );
   assert.equal(JSON.stringify(result).includes("Synthetic tool input"), false);
 });
+
+test("restores legacy repository-linked prompts before their assistant reply", async () => {
+  for (const contentType of [10, 2001, 2070]) {
+    const content = { text: "How do I download the release?", internal: "Synthetic private field" };
+    const link = { url: "https://github.com/fixture/project", repo_name: "fixture/project", repo_id: "internal", ref: "main" };
+    const user = { ...row(1, 1, ""), content_type: contentType, content_block: [] };
+    if (contentType === 10) user.content = JSON.stringify({ ...content, link_model: link });
+    if (contentType === 2001) {
+      user.content = JSON.stringify(content);
+      user.attachments = [{ type: "link", url: link.url, extra: link }];
+    }
+    if (contentType === 2070) {
+      user.content_obj = content;
+      user.content_block = [{ content: { attachment_block: { attachments: [{ type: "link", url: link.url, extra: link }] } } }];
+    }
+    const page = await fixture({ response: { code: 0, data: { messages: [row(2, 2, "Synthetic answer"), user], has_more: false } } }).read(input);
+    assert.equal(page.messages.length, 2);
+    assert.equal(page.messages[0].role, "user");
+    assert.equal(page.messages[0].text, "[fixture/project](https://github.com/fixture/project) · main\n\nHow do I download the release?");
+    assert.equal(page.messages[1].text, "Synthetic answer");
+    assert.equal(page.complete, true);
+    assert.doesNotMatch(JSON.stringify(page), /Synthetic private field|repo_id/);
+  }
+});
+
+test("a missing native user prompt leaves the history partial without exposing repository metadata", async () => {
+  const unsupported = { ...row(1, 1, ""), content_type: 999, content_block: [],
+    content: JSON.stringify({ secret: "Synthetic private field" }),
+    attachments: [{ type: "link", url: "https://github.com/fixture/project?token=private", extra: { repo_id: "internal", repo_name: "fixture/project", ref: "main" } }],
+  };
+  const page = await fixture({ response: { code: 0, data: { messages: [unsupported, row(2, 2, "Synthetic answer")], has_more: false } } }).read(input);
+  assert.equal(page.messages.length, 1);
+  assert.equal(page.preserved, false);
+  assert.equal(page.complete, false);
+  assert.doesNotMatch(JSON.stringify(page), /Synthetic private field|token=private|repo_id/);
+});
 test("desktop steps retain public progress and omit private payloads", async () => {
   const blocks = [
     { thinking_block: {text:"private"} },
@@ -258,7 +294,7 @@ test("foreign conversation rows cannot claim completeness and non-visible bodies
   const page = await g.read(input);
   assert.equal(page.messages.length, 1);
   assert.equal(page.messages[0].text, "Visible reply");
-  assert.equal(page.complete, true);
+  assert.equal(page.complete, false);
   assert.equal(JSON.stringify(page).includes("tool_input"), false);
 });
 
@@ -407,7 +443,7 @@ test("ordinary desktop chats decode only the typed JSON text field", async () =>
     });
     const page = await invalid.read(input);
     assert.equal(page.messages.length, 0);
-    assert.equal(page.complete, true);
+    assert.equal(page.complete, false);
   }
 });
 
@@ -467,7 +503,9 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
   const pngBytes = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02,
   ]);
-  const pngDataUrl = `data:image/png;base64,${pngBytes.toString("base64")}`;
+  const largePng = Buffer.alloc(7 * 1024 * 1024);
+  pngBytes.copy(largePng);
+  const largeUrl = "data:image/png;base64," + largePng.toString("base64");
   const notRaster = Buffer.from("<html>not an image</html>");
   const fetchedUrls = [];
   const f = fixture({
@@ -478,9 +516,9 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
           ok: true,
           headers: { get: () => "image/png" },
           arrayBuffer: async () =>
-            pngBytes.buffer.slice(
-              pngBytes.byteOffset,
-              pngBytes.byteOffset + pngBytes.byteLength,
+            largePng.buffer.slice(
+              largePng.byteOffset,
+              largePng.byteOffset + largePng.byteLength,
             ),
         };
       }
@@ -513,7 +551,7 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
                   attachment_block: {
                     attachments: [
                       { type: 8, src: "https://cdn.invalid/good.png?sig=secret" },
-                      { type: 8, src: { url: pngDataUrl } },
+                      { type: 8, src: { url: largeUrl } },
                       { type: 8, src: "https://cdn.invalid/bad-mime?sig=secret" },
                       { type: 8, src: "https://cdn.invalid/missing?sig=secret" },
                       { type: 8, src: "http://insecure.invalid/nope.png" },
@@ -549,10 +587,8 @@ test("image attachments resolve validated raster data URLs and fetch https URLs 
   assert.equal(result.outcome, "ok");
   assert.equal(result.messages.length, 1);
   assert.equal(result.messages[0].images, 7);
-  assert.deepEqual(
-    JSON.parse(JSON.stringify(result.messages[0].imageUrls)),
-    [pngDataUrl, pngDataUrl, pngDataUrl],
-  );
+  assert.equal(result.messages[0].imageUrls.length, 3);
+  assert.ok(result.messages[0].imageUrls.every((url) => url === largeUrl));
   assert.deepEqual(
     JSON.parse(JSON.stringify(result.messages[0].localImagePaths)),
     ["/private/tmp/shot.png"],

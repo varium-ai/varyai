@@ -1,4 +1,5 @@
 use super::*;
+use crate::history::command_preview;
 use std::collections::HashMap;
 
 // IDs stay within the current prompt. Only public progress, validated tool
@@ -10,25 +11,29 @@ pub(super) struct Steps {
     next_call: usize,
 }
 
-// Project only fields intended as user-facing labels or bounded file targets.
-// Commands, file bodies, private reasoning, and raw results stay in storage.
+// Project user-facing labels and bounded file targets. Native shell adapters
+// opt into separate, redacted command and output previews.
 fn tool_detail(name: &str, input: &Value) -> Option<String> {
     use varyai_backend::proxy::security::runtime::get_security_runtime;
     use varyai_backend::services::tool_risk::sanitize::transcript::redact_transcript_text;
 
-    let parsed;
-    let input = if let Some(raw) = input.as_str() {
-        if raw.len() > MAX_BYTES {
-            return None;
-        }
-        parsed = serde_json::from_str::<Value>(raw).ok()?;
-        &parsed
-    } else {
-        input
-    };
     let tool = name.to_ascii_lowercase();
     let files;
     let label = match tool.as_str() {
+        "toolsearch" | "tool_search" => {
+            files = input["tool_names"]
+                .as_array()?
+                .iter()
+                .take(8)
+                .filter_map(Value::as_str)
+                .filter(|name| valid_tool_name(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            &files
+        }
+        "deferexecutetool" => input["toolName"]
+            .as_str()
+            .filter(|name| valid_tool_name(name))?,
         "bash" | "shell" | "terminal" | "command_execution" | "exec_command" | "run_command" => {
             let label = input["description"].as_str()?.trim();
             if label.contains(['/', '\\', '=', ':', '`', '$']) {
@@ -173,26 +178,43 @@ impl Steps {
         }
     }
 
-    pub(super) fn call(&mut self, id: Option<&str>, name: Option<&str>, input: &Value) {
+    pub(super) fn shell_call(&mut self, id: Option<&str>, name: Option<&str>, input: &Value) {
         let Some(name) = name.filter(|s| valid_tool_name(s)) else {
             return;
         };
         let id = id.filter(|id| !id.is_empty() && id.len() <= 256);
+        let decoded;
+        let input = if let Some(raw) = input.as_str() {
+            decoded = (raw.len() <= MAX_BYTES)
+                .then(|| serde_json::from_str(raw).ok())
+                .flatten()
+                .unwrap_or(Value::Null);
+            &decoded
+        } else {
+            input
+        };
         let detail = tool_detail(name, input);
+        let command = is_shell(name)
+            .then(|| input["command"].as_str().and_then(command_preview::command))
+            .flatten();
         if let Some((prior_name, index)) = id.and_then(|key| self.calls.get(key)) {
             // Harness can record the same call twice. The second record may
             // have structured input that was absent from the assistant event.
-            if prior_name == name && detail.is_some() {
+            if prior_name == name && (detail.is_some() || command.is_some()) {
                 for step in self.pending.iter_mut().rev() {
                     if let HistoryStep::ToolCall {
                         call_index: Some(prior),
                         detail: existing,
+                        command: prior_command,
                         ..
                     } = step
                     {
                         if prior == index {
                             if existing.is_none() {
                                 *existing = detail;
+                            }
+                            if prior_command.is_none() {
+                                *prior_command = command;
                             }
                             break;
                         }
@@ -201,48 +223,104 @@ impl Steps {
             }
             return;
         }
-        let index = self.record_call(name, detail);
+        let index = self.record_call(name, detail, command);
         if let Some(id) = id {
             self.calls.insert(id.to_owned(), (name.to_owned(), index));
         }
     }
 
-    fn record_call(&mut self, name: &str, detail: Option<String>) -> usize {
+    fn record_call(
+        &mut self,
+        name: &str,
+        detail: Option<String>,
+        command: Option<String>,
+    ) -> usize {
         let index = self.next_call;
         self.next_call += 1;
         self.pending.push(HistoryStep::ToolCall {
             name: name.into(),
             detail,
+            command,
             call_index: Some(index),
         });
         index
     }
 
-    pub(super) fn result(&mut self, id: Option<&str>, failed: bool) {
-        if let Some(step) = self.take_result(id, failed) {
+    pub(super) fn shell_result(&mut self, id: Option<&str>, failed: bool, body: &Value) {
+        if let Some(step) = self.take_shell_result(id, failed, body) {
             self.pending.push(step);
         }
     }
 
+    pub(super) fn terminal_call(&mut self, name: &str, id: Option<&str>, args: &Value) {
+        if id.is_some_and(|key| !key.is_empty() && key.len() <= 256) {
+            self.shell_call(id, Some(name), args);
+        }
+    }
+
+    pub(super) fn terminal_result(
+        &mut self,
+        name: &str,
+        id: Option<&str>,
+        failed: bool,
+        body: &Value,
+    ) {
+        if id
+            .and_then(|key| self.calls.get(key))
+            .is_some_and(|(tool, _)| tool == name)
+        {
+            self.shell_result(id, failed, body);
+        }
+    }
+
     pub(super) fn take_result(&mut self, id: Option<&str>, failed: bool) -> Option<HistoryStep> {
+        self.take_shell_result(id, failed, &Value::Null)
+    }
+
+    fn take_shell_result(
+        &mut self,
+        id: Option<&str>,
+        failed: bool,
+        body: &Value,
+    ) -> Option<HistoryStep> {
         let (name, index) = self.calls.remove(id?)?;
+        let output = if is_shell(&name) {
+            command_preview::text_blocks(body)
+                .as_deref()
+                .and_then(command_preview::output)
+        } else {
+            None
+        };
         Some(HistoryStep::ToolResult {
             name,
             failed,
+            output,
             call_index: Some(index),
         })
     }
 
     pub(super) fn tool_status(&mut self, name: &str, status: &str, input: &Value) {
+        self.tool_status_with_preview(name, status, input, None, None);
+    }
+
+    pub(super) fn tool_status_with_preview(
+        &mut self,
+        name: &str,
+        status: &str,
+        input: &Value,
+        command: Option<String>,
+        output: Option<String>,
+    ) {
         if !valid_tool_name(name) {
             return;
         }
-        let index = self.record_call(name, tool_detail(name, input));
+        let index = self.record_call(name, tool_detail(name, input), command);
         if matches!(status, "completed" | "error" | "failed") {
             self.pending.push(HistoryStep::ToolResult {
                 name: name.into(),
                 failed: status != "completed",
                 call_index: Some(index),
+                output,
             });
         }
     }
@@ -264,4 +342,21 @@ impl Steps {
             parsed.turns.push(turn);
         }
     }
+}
+
+pub(super) fn is_shell(name: &str) -> bool {
+    matches!(
+        name,
+        "Bash"
+            | "bash"
+            | "Shell"
+            | "shell"
+            | "terminal"
+            | "exec"
+            | "run_shell_command"
+            | "exec_command"
+            | "run_command"
+            | "shell_command"
+            | "command_execution"
+    )
 }

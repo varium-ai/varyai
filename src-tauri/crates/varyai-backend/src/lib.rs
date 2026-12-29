@@ -30,6 +30,7 @@ pub mod misc_commands;
 pub mod oauth_state;
 pub mod opencode_config;
 pub mod panic_hook;
+pub mod pixel_cat;
 pub mod prompt;
 pub mod prompt_files;
 pub mod provider;
