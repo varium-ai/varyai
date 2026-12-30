@@ -1289,7 +1289,7 @@ pub(super) fn project_branch(
     id: &str,
     journal: Option<&Path>,
 ) -> Result<()> {
-    let mut nodes = HashMap::new();
+    let mut nodes = indexmap::IndexMap::new();
     let mut leaf = None;
     parsed.countable_history &= whole_journal(buf, whole);
     for record in records(buf, whole) {
@@ -1332,27 +1332,35 @@ pub(super) fn project_branch(
     if leaf.is_none() {
         parsed.countable_history = false;
     }
-    let mut branch = Vec::new();
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
     while let Some(key) = leaf {
-        let Some(v) = nodes.remove(&key) else {
+        let Some(index) = nodes.get_index_of(&key).filter(|&i| seen.insert(i)) else {
             parsed.countable_history = false;
             break;
         };
-        leaf = field(&v, "parentUuid").map(str::to_owned);
-        branch.push(v);
+        leaf = field(&nodes[index], "parentUuid").map(str::to_owned);
+        chain.push(index);
     }
     // Archiving the session also affects inactive branches.
     if nodes
         .values()
-        .any(|v| v["type"] == "user" && v["isMeta"] != true)
+        .enumerate()
+        .any(|(i, v)| !seen.contains(&i) && v["type"] == "user" && v["isMeta"] != true)
     {
         parsed.countable_history = false;
     }
+    chain.reverse();
+    let branch = if agent == Agent::ClaudeDesktop {
+        native::claude_branch_rows(nodes, chain)
+    } else {
+        chain.into_iter().map(|i| nodes[i].take()).collect()
+    };
     let mut prompts = 0;
     let mut steps = steps::Steps::default();
     let mut presented = HashMap::new();
     let mut qwen_parent = None;
-    for v in branch.iter().rev() {
+    for v in &branch {
         let parent = qwen_parent.take();
         if v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;

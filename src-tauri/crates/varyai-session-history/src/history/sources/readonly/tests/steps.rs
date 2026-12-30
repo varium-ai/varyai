@@ -316,6 +316,105 @@ fn doubao_projects_local_command_results() {
     assert!(!view.to_string().contains("unmatched fixture"));
 }
 
+fn desktop_parallel_journal() -> Vec<Value> {
+    vec![
+        json!({"type":"user","uuid":"u","message":{"role":"user","content":"Question"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"u","message":{"id":"batch","role":"assistant","content":[{"type":"tool_use","name":"mcp__visualize__read_me","id":"first"}]}}),
+        json!({"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"batch","role":"assistant","content":[{"type":"tool_use","name":"mcp__workspace__bash","id":"second"}]}}),
+        json!({"type":"user","uuid":"ra","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"first","content":"omit-result"},{"type":"text","text":"omit-prompt"}]}}),
+        json!({"type":"user","uuid":"rb","parentUuid":"b","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"second","content":"omit-result"}]}}),
+        json!({"type":"assistant","uuid":"answer","parentUuid":"rb","message":{"role":"assistant","content":"Answer"}}),
+    ]
+}
+
+fn desktop_parallel_steps(rows: Vec<Value>) -> Vec<Value> {
+    let mut journal = String::new();
+    for mut row in rows {
+        row["sessionId"] = json!("session");
+        journal.push_str(&row.to_string());
+        journal.push('\n');
+    }
+    let mut parsed = native::Parsed::empty(false, None);
+    files::project_branch(
+        Agent::ClaudeDesktop,
+        &mut parsed,
+        journal.as_bytes(),
+        true,
+        "session",
+        None,
+    )
+    .unwrap();
+    assert_eq!(parsed.native_prompt_count, Some(1));
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    assert!(!view.to_string().contains("omit-"));
+    assert_eq!(view[1]["text"], "Answer");
+    view[1]["steps"].as_array().unwrap().clone()
+}
+
+#[test]
+fn desktop_parallel_results_match_split_calls_in_either_completion_order() {
+    for reverse in [false, true] {
+        let mut rows = desktop_parallel_journal();
+        if reverse {
+            rows[3]["message"]["content"][0]["is_error"] = json!(true);
+            rows[3]["message"]["content"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(1);
+            rows.swap(3, 4);
+            rows[5]["parentUuid"] = json!("ra");
+        }
+        let steps = desktop_parallel_steps(rows);
+        assert_eq!(steps.len(), 4);
+        for (index, name) in ["mcp__visualize__read_me", "mcp__workspace__bash"]
+            .iter()
+            .enumerate()
+        {
+            let result = &steps[if reverse { 3 - index } else { 2 + index }];
+            assert_eq!(steps[index]["name"], *name);
+            assert_eq!(result["name"], *name);
+            assert_eq!(result["callIndex"], steps[index]["callIndex"]);
+            assert_eq!(result["failed"], reverse && index == 0);
+        }
+    }
+}
+
+#[test]
+fn desktop_parallel_results_require_a_visible_unambiguous_match() {
+    for change in [
+        "missing",
+        "sidechain",
+        "meta",
+        "other-parent",
+        "hidden",
+        "different-id",
+        "duplicate-call",
+    ] {
+        let mut rows = desktop_parallel_journal();
+        match change {
+            "missing" => {
+                rows.remove(3);
+            }
+            "sidechain" => rows[3]["isSidechain"] = json!(true),
+            "meta" => rows[3]["isMeta"] = json!(true),
+            "other-parent" => rows[3]["parentUuid"] = json!("u"),
+            "hidden" => rows[3]["message"]["content"][0]["ignored"] = json!(true),
+            "different-id" => rows[3]["message"]["content"][0]["tool_use_id"] = json!("unknown"),
+            "duplicate-call" => {
+                let call = rows[1]["message"]["content"][0].clone();
+                rows[2]["message"]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(call);
+            }
+            _ => unreachable!(),
+        }
+        let steps = desktop_parallel_steps(rows);
+        assert_eq!(steps.len(), 3, "{change}");
+        assert_eq!(steps[2]["name"], "mcp__workspace__bash");
+    }
+}
+
 #[test]
 fn desktop_branch_steps() {
     let mut parsed = native::Parsed::empty(false, None);

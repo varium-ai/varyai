@@ -10454,12 +10454,22 @@ Inventory checked against frontend APP_IDS and backend APPS before implementatio
 | `bosagent` | Legacy / China / International desktop; macOS and Windows shared native-file adapter; existing Chat Completions route | Explicit connection may replace only a validated orphan VaryAI loopback provider when no managed registry, desktop catalog or live credential exists; authenticated native deletion markers advance their revision on reconnect. Active/suspended receipts retain existing recovery. Other routes and malformed input remain conflicts; unrelated settings preserved. | Seven synthetic adapter regressions cover all three edition directories, full native-delete/reapply, authenticated tombstone revisions and foreign/ambiguous record rejection; all seven passed on macOS. Installed China 0.3.11 source/config shape inspected; detached runtime entry backed up and removed locally. Native connection/reply, Windows and other-edition acceptance pending. |
 ## Claude Code parallel tool-result history (2026-12-17)
 
+The December 30, 2026 follow-up uses the same inventory for the Desktop Code and
+Cowork JSONL reader on macOS and Windows. In the reported Cowork journal,
+two assistant fragments shared a message ID. Each result pointed at its own
+call fragment. The active answer followed the second result. The shared
+reader restores only verified results, with the selected result taking
+precedence over duplicates. Desktop retains its own grant, branch selection
+and archive eligibility checks. A read-only macOS replay through the Cowork
+index matched all three calls to one successful result each and retained
+the SVG preview. No transcript data was added to the fixtures.
+
 Pre-implementation inventory: frontend APP_IDS, backend connection APPS, and session access Agent::ALL (including the legacy omp alias). Restore structured results belonging to calls on the selected Claude Code branch, including verified split fragments; retain branch selection, source order, timestamps and source files. Detail, search, export and handoff share the reader. No forwarding or tool-security policy changes. See [verification record](2026-12-17-claude-parallel-tool-results.md).
 
 | Agent ID | Entry points / native adapters | Runtime behavior / UI state | Verification |
 | --- | --- | --- | --- |
 | `claude` | CLI JSONL on macOS, Windows and Linux; detail/search/export/handoff | Recover verified parallel results; preserve selected branch and export tool toggle | 7 new regressions passed; history 335 passed / 6 native ignored; integration 124 passed; native macOS/Windows acceptance pending |
-| `claude-desktop` | Separate desktop index and read-only adapter on macOS/Windows | Existing text-only adapter does not enter the changed Claude Code decoder | Inventory assessed; native acceptance not claimed |
+| `claude-desktop` | Desktop Code and Cowork index and read-only journals on macOS/Windows | Match parallel results to selected calls and preserve missing and failed outcomes in activity rows | Split-call and branch isolation fixtures passed. Cowork replay passed on macOS. Installed UI, linked Code and Windows native replay pending. |
 | `codex` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |
 | `gemini` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |
 | `grokbuild` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |
