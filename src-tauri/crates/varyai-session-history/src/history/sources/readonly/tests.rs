@@ -2321,16 +2321,21 @@ fn symlinks_and_index_paths_cannot_redirect_to_a_sibling_store() {
 
 #[test]
 fn desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code() {
+    use serde_json::json;
+
     const VAR: &str = "VARY_TEST_DESKTOP_HISTORY_HOME";
     let Some(root) = std::env::var_os(VAR) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::write(root.join("fixture.marker"), []).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::sources::readonly::tests::desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code"])
-            .env(VAR, &root).env("CC_SWITCH_TEST_HOME", &root).env("HOME", &root)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(VAR, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
             .env("CLAUDE_CONFIG_DIR", root.join("cli"))
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };
@@ -2343,15 +2348,76 @@ fn desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code() {
     let account = "claude-code-sessions/acct/org/local_code.json";
     let standard = root.join("Claude");
     let third_party = root.join("Claude-3p");
+    let cowork_cli = "10000000-0000-4000-8000-000000000002";
+    let cowork_id = "45e50000-0000-4000-8000-000000000001";
+    let base = "local-agent-mode-sessions/acct/org";
     fixture(
         &standard,
-        "local-agent-mode-sessions/acct/org/local_task.json",
-        r#"{"sessionId":"local_task","title":"Cowork","lastActivityAt":1722000000000}"#,
+        &format!("{base}/local_{cowork_id}.json"),
+        json!({"sessionId":format!("local_{cowork_id}"),"cliSessionId":cowork_cli,"title":"Cowork","lastActivityAt":1722000000000_u64}).to_string(),
     );
-    fixture(&third_party, account, serde_json::json!({"sessionId":"local_code","cliSessionId":id,"title":"Code","lastActivityAt":1722000001000_u64}).to_string());
+    fixture(&third_party, account, json!({"sessionId":"local_code","cliSessionId":id,"title":"Code","lastActivityAt":1722000001000_u64}).to_string());
     let cli = root.join("cli");
     assert!(varyai_backend::config::get_device_config_dir().starts_with(&root));
-    fixture(&cli, &format!("projects/p/{id}.jsonl"), serde_json::json!({"type":"user","uuid":"u","sessionId":id,"entrypoint":"claude-desktop","message":{"role":"user","content":"A Desktop question"}}).to_string());
+    let widget = r#"<svg viewBox="0 0 20 20"><circle r="5"/></svg>"#;
+    let lines = [
+        ("user", json!("A Desktop question")),
+        (
+            "assistant",
+            json!([{"type":"thinking", "thinking":"omit-reasoning"}]),
+        ),
+        (
+            "assistant",
+            json!([{
+                "type":"tool_use", "id":"read", "name":"mcp__visualize__read_me",
+                "input":{"topic":"omit-input"}
+            }]),
+        ),
+        (
+            "user",
+            json!([{"type":"tool_result", "tool_use_id":"read", "content":"omit-result"}]),
+        ),
+        ("assistant", json!([{"type":"text", "text":"Drawing"}])),
+        (
+            "assistant",
+            json!([{
+                "type":"tool_use", "id":"widget", "name":"mcp__visualize__show_widget",
+                "input":{"widget_code":widget}
+            }]),
+        ),
+        (
+            "user",
+            json!([{"type":"tool_result", "tool_use_id":"widget", "content":"omit-result"}]),
+        ),
+        (
+            "assistant",
+            json!([
+                {"type":"redacted_thinking", "data":"omit-private"},
+                {"type":"text", "text":"Done"}
+            ]),
+        ),
+    ];
+    let journal = |id: &str| {
+        lines
+            .iter()
+            .enumerate()
+            .map(|(i, (role, content))| {
+                json!({
+                    "type":role, "uuid":i.to_string(), "sessionId":id,
+                    "parentUuid":i.checked_sub(1).map(|n| n.to_string()),
+                    "entrypoint":"claude-desktop", "message":{"role":role, "content":content}
+                })
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    fixture(&cli, &format!("projects/p/{id}.jsonl"), journal(id));
+    fixture(
+        &standard,
+        &format!("{base}/45e50000/.claude/projects/p/{cowork_cli}.jsonl"),
+        journal(cowork_cli),
+    );
     let home = store(&third_party).unwrap();
     let page = list_page(
         Agent::ClaudeDesktop,
@@ -2381,9 +2447,37 @@ fn desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code() {
     assert!(read().is_empty());
     let scope = digest(cli.canonicalize().unwrap().to_str().unwrap().as_bytes());
     crate::access::update(Agent::Claude, Some(&scope)).unwrap();
-    assert_eq!(read()[0].text, "A Desktop question");
+    let check = |turns: Vec<Turn>| {
+        let messages = images::messages(turns.into_iter(), &[]);
+        assert_eq!(messages[0].text, "A Desktop question");
+        assert_eq!(messages[1].text, "Drawing");
+        assert_eq!(messages[2].image_urls.len(), 1);
+        assert_eq!(messages[3].text, "Done");
+        let steps = messages.iter().flat_map(|m| &m.steps).collect::<Vec<_>>();
+        assert_eq!(
+            serde_json::to_value(steps).unwrap(),
+            json!([
+                {"kind":"thinking"},
+                {"kind":"toolCall","name":"mcp__visualize__read_me","callIndex":0},
+                {"kind":"toolResult","name":"mcp__visualize__read_me","callIndex":0,"failed":false},
+                {"kind":"toolCall","name":"mcp__visualize__show_widget","callIndex":1},
+                {"kind":"toolResult","name":"mcp__visualize__show_widget","callIndex":1,"failed":false},
+                {"kind":"thinking"}
+            ])
+        );
+        assert!(!serde_json::to_string(&messages).unwrap().contains("omit-"));
+    };
+    check(read());
     crate::access::update(Agent::Claude, None).unwrap();
     assert!(read().is_empty());
+    let cowork = store(&standard).unwrap();
+    let file = locate(&cowork, &standard, &page.rows[1].reference).unwrap();
+    check(
+        load(Agent::ClaudeDesktop, &standard, &cowork, &file, None)
+            .unwrap()
+            .0
+            .turns,
+    );
 }
 
 #[test]

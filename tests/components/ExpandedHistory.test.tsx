@@ -14,6 +14,7 @@ import { emitTauriEvent } from "../msw/tauriMocks";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
+import zh from "@/i18n/locales/zh.json";
 import * as clipboard from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
 import { settingsApi } from "@/lib/api/settings";
@@ -139,13 +140,21 @@ it.each(inventory)(
     );
     expect(groups).toHaveLength(1);
     expect(groups[0].open).toBe(false);
-    expect(groups[0].querySelectorAll(".history-step-entry")).toHaveLength(1);
+    expect(groups[0].querySelectorAll(".history-step-entry")).toHaveLength(2);
+    expect(groups[0].querySelector("summary")).toHaveTextContent("Thinking");
+    expect(groups[0].querySelector("summary")).toHaveTextContent(
+      "Tool records (1)",
+    );
+    expect(view.container.querySelector(".history-thinking")).toBeVisible();
     expect(
       view.container.querySelector(".history-image-unavailable"),
     ).toBeVisible();
     const summary = groups[0].querySelector("summary")!;
     fireEvent.click(summary);
     expect(groups[0].open).toBe(true);
+    expect(groups[0].querySelector(".history-step-label")).toHaveTextContent(
+      "Thinking",
+    );
     expect(groups[0]).not.toHaveTextContent("No thinking details available");
     expect(groups[0]).toHaveTextContent("Read");
     expect(groups[0]).toHaveTextContent("Failed");
@@ -159,6 +168,86 @@ it.each(inventory)(
   },
 );
 const btn = (name: string) => screen.getByRole("button", { name });
+it("pairs Claude Desktop visualization results across an inline image and shows recorded thinking", async () => {
+  const svg =
+    "data:image/svg+xml;base64," +
+    btoa('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>');
+  const read = "mcp__visualize__read_me";
+  const widget = "mcp__visualize__show_widget";
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        text: "Drawing",
+        images: 0,
+        steps: [
+          { kind: "thinking" },
+          { kind: "toolCall", name: read, callIndex: 0 },
+          { kind: "toolResult", name: read, callIndex: 0, failed: false },
+          { kind: "thinking" },
+        ],
+      },
+      {
+        role: "assistant",
+        text: "",
+        images: 1,
+        imageUrls: [svg],
+        steps: [{ kind: "toolCall", name: widget, callIndex: 1 }],
+      },
+      {
+        role: "assistant",
+        text: "Drawing complete",
+        images: 0,
+        steps: [
+          { kind: "toolResult", name: widget, callIndex: 1, failed: false },
+          { kind: "thinking" },
+        ],
+      },
+      { role: "user", text: "Export", images: 0 },
+      {
+        role: "assistant",
+        text: "Export in progress",
+        images: 0,
+        steps: [
+          {
+            kind: "toolCall",
+            name: "mcp__session_info__read_conversation",
+            callIndex: 1,
+          },
+        ],
+      },
+    ],
+  });
+  const i18n = createInstance();
+  await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
+  const view = mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("claude-desktop")}
+        stores={[access("claude-desktop")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText("Drawing complete")).toBeVisible();
+  const groups = view.container.querySelectorAll("details.history-steps");
+  expect(groups).toHaveLength(3);
+  expect(groups[0].querySelector("summary")).toHaveTextContent("思考步骤");
+  expect(groups[0].querySelector("summary")).toHaveTextContent("1 条工具记录");
+  for (const group of groups) fireEvent.click(group.querySelector("summary")!);
+  expect(screen.getAllByText(widget)).toHaveLength(1);
+  expect(groups[0]).toHaveTextContent(read);
+  expect(groups[1]).toHaveTextContent(widget);
+  expect(groups[1]).toHaveTextContent("已完成");
+  expect(groups[2]).toHaveTextContent("暂无结果");
+  expect(screen.getByRole("img")).toBeVisible();
+  expect(screen.getByRole("img").closest("details")).toBeNull();
+  expect(screen.getByText("Export in progress")).toBeVisible();
+});
 it.each(inventory)(
   "keeps %s message layout and scrolling inside the transcript",
   async (agent) => {
@@ -772,6 +861,92 @@ it.each([true, false])(
     );
   },
 );
+
+it.each(inventory)(
+  "shows recorded web searches and their outcomes for %s",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        ...detail.messages,
+        {
+          role: "assistant",
+          text: "Search answer",
+          images: 0,
+          steps: [
+            { kind: "toolCall", name: "WebSearch", callIndex: 0 },
+            {
+              kind: "toolResult",
+              name: "WebSearch",
+              callIndex: 0,
+              failed: false,
+            },
+            { kind: "toolCall", name: "web_search", callIndex: 1 },
+            {
+              kind: "toolResult",
+              name: "web_search",
+              callIndex: 1,
+              failed: true,
+            },
+          ],
+        },
+      ],
+    });
+    const view = transcript(agent);
+    await screen.findByText("Search answer");
+    const summary = view.container.querySelector(".history-steps > summary")!;
+    expect(summary).toHaveTextContent("sessionHistory.activityWebSearches");
+    expect(summary).toHaveTextContent("sessionHistory.activityWebSearchFailed");
+    fireEvent.click(summary);
+    expect(
+      screen.getAllByText("sessionHistory.activityWebSearch"),
+    ).toHaveLength(2);
+    expect(
+      view.container.querySelectorAll('[data-outcome="failed"]'),
+    ).toHaveLength(1);
+  },
+);
+
+it("identifies tool discovery and failed Cowork web searches in the collapsed activity", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      {
+        role: "assistant",
+        text: "Search failed",
+        images: 0,
+        steps: [
+          {
+            kind: "toolCall",
+            name: "ToolSearch",
+            detail: "WebSearch",
+            callIndex: 0,
+          },
+          {
+            kind: "toolResult",
+            name: "ToolSearch",
+            callIndex: 0,
+            failed: false,
+          },
+          { kind: "toolCall", name: "WebSearch", callIndex: 1 },
+          { kind: "toolCall", name: "WebSearch", callIndex: 2 },
+          { kind: "toolResult", name: "WebSearch", callIndex: 2, failed: true },
+          { kind: "toolResult", name: "WebSearch", callIndex: 1, failed: true },
+        ],
+      },
+    ],
+  });
+  const view = transcript("claude-desktop");
+  await screen.findByText("Search failed");
+  const summary = view.container.querySelector(".history-steps > summary")!;
+  expect(summary).toHaveTextContent("sessionHistory.activityToolSearches");
+  expect(summary).toHaveTextContent("sessionHistory.activityWebSearchFailed");
+  fireEvent.click(summary);
+  expect(screen.getAllByText("sessionHistory.stepStatusFailed")).toHaveLength(
+    2,
+  );
+});
 
 it("shows a concise activity summary and opens a tool's recorded detail", async () => {
   vi.mocked(nativeHistoryApi.read).mockResolvedValue({
@@ -2837,6 +3012,38 @@ it("omits continue for an empty Claude file", async () => {
   expect(
     screen.queryByRole("button", { name: "sessionHistory.continue" }),
   ).toBeNull();
+});
+
+it("opens a matched Claude Desktop widget tool even when it has only a status", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      {
+        role: "assistant",
+        text: "Done",
+        images: 0,
+        steps: [
+          {
+            kind: "toolResult",
+            name: "mcp__visualize__show_widget",
+            failed: false,
+          },
+        ],
+      },
+    ],
+  });
+  mount(
+    <HistoryTranscript
+      row={row("claude-desktop")}
+      stores={[access("claude-desktop")]}
+      term="show_widget"
+      onRefresh={vi.fn()}
+      trashBusy={false}
+      onTrash={vi.fn()}
+    />,
+  );
+  const hit = await screen.findByText("show_widget", { selector: "mark" });
+  await waitFor(() => expect(hit.closest("details")?.open).toBe(true));
 });
 
 it("opens a matching public step without loading unrelated transcript pages", async () => {

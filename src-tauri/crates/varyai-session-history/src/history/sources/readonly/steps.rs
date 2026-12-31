@@ -5,9 +5,10 @@ use std::collections::HashMap;
 // IDs stay within the current prompt. Only public progress, validated tool
 // names and outcomes can travel from a native event to the transcript.
 #[derive(Default)]
-pub(super) struct Steps {
+pub(in crate::history) struct Steps {
     pending: Vec<HistoryStep>,
     calls: HashMap<String, (String, usize)>,
+    server_searches: HashMap<String, usize>,
     next_call: usize,
 }
 
@@ -20,6 +21,19 @@ fn tool_detail(name: &str, input: &Value) -> Option<String> {
     let tool = name.to_ascii_lowercase();
     let files;
     let label = match tool.as_str() {
+        "toolsearch" if input["tool_names"].is_null() => {
+            let selection = input["query"].as_str()?.strip_prefix("select:")?;
+            let names = selection
+                .split(',')
+                .map(str::trim)
+                .take(9)
+                .collect::<Vec<_>>();
+            if names.len() > 8 || !names.iter().all(|name| valid_tool_name(name)) {
+                return None;
+            }
+            files = names.join(", ");
+            &files
+        }
         "toolsearch" | "tool_search" => {
             files = input["tool_names"]
                 .as_array()?
@@ -137,6 +151,50 @@ fn native_file_deliveries_use_only_safe_basenames() {
 }
 
 impl Steps {
+    // Hosted searches put both blocks on the assistant side. Keep their IDs
+    // separate from client tools and never project queries or search payloads.
+    pub(in crate::history) fn server_search(&mut self, block: &Value) {
+        if !native::visible_visual_block(block) {
+            return;
+        }
+        let id = |key: &str| {
+            block[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+        };
+        match native::field(block, "type") {
+            "server_tool_use" if block["name"] == "web_search" && block["input"].is_object() => {
+                let Some(id) = id("id") else { return };
+                if !self.server_searches.contains_key(id) {
+                    let index = self.record_call("web_search", None, None);
+                    self.server_searches.insert(id.to_owned(), index);
+                }
+            }
+            "web_search_tool_result" => {
+                let failed = match &block["content"] {
+                    Value::Array(items)
+                        if items.iter().all(|item| item["type"] == "web_search_result") =>
+                    {
+                        false
+                    }
+                    error if error["type"] == "web_search_tool_result_error" => true,
+                    _ => return,
+                };
+                if let Some(index) =
+                    id("tool_use_id").and_then(|id| self.server_searches.remove(id))
+                {
+                    self.pending.push(HistoryStep::ToolResult {
+                        name: "web_search".into(),
+                        failed,
+                        output: None,
+                        call_index: Some(index),
+                    });
+                }
+            }
+            _ => (),
+        }
+    }
+
     pub(super) fn thinking(&mut self) {
         self.pending.push(HistoryStep::Thinking);
     }
@@ -325,14 +383,15 @@ impl Steps {
         }
     }
 
-    pub(super) fn attach(&mut self, turn: Option<&mut Turn>) {
+    pub(in crate::history) fn attach(&mut self, turn: Option<&mut Turn>) {
         if let Some(turn) = turn.filter(|t| t.role == "assistant") {
             turn.steps.append(&mut self.pending);
         }
     }
 
-    pub(super) fn finish(&mut self, parsed: &mut native::Parsed) {
+    pub(in crate::history) fn finish(&mut self, parsed: &mut native::Parsed) {
         self.calls.clear();
+        self.server_searches.clear();
         self.attach(parsed.turns.last_mut().filter(|turn| {
             turn.text.is_empty() && (!turn.images.is_empty() || !turn.attachments.is_empty())
         }));

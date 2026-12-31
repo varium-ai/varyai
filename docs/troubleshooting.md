@@ -286,6 +286,29 @@ The reader does not scan the rest of the computer for a replacement. Report the
 Agent edition, OS, message role and whether the image was sent or generated;
 omit private file paths, signed image URLs and raw conversation data.
 
+## Claude Desktop thinking and tools in conversation history
+
+Open the original Code or Cowork conversation in History. The activity summary
+shows a thinking marker when the journal recorded one. A marker indicates that
+thinking occurred. Expand the summary to see the recorded tool names and their
+outcomes. A visualization can appear between a tool call and its result. Both
+events share one entry when their name and call index match within the same turn.
+The image and final answer stay visible when the activity list is collapsed.
+
+Claude Desktop can also write a Markdown recap that uses tool-name placeholders
+or reconstructs calls from context. To verify the events, match the session ID
+to the local journal. Titles and opening prompts can repeat. Desktop Code also
+requires history access to the linked Claude Code store.
+
+## Claude web searches in conversation history
+
+Expand the activity summary to inspect recorded tool discovery and individual
+web searches. A failed search appears in the summary even when tool discovery
+succeeded. Both client and server search records use the saved call ID to
+associate outcomes. A search plan or a mention in an answer provides no
+execution record. Check that the linked Code or Cowork journal is available
+and that the relevant history access is granted.
+
 ## Codex ImageGen returns HTTP 404
 
 For JSON `POST /images/generations` and `/images/edits`, check the diagnostic

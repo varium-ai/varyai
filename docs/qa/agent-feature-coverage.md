@@ -1,5 +1,42 @@
 # Agent feature coverage
 
+## Thinking and tool activity around Claude Desktop widgets
+
+The [per-Agent activity matrix](#conversation-activity-disclosures-2026-12-28)
+and [native entry points](2026-12-18-history-image-preview.md#agent-coverage)
+cover the frontend IDs, backend registries and oh-my-pi on macOS and Windows.
+Check every history entry for recorded thinking markers, calls, results,
+unmatched events, inline media and user-turn boundaries. A marker carries
+only the presence of a thinking event. Tool names and outcomes come from
+structured events in the selected conversation.
+
+| Entry | Native adapter and display | Verification |
+| --- | --- | --- |
+| Claude Desktop Cowork | Linked session journal, parallel calls, inline widget and subsequent result | Synthetic fixture and anonymized structure replay passed. Original reported session pending. |
+| Claude Desktop Code | Linked Claude Code journal with both history grants, same branch reader | Synthetic fixture passed with grant, denial and revocation. Live acceptance pending. |
+| Other native entries in the linked matrices | Existing readers and shared transcript, including both WorkBuddy and TRAE editions and all BosAgent profiles | All 22 renderer fixtures passed. Native comparisons pending. |
+| GLM | Gateway only | Inventory checked |
+
+The supplied December 31 Markdown recap describes tool-name placeholders and
+calls reconstructed from context. The local December 28 journal shared its title
+and opening prompt but had a different ID. A replay preserved the older event
+order and parent relationships with synthetic content. The Cowork reader fed the
+Chinese transcript in isolated Chromium. Three thinking markers, three matched
+tools, the inline SVG and the final answer rendered. Expanding the activity
+showed a single completed widget operation. A separate search regression checks
+that matching a status-only tool opens the activity list.
+
+Verification used the working tree over `a58c0fa1b` including the earlier BosAgent
+and history changes on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0
+and pnpm 10.12.3. Type checking, renderer build, formatting, 5,563 renderer tests,
+the helper suites, production audit, Cargo check, workspace formatting, strict
+Clippy and library tests passed. The session history tests passed the Windows
+MSVC cross-check with `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+The first workspace run stopped at a catalog recovery conflict. The isolated
+catalog test and full workspace rerun passed, including 480 history tests and
+137 integration tests. Eight opt-in Rust tests were ignored. Installed-client
+comparisons on macOS and Windows and remote CI remain pending.
+
 ## BosAgent 0.3.19 and native configuration extensions
 
 The [per-Agent runtime matrix](#bosagent-native-runtime-metadata-stability-2026-12-17)

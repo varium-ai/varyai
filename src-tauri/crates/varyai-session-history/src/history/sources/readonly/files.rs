@@ -638,6 +638,9 @@ fn assistant_steps(
             }
             match field(p, "type") {
                 Some("thinking" | "redacted_thinking" | "reasoning") => steps.thinking(),
+                Some("server_tool_use" | "web_search_tool_result") if call_kind == "tool_use" => {
+                    steps.server_search(p);
+                }
                 Some(kind) if kind == call_kind => {
                     steps.shell_call(
                         field(p, "id"),

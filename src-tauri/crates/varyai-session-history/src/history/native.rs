@@ -710,6 +710,7 @@ fn decode_records_mode(
             key = field(v, "parentUuid");
         }
         chain.reverse();
+        let mut searches = sources::readonly::steps::Steps::default();
         for v in claude_branch_rows(nodes, chain) {
             if v["isMeta"] != true || v["isCompactSummary"] == true {
                 if let Some(event) = super::super::providers::claude_events::event(&v) {
@@ -720,17 +721,40 @@ fn decode_records_mode(
                 let role = field(&v, "type");
                 if matches!(role, "user" | "assistant") {
                     let result = &v["toolUseResult"];
+                    let before = out.turns.len();
+                    let content = &v["message"]["content"];
+                    if role == "user"
+                        && (content.is_string()
+                            || content.as_array().is_some_and(|parts| {
+                                parts.iter().any(|p| p["type"] != "tool_result")
+                            }))
+                    {
+                        searches.finish(&mut out);
+                    }
+                    if role == "assistant"
+                        && v["message"]["role"] == role
+                        && export_tools.is_none()
+                        && !activity_only
+                        && visible_visual_block(&v)
+                        && visible_visual_block(&v["message"])
+                    {
+                        for block in content.as_array().into_iter().flatten() {
+                            searches.server_search(block);
+                        }
+                    }
                     out.blocks(
                         role,
-                        &v["message"]["content"],
+                        content,
                         field(&v, "timestamp"),
                         v["message"]["role"] == role
                             && result["interrupted"] != true
                             && result["backgroundTaskId"].is_null(),
                     );
+                    searches.attach(out.turns.get_mut(before));
                 }
             }
         }
+        searches.finish(&mut out);
         if relocated.is_some() {
             out.cwd = relocated;
         }
