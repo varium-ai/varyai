@@ -12,7 +12,7 @@ use ring::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use varyai_backend::services::agent_connections::bosagent::{
-    desktop_document, desktop_path, native_model_metadata,
+    desktop_document, desktop_path, has_request_override, merge_native_fields,
 };
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::{
@@ -180,13 +180,14 @@ fn credential_record(key: &[u8; 32], token: &str, revision: u64) -> Result<Value
 }
 
 fn is_orphan_runtime(provider: &Value) -> bool {
-    let Some(fields) = provider.as_object() else {
-        return false;
-    };
-    if fields.len() != 5
-        || provider["api"] != API
+    if provider["api"] != API
         || provider["apiKey"] != ENVIRONMENT
-        || provider["discovery"] != json!({"type": "openai-models-list", "injectV1": false})
+        || provider.get("headers").is_some()
+        || provider.get("credentialStoreKey").is_some()
+        || provider.get("environmentName").is_some()
+        || provider["discovery"]["type"] != "openai-models-list"
+        || provider["discovery"]["injectV1"] != false
+        || has_request_override(&provider["discovery"])
     {
         return false;
     }
@@ -207,50 +208,25 @@ fn is_orphan_runtime(provider: &Value) -> bool {
         return false;
     }
     provider["models"].as_array().is_some_and(|models| {
+        let mut ids = std::collections::HashSet::new();
         !models.is_empty()
             && models.len() <= 500
             && models.iter().all(|model| {
-                let Some(fields) = model.as_object() else {
-                    return false;
-                };
-                fields.keys().all(|key| {
-                    matches!(
-                        key.as_str(),
-                        "id" | "name" | "omitMaxOutputTokens" | "reasoning" | "thinking"
-                    )
-                }) && model["id"].as_str().is_some_and(|id| {
-                    !id.is_empty()
-                        && id.len() <= 200
-                        && id.bytes().enumerate().all(|(i, c)| {
-                            c.is_ascii_alphanumeric() || (i > 0 && b"._:/-".contains(&c))
-                        })
-                }) && model["name"].as_str().is_some_and(|name| {
-                    !name.trim().is_empty()
-                        && name.chars().count() <= 200
-                        && !name.chars().any(char::is_control)
-                }) && model["omitMaxOutputTokens"] == true
-                    && model.get("reasoning").is_none_or(Value::is_boolean)
-                    && model.get("thinking").is_none_or(|thinking| {
-                        thinking.as_object().is_some_and(|fields| fields.len() == 3)
-                            && thinking["mode"] == "effort"
-                            && thinking["requiresEffort"].is_boolean()
-                            && thinking["efforts"].as_array().is_some_and(|levels| {
-                                !levels.is_empty()
-                                    && levels.iter().all(|level| {
-                                        level.as_str().is_some_and(|level| {
-                                            matches!(
-                                                level,
-                                                "minimal"
-                                                    | "low"
-                                                    | "medium"
-                                                    | "high"
-                                                    | "xhigh"
-                                                    | "max"
-                                            )
-                                        })
-                                    })
+                !has_request_override(model)
+                    && model["id"].as_str().is_some_and(|id| {
+                        !id.is_empty()
+                            && id.len() <= 200
+                            && ids.insert(id)
+                            && id.bytes().enumerate().all(|(i, c)| {
+                                c.is_ascii_alphanumeric() || (i > 0 && b"._:/-".contains(&c))
                             })
                     })
+                    && model["name"].as_str().is_some_and(|name| {
+                        !name.trim().is_empty()
+                            && name.chars().count() <= 200
+                            && !name.chars().any(char::is_control)
+                    })
+                    && model["omitMaxOutputTokens"] == true
             })
     })
 }
@@ -377,6 +353,17 @@ pub fn project(
             .filter_map(|model| model["id"].as_str().map(str::to_owned))
             .collect(),
     );
+    // During suspension the generated entries are absent from disk. Use the
+    // saved native settings only when there is no newer entry to merge.
+    let put_provider = |format: Format, doc: &mut Value, path: &[String], mut provider: Value| {
+        let saved = previous
+            .filter(|old| old.suspended)
+            .and_then(|old| old.files.iter().find_map(|file| at(&file.installed, path)));
+        if let Some(native) = at(doc, path).or(saved) {
+            merge_native_fields(format, native, &mut provider);
+        }
+        put(doc, path, Some(provider))
+    };
     let provider_path = vec!["connections".into(), PROVIDER.into()];
     let mut registry = FileEdit::prepare_format(
         host.join("custom-openai-compatible-connections.json"),
@@ -391,13 +378,14 @@ pub fn project(
             {
                 return Err(INVALID_CONFIG.into());
             }
-            put(
+            put_provider(
+                Format::BosAgentRegistry,
                 doc,
                 &provider_path,
-                Some(json!({
+                json!({
                     "providerId": PROVIDER, "label": "Vary AI", "baseUrl": format!("{base}/v1"),
                     "api": API, "models": models, "credentialStoreKey": CREDENTIAL, "environmentName": ENVIRONMENT
-                })),
+                }),
             )
         },
     )?;
@@ -431,56 +419,32 @@ pub fn project(
                     return Err(CONFLICT.into());
                 }
             }
-            let models: Vec<_> = models
-            .iter()
-            .map(
-                |model| json!({"id":model["id"], "name":model["name"], "omitMaxOutputTokens":true}),
-            )
-            .collect();
-            put(
+            let mut models = models.clone();
+            for model in &mut models {
+                model["omitMaxOutputTokens"] = json!(true);
+            }
+            put_provider(
+                Format::BosAgentRuntime,
                 doc,
                 &runtime_path,
-                Some(json!({
+                json!({
                     "baseUrl": format!("{base}/v1"), "apiKey": ENVIRONMENT, "api": API,
                     "discovery": {"type": "openai-models-list", "injectV1": false}, "models": models
-                })),
+                }),
             )
         },
     )?;
     runtime.fields = vec![runtime_path];
-    if let Some(prior) = previous.and_then(|receipt| {
-        receipt
-            .files
-            .iter()
-            .find(|file| matches!(file.format, Format::BosAgentRuntime))
-    }) {
-        if let (Some(old), Some(models)) = (
-            prior.installed["providers"][PROVIDER]["models"].as_array(),
-            runtime.installed["providers"][PROVIDER]["models"].as_array_mut(),
-        ) {
-            for model in models {
-                if let Some(native) = old
-                    .iter()
-                    .find(|native| native["id"] == model["id"] && native_model_metadata(native))
-                {
-                    for key in ["reasoning", "thinking"] {
-                        if let Some(value) = native.get(key) {
-                            model[key] = value.clone();
-                        }
-                    }
-                }
-            }
-        }
-    }
     let desktop = FileEdit::prepare_format(desktop_path(root), Format::BosAgentDesktop, |doc| {
         let path = vec!["authCatalogs".into(), PROVIDER.into()];
         if at(doc, &path).is_some() && previous.is_none() {
             return Err(CONFLICT.into());
         }
-        put(
+        put_provider(
+            Format::BosAgentDesktop,
             doc,
             &path,
-            Some(json!({"models": models, "selectedModel": selected})),
+            json!({"models": models, "selectedModel": selected}),
         )?;
         doc["selectedProvider"] = json!(PROVIDER);
         Ok(())
@@ -870,8 +834,14 @@ mod tests {
             let manager = Manager {
                 root: dir.path().join("receipts"),
             };
-            let menu = bosagent_fixture_menu();
+            let mut menu = bosagent_fixture_menu();
             let model = menu.default_model.as_deref().ok_or(EMPTY)?;
+            let mut second = menu.models[model].clone();
+            second.alias = "auto/second".into();
+            second.order = 1;
+            menu.groups
+                .insert(second.alias.clone(), menu.groups[model].clone());
+            menu.models.insert(second.alias.clone(), second);
             manager.install(manager.build("bosagent", &menu, "http://127.0.0.1:1", model)?)?;
             let receipt = manager.load("bosagent")?.ok_or(FAILED)?;
             let file = receipt
@@ -880,29 +850,84 @@ mod tests {
                 .find(|f| matches!(f.format, Format::BosAgentRuntime))
                 .ok_or(FAILED)?;
             let mut live = file.installed.clone();
+            live["providers"][PROVIDER]["nativeSettings"] = json!({"future": [1, null]});
+            live["providers"][PROVIDER]["label"] = json!("Native runtime label");
+            live["providers"][PROVIDER]["discovery"]["nativeCache"] = json!(true);
             for model in live["providers"][PROVIDER]["models"]
                 .as_array_mut()
                 .ok_or(FAILED)?
             {
                 model["reasoning"] = json!(true);
-                model["thinking"] =
-                    json!({"mode":"effort","efforts":["low","high"],"requiresEffort":false});
+                model["thinking"] = json!({"mode":"future","levels":["adaptive"]});
+                model["futureCapabilities"] = json!({"original":model["id"]});
+                model["input"] = if model["id"] == "auto/second" {
+                    json!(["text"])
+                } else {
+                    json!(["text", "image"])
+                };
             }
             fs::write(&file.path, live.to_string()).map_err(|_| FAILED)?;
+            let registry_path = &receipt.files[1].path;
+            let mut native_registry = parse(read(registry_path)?.as_deref())?;
+            native_registry["futureRegistry"] = json!([true]);
+            native_registry["connections"][0]["nativeOption"] = json!("keep");
+            native_registry["connections"][0]["models"][1]["nativeOption"] = json!(42);
+            native_registry["connections"][0]["models"][1]["omitMaxOutputTokens"] = json!(false);
+            fs::write(registry_path, native_registry.to_string()).map_err(|_| FAILED)?;
+            let desktop = desktop_path(&root);
+            let mut state = parse(read(&desktop)?.as_deref())?;
+            state["authCatalogs"][PROVIDER]["models"][0]["newOption"] = json!([1, 2]);
+            state["authCatalogs"][PROVIDER]["futureCatalog"] = json!(true);
+            state["authCatalogs"][PROVIDER]["label"] = json!("Native catalog label");
+            fs::write(&desktop, state.to_string()).map_err(|_| FAILED)?;
             for _ in 0..3 {
                 assert!(manager.status("bosagent")?.configured, "{edition}");
             }
+            manager.refresh("bosagent", &menu, "http://127.0.0.1:1")?;
+            assert_eq!(file.format.parse(read(&file.path)?.as_deref())?, live);
             assert!(manager
-                .refresh_for_reapply("bosagent", &menu, "http://127.0.0.1:1", model)?
+                .refresh_for_reapply("bosagent", &menu, "http://127.0.0.1:1", "auto/second")?
                 .is_some());
+            let status = manager.status("bosagent")?;
+            assert!(status.configured);
+            assert_eq!(status.model.as_deref(), Some("auto/second"));
+            assert_eq!(file.format.parse(read(&file.path)?.as_deref())?, live);
+            assert_eq!(parse(read(registry_path)?.as_deref())?, native_registry);
+            let updated = desktop_document(read(&desktop)?.as_deref())?;
+            assert_eq!(
+                updated["authCatalogs"][PROVIDER]["models"],
+                state["authCatalogs"][PROVIDER]["models"]
+            );
+            assert_eq!(updated["authCatalogs"][PROVIDER]["futureCatalog"], true);
+            assert_eq!(
+                updated["authCatalogs"][PROVIDER]["label"],
+                "Native catalog label"
+            );
+            live["providers"][PROVIDER]["models"][0]["input"] = json!(["text", "audio"]);
+            live["providers"][PROVIDER]
+                .as_object_mut()
+                .ok_or(FAILED)?
+                .remove("nativeSettings");
+            fs::write(&file.path, live.to_string()).map_err(|_| FAILED)?;
             assert!(manager.status("bosagent")?.configured);
+            manager.refresh("bosagent", &menu, "http://127.0.0.1:1")?;
+            assert_eq!(file.format.parse(read(&file.path)?.as_deref())?, live);
+            manager.suspend("bosagent")?;
+            assert!(!manager.status("bosagent")?.configured);
+            let restored = desktop_document(read(&desktop)?.as_deref())?;
+            assert!(restored["authCatalogs"].get(PROVIDER).is_none());
+            manager.refresh("bosagent", &menu, "http://127.0.0.1:1")?;
+            assert!(manager.status("bosagent")?.configured);
+            assert_eq!(file.format.parse(read(&file.path)?.as_deref())?, live);
+            assert_eq!(parse(read(registry_path)?.as_deref())?, native_registry);
+            assert_eq!(desktop_document(read(&desktop)?.as_deref())?, updated);
             for change in [
                 "endpoint",
                 "credential",
                 "protocol",
                 "model",
                 "headers",
-                "malformed-thinking",
+                "discovery",
             ] {
                 let mut edited = live.clone();
                 let provider = &mut edited["providers"][PROVIDER];
@@ -912,9 +937,7 @@ mod tests {
                     "protocol" => provider["api"] = json!("anthropic-messages"),
                     "model" => provider["models"][0]["id"] = json!("unmanaged-model"),
                     "headers" => provider["headers"] = json!({"X-Fixture":"synthetic"}),
-                    "malformed-thinking" => {
-                        provider["models"][0]["thinking"] = json!({"mode":"unknown"})
-                    }
+                    "discovery" => provider["discovery"]["injectV1"] = json!(true),
                     _ => return Err(FAILED.into()),
                 }
                 fs::write(&file.path, edited.to_string()).map_err(|_| FAILED)?;
@@ -929,8 +952,22 @@ mod tests {
                 );
             }
             fs::write(&file.path, live.to_string()).map_err(|_| FAILED)?;
+            menu.models.get_mut(model).ok_or(FAILED)?.order = 2;
+            manager.refresh("bosagent", &menu, "http://127.0.0.1:1")?;
+            live["providers"][PROVIDER]["models"]
+                .as_array_mut()
+                .ok_or(FAILED)?
+                .reverse();
+            assert_eq!(file.format.parse(read(&file.path)?.as_deref())?, live);
             manager.disconnect("bosagent")?;
             assert!(!file.path.exists());
+            assert!(manager
+                .build("bosagent", &menu, "http://127.0.0.1:1", model)
+                .is_ok());
+            assert_eq!(
+                parse(read(registry_path)?.as_deref())?,
+                json!({"version":1,"connections":[],"futureRegistry":[true]})
+            );
         }
         Ok(())
     }
@@ -947,6 +984,10 @@ mod tests {
             project(&root, &catalog, BASE, &mut initial, None)?;
             let runtime = &initial.files[2];
             let mut orphan = runtime.installed.clone();
+            orphan["providers"][PROVIDER]["future"] = json!({"keep":true});
+            orphan["providers"][PROVIDER]["discovery"]["nativeMode"] = json!(1);
+            orphan["providers"][PROVIDER]["models"][0]["future"] = json!([1, null]);
+            orphan["providers"][PROVIDER]["models"][0]["input"] = json!(["text", "image"]);
             orphan["providers"][PROVIDER]["models"][0]["reasoning"] = json!(true);
             orphan["providers"][PROVIDER]["models"][0]["thinking"] = json!({
                 "mode": "effort", "efforts": ["low", "high"], "requiresEffort": false
@@ -955,8 +996,13 @@ mod tests {
                 json!({"baseUrl": "https://example.invalid/v1"});
             fs::create_dir_all(runtime.path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
             fs::write(&runtime.path, orphan.to_string()).map_err(|_| FAILED)?;
+            let credential = &initial.files[0].path;
+            let key = read_key(&credential.with_file_name(".machine-key"))?.ok_or(FAILED)?;
+            let tombstone = deleted_credential(&key, 2)?;
+            fs::write(credential, tombstone.to_string()).map_err(|_| FAILED)?;
             let mut next = receipt();
             project(&root, &catalog, BASE, &mut next, None)?;
+            assert_eq!(next.files[2].installed, orphan);
             let manager = Manager {
                 root: dir.path().join("connections"),
             };
@@ -967,12 +1013,14 @@ mod tests {
                     ["synthetic-other"],
                 orphan["providers"]["synthetic-other"]
             );
+            orphan["providers"][PROVIDER]["models"][0]["future"] = json!({"updated":true});
+            fs::write(&runtime.path, orphan.to_string()).map_err(|_| FAILED)?;
             manager.disconnect("bosagent")?;
             assert_eq!(
                 Format::BosAgentRuntime.parse(read(&runtime.path)?.as_deref())?,
                 orphan
             );
-            assert!(!initial.files[0].path.exists());
+            assert_eq!(parse(read(credential)?.as_deref())?, tombstone);
         }
         Ok(())
     }
@@ -987,6 +1035,7 @@ mod tests {
             "headers",
             "model-headers",
             "malformed-model",
+            "duplicate-id",
             "registry",
             "desktop",
             "credential",
@@ -1011,6 +1060,9 @@ mod tests {
                     provider["models"][0]["headers"] = json!({"X-Fixture": "synthetic"})
                 }
                 "malformed-model" => provider["models"] = json!("invalid"),
+                "duplicate-id" => {
+                    provider["models"] = json!([provider["models"][0], provider["models"][0]])
+                }
                 "registry" => initial.files[1].write()?,
                 "desktop" => initial.files[3].write()?,
                 "credential" => initial.files[0].write()?,

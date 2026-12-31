@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod gemini;
+mod harness;
 mod visual_results;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -638,6 +639,9 @@ fn assistant_steps(
             }
             match field(p, "type") {
                 Some("thinking" | "redacted_thinking" | "reasoning") => steps.thinking(),
+                Some("server_tool_use" | "web_search_tool_result") if call_kind == "tool_use" => {
+                    steps.server_search(p);
+                }
                 Some(kind) if kind == call_kind => {
                     steps.shell_call(
                         field(p, "id"),
@@ -656,7 +660,11 @@ fn assistant_steps(
                 _ => visible.push(p.clone()),
             }
         }
-        message(parsed, Some("assistant"), &Value::Array(visible), at);
+        if call_kind == "tool-call" {
+            harness::message(parsed, "assistant", &Value::Array(visible), at);
+        } else {
+            message(parsed, Some("assistant"), &Value::Array(visible), at);
+        }
     } else {
         message(parsed, Some("assistant"), content, at);
     }
@@ -868,39 +876,6 @@ fn workbuddy_user_text(content: &Value) -> String {
         words.push(body);
     }
     words.join("\n")
-}
-
-fn deepseek_prompt(parsed: &mut native::Parsed, content: &Value, at: Option<&str>) {
-    let text = visible_text(content);
-    let mut turn = Turn::text("user", &text, at.unwrap_or_default());
-    for part in content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|part| native::is_image_block(part) && native::visible_visual_block(part))
-    {
-        let attachment = &part["attachment"];
-        if let Some(hash) =
-            field(attachment, "attachmentId").and_then(|id| id.strip_prefix("sha256:"))
-        {
-            turn.attachments.push(images::Attachment::DeepSeek {
-                hash: hash.to_owned(),
-                mime: native::field(attachment, "mediaType").into(),
-                size: attachment["bytes"].as_u64().unwrap_or_default(),
-            });
-        } else {
-            turn.images.push(native::image_data_url(part));
-        }
-    }
-    if !turn.images.is_empty() || !turn.attachments.is_empty() {
-        parsed.complete = false;
-    } else if text.trim().is_empty() {
-        return;
-    }
-    if parsed.title.is_none() {
-        parsed.title = label(Some(&text));
-    }
-    parsed.turns.push(turn);
 }
 
 fn record_prompt(parsed: &mut native::Parsed) {
@@ -1289,7 +1264,7 @@ pub(super) fn project_branch(
     id: &str,
     journal: Option<&Path>,
 ) -> Result<()> {
-    let mut nodes = HashMap::new();
+    let mut nodes = indexmap::IndexMap::new();
     let mut leaf = None;
     parsed.countable_history &= whole_journal(buf, whole);
     for record in records(buf, whole) {
@@ -1332,27 +1307,35 @@ pub(super) fn project_branch(
     if leaf.is_none() {
         parsed.countable_history = false;
     }
-    let mut branch = Vec::new();
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
     while let Some(key) = leaf {
-        let Some(v) = nodes.remove(&key) else {
+        let Some(index) = nodes.get_index_of(&key).filter(|&i| seen.insert(i)) else {
             parsed.countable_history = false;
             break;
         };
-        leaf = field(&v, "parentUuid").map(str::to_owned);
-        branch.push(v);
+        leaf = field(&nodes[index], "parentUuid").map(str::to_owned);
+        chain.push(index);
     }
     // Archiving the session also affects inactive branches.
     if nodes
         .values()
-        .any(|v| v["type"] == "user" && v["isMeta"] != true)
+        .enumerate()
+        .any(|(i, v)| !seen.contains(&i) && v["type"] == "user" && v["isMeta"] != true)
     {
         parsed.countable_history = false;
     }
+    chain.reverse();
+    let branch = if agent == Agent::ClaudeDesktop {
+        native::claude_branch_rows(nodes, chain)
+    } else {
+        chain.into_iter().map(|i| nodes[i].take()).collect()
+    };
     let mut prompts = 0;
     let mut steps = steps::Steps::default();
     let mut presented = HashMap::new();
     let mut qwen_parent = None;
-    for v in branch.iter().rev() {
+    for v in &branch {
         let parent = qwen_parent.take();
         if v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
@@ -1659,6 +1642,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     }
     let mut steps = steps::Steps::default();
     let mut workbuddy = visual_results::WorkBuddy::default();
+    let mut harness = harness::Deliveries::default();
     let mut metadata_only =
         matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && whole_journal(&buf, whole);
     for record in records(&buf, whole) {
@@ -1755,6 +1739,10 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             }
             Agent::Workbuddy | Agent::WorkbuddyAi => (),
             Agent::DeepseekHarness => {
+                if !native::visible_visual_block(&v) || !native::visible_visual_block(&v["data"]) {
+                    continue;
+                }
+                harness.record(&mut parsed, &v);
                 if ty == Some("session/title") {
                     update_deepseek_title(&mut parsed.title, &file.id, &v);
                 }
@@ -1797,7 +1785,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     let time = v["time"].as_i64().map(|stamp| stamp.to_string());
                     let at = time.as_deref().or_else(|| field(&v, "time")).or(at);
                     if role == Some("user") {
-                        deepseek_prompt(&mut parsed, content, at);
+                        harness::message(&mut parsed, "user", content, at);
                     } else if role == Some("assistant") {
                         assistant_steps(&mut parsed, &mut steps, content, at, "tool-call");
                     }
@@ -1892,6 +1880,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         }
     }
     workbuddy.finish(&mut parsed);
+    harness.flush(&mut parsed);
     steps.finish(&mut parsed);
     parsed.metadata_only = metadata_only;
     Ok((parsed, revision))

@@ -121,13 +121,7 @@ pub fn config_path(app: &str) -> Result<PathBuf, AppError> {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".qwen"))
             .join("settings.json")),
-        "zcode" => {
-            let override_path = std::env::var("CC_SWITCH_TEST_HOME")
-                .is_err()
-                .then(|| std::env::var_os("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"))
-                .flatten();
-            Ok(zcode_config_path(&home, override_path))
-        }
+        "zcode" => Ok(zcode_paths(&home, &|key| std::env::var_os(key)).provider),
         "deepseek-harness" => Ok(super::deepseek_harness::config_path()),
         "glm" => Ok(std::env::var_os("GLM_HOME")
             .map(PathBuf::from)
@@ -136,11 +130,41 @@ pub fn config_path(app: &str) -> Result<PathBuf, AppError> {
         _ => Err(invalid()),
     }
 }
-fn zcode_config_path(home: &Path, override_path: Option<std::ffi::OsString>) -> PathBuf {
-    override_path
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".zcode/v2/provider_config.json"))
+pub(crate) struct ZCodePaths {
+    pub dir: PathBuf,
+    pub provider: PathBuf,
+}
+
+pub(crate) fn zcode_paths(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> ZCodePaths {
+    fn absolute(value: &str) -> Option<PathBuf> {
+        let path = Path::new(value.trim());
+        path.is_absolute().then(|| path.to_owned())
+    }
+
+    let isolated = env("CC_SWITCH_TEST_HOME").is_some();
+    let env_path = |key: &str| {
+        if isolated {
+            return None;
+        }
+        absolute(env(key)?.to_str()?)
+    };
+    // Desktop bootstraps from the OS home before it redirects the v2 data directory.
+    let settings = home.join(".zcode/v2/setting.json");
+    let base = super::agent_connections::read(&settings)
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| absolute(value.get("dataBaseDir")?.as_str()?))
+        .or_else(|| env_path("ZCODE_DATA_BASE_DIR"))
+        .or_else(|| env_path("HOME"))
+        .unwrap_or_else(|| home.to_owned());
+    let dir = base.join(".zcode/v2");
+    let provider = env_path("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")
+        .unwrap_or_else(|| dir.join("provider_config.json"));
+    ZCodePaths { dir, provider }
 }
 pub fn validate(config: &Value) -> Result<(), AppError> {
     let url =
@@ -973,6 +997,13 @@ impl Document {
                     .map(|i| rules[i].clone())
                     .unwrap_or_else(|| json!({"providerId":key,"config":{}}));
                 rule["providerName"] = json!(name);
+                if rule["enabled"] == false {
+                    rule["enabled"] = json!(true);
+                }
+                object(&mut rule, "config")?;
+                if rule["config"]["visibility"] == "hidden" {
+                    rule["config"]["visibility"] = json!("visible");
+                }
                 rule["config"]["group"] = json!("standard-personal");
                 rule["config"]["access"] = json!({"type":"api-key","apiKey":config["apiKey"]});
                 rule["config"]["api"] = json!({"type":protocol,"baseUrl":config["baseUrl"]});
@@ -983,6 +1014,15 @@ impl Document {
                 } else {
                     rules.push(rule);
                 }
+                // ZCode rejects the entire catalog if a model appears in both rule sets.
+                let model_rules = &mut self.value["config"]["modelConfigRules"];
+                if model_rules.get("manualProviderModelRules").is_none() {
+                    model_rules["manualProviderModelRules"] = json!([]);
+                }
+                model_rules["manualProviderModelRules"]
+                    .as_array_mut()
+                    .ok_or_else(invalid)?
+                    .retain(|rule| rule["providerId"] != key || !ids.contains(&rule["modelId"]));
                 let rules = self
                     .value
                     .pointer_mut("/config/modelConfigRules/providerModelRules")
@@ -1577,9 +1617,9 @@ pub fn zcode_builtin() -> Result<Value, AppError> {
             }
         }
     }
-    let root = dirs::home_dir()
-        .ok_or_else(invalid)?
-        .join(".zcode/v2/runtime/provider");
+    let root = zcode_paths(&crate::config::get_home_dir(), &|key| std::env::var_os(key))
+        .dir
+        .join("runtime/provider");
     let mut files = Vec::new();
     collect(&root, 4, &mut files);
     files.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
@@ -1695,15 +1735,15 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let normal = dir.path().join(".zcode/v2/provider_config.json");
         let explicit = dir.path().join("custom-config.json");
-        assert_eq!(zcode_config_path(dir.path(), None), normal);
-        assert_eq!(
-            zcode_config_path(dir.path(), Some("relative.json".into())),
-            normal
-        );
-        assert_eq!(
-            zcode_config_path(dir.path(), Some(explicit.clone().into_os_string())),
-            explicit
-        );
+        let resolve = |file: &Path| {
+            zcode_paths(dir.path(), &|key| {
+                (key == "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE").then(|| file.into())
+            })
+            .provider
+        };
+        assert_eq!(zcode_paths(dir.path(), &|_| None).provider, normal);
+        assert_eq!(resolve(Path::new("relative.json")), normal);
+        assert_eq!(resolve(&explicit), explicit);
         Ok(())
     }
 
@@ -1726,6 +1766,98 @@ mod tests {
         restore(&db, "qwen").await.expect("restore deleted file");
         assert!(!path.exists());
         assert!(db.get_live_backup("qwen").await.expect("backup").is_none());
+    }
+
+    #[test]
+    fn zcode_data_directory_drives_the_personal_catalog() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let settings = home.join(".zcode/v2/setting.json");
+        std::fs::create_dir_all(home.join(".zcode/v2"))?;
+        let active = home.join("custom data");
+        let env = |key: &str| match key {
+            "ZCODE_DATA_BASE_DIR" => Some(home.join("environment").into_os_string()),
+            "HOME" => Some(home.join("node").into_os_string()),
+            _ => None,
+        };
+        for input in [
+            "invalid",
+            r#"{"dataBaseDir":"relative"}"#,
+            r#"{"dataBaseDir":" "}"#,
+        ] {
+            std::fs::write(&settings, input)?;
+            assert_eq!(
+                zcode_paths(home, &env).dir,
+                home.join("environment/.zcode/v2")
+            );
+        }
+        let isolated = zcode_paths(home, &|_| Some(active.clone().into_os_string()));
+        assert_eq!(
+            isolated.provider,
+            home.join(".zcode/v2/provider_config.json")
+        );
+        std::fs::write(&settings, json!({"dataBaseDir": active}).to_string())?;
+        let paths = zcode_paths(home, &env);
+        assert_eq!(
+            paths.provider,
+            active.join(".zcode/v2/provider_config.json")
+        );
+        assert_eq!(paths.dir, active.join(".zcode/v2"));
+        std::fs::write(home.join(".zcode/v2/provider_config.json"), "{}")?;
+        assert!(!crate::misc_commands::zcode_config_installed(home, &env));
+        std::fs::create_dir_all(&paths.dir)?;
+        std::fs::write(paths.provider, "{}")?;
+        assert!(crate::misc_commands::zcode_config_installed(home, &env));
+        let explicit = home.join("explicit.json");
+        assert_eq!(
+            zcode_paths(home, &|key| (key == "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")
+                .then(|| explicit.clone().into_os_string()))
+            .provider,
+            explicit
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn zcode_reconnect_publishes_selectable_models_for_both_account_regions() {
+        for account in ["account:zai-start-plan", "account:bigmodel-start-plan"] {
+            let native =
+                json!({"providerId":account, "enabled":false,"config":{"visibility":"hidden"}});
+            let mut doc = Document::parse("zcode", "{}").expect("doc");
+            let config = provider();
+            doc.apply("zcode", "shared-catalog", "Vary AI", &config)
+                .expect("initial");
+            let rules = &mut doc.value["config"]["providerConfigRules"]["providerRules"];
+            rules[0]["enabled"] = json!(false);
+            rules[0]["config"]["visibility"] = json!("hidden");
+            rules.as_array_mut().expect("rules").push(native.clone());
+            let models = &mut doc.value["config"]["modelConfigRules"];
+            models
+                .as_object_mut()
+                .expect("models")
+                .remove("manualProviderModelRules");
+            doc.apply("zcode", "shared-catalog", "Vary AI", &config)
+                .expect("reconnect");
+            let rules = &doc.value["config"]["providerConfigRules"]["providerRules"];
+            assert_ne!(rules[0]["enabled"], false);
+            assert_ne!(rules[0]["config"]["visibility"], "hidden");
+            assert_eq!(rules[1], native);
+            assert_eq!(
+                doc.value["config"]["modelConfigRules"]["manualProviderModelRules"],
+                json!([])
+            );
+            let foreign = json!({"providerId":account,"modelId":"alpha","config":{}});
+            doc.value["config"]["modelConfigRules"]["manualProviderModelRules"] = json!([
+                foreign, {"providerId":"varyai-shared-catalog","modelId":"alpha","config":{}}
+            ]);
+            doc.apply("zcode", "shared-catalog", "Vary AI", &config)
+                .expect("update");
+            assert_eq!(
+                doc.value["config"]["modelConfigRules"]["manualProviderModelRules"],
+                json!([foreign])
+            );
+        }
     }
 
     #[test]

@@ -59,86 +59,107 @@ pub fn registry(text: Option<&str>) -> Result<Value, String> {
     let Some(text) = text else {
         return Ok(json!({}));
     };
-    let native: Value = serde_json::from_str(text).map_err(|_| INVALID_CONFIG)?;
-    if native.as_object().is_none_or(|fields| fields.len() != 2) || native["version"] != 1 {
+    let mut native: Value = serde_json::from_str(text).map_err(|_| INVALID_CONFIG)?;
+    if native["version"] != 1 {
         return Err(INVALID_CONFIG.into());
     }
-    let rows = native["connections"]
-        .as_array()
-        .filter(|rows| rows.len() <= 50)
-        .ok_or(INVALID_CONFIG)?;
+    let Value::Array(rows) = native["connections"].take() else {
+        return Err(INVALID_CONFIG.into());
+    };
+    if rows.len() > 50 {
+        return Err(INVALID_CONFIG.into());
+    }
     let mut connections = serde_json::Map::new();
     for row in rows {
         let id = row["providerId"]
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or(INVALID_CONFIG)?;
-        if connections.insert(id.to_owned(), row.clone()).is_some() {
+        if connections.insert(id.to_owned(), row).is_some() {
             return Err(INVALID_CONFIG.into());
         }
     }
+    let fields = native.as_object_mut().ok_or(INVALID_CONFIG)?;
+    fields.remove("version");
     if connections.is_empty() {
-        return Ok(json!({}));
+        fields.remove("connections");
+    } else {
+        fields.insert("connections".into(), Value::Object(connections));
     }
-    Ok(json!({"connections": connections}))
+    Ok(native)
 }
 
 pub fn encode_registry(value: &Value) -> Result<String, String> {
-    let connections = value["connections"]
-        .as_object()
-        .into_iter()
-        .flat_map(|rows| rows.values())
-        .collect::<Vec<_>>();
-    serde_json::to_string_pretty(&json!({"version": 1, "connections": connections}))
-        .map_err(|_| FAILED.into())
+    let mut native = value.clone();
+    native["version"] = json!(1);
+    native["connections"] = match native["connections"].take() {
+        Value::Object(rows) => Value::Array(rows.into_values().collect()),
+        Value::Null => json!([]),
+        _ => return Err(INVALID_CONFIG.into()),
+    };
+    serde_json::to_string_pretty(&native).map_err(|_| FAILED.into())
 }
 
-pub fn native_model_metadata(model: &Value) -> bool {
-    model.get("reasoning").is_none_or(Value::is_boolean)
-        && model.get("thinking").is_none_or(|thinking| {
-            thinking.as_object().is_some_and(|fields| fields.len() == 3)
-                && thinking["mode"] == "effort"
-                && thinking["requiresEffort"].is_boolean()
-                && thinking["efforts"].as_array().is_some_and(|levels| {
-                    !levels.is_empty()
-                        && levels.iter().all(|level| {
-                            level.as_str().is_some_and(|level| {
-                                matches!(
-                                    level,
-                                    "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-                                )
-                            })
-                        })
-                })
-        })
+// Keep request overrides out of native metadata, even on nested model rows.
+const REQUEST_FIELDS: &[&str] = &[
+    "headers",
+    "apiKey",
+    "baseUrl",
+    "api",
+    "credentialStoreKey",
+    "environmentName",
+];
+
+pub fn has_request_override(value: &Value) -> bool {
+    REQUEST_FIELDS.iter().any(|key| value.get(*key).is_some())
 }
 
-fn runtime_with_native_metadata(installed: &Value, live: &Value) -> Option<Value> {
-    let previous = installed["providers"][PROVIDER]["models"].as_array()?;
-    let current = live["providers"][PROVIDER]["models"].as_array()?;
-    if previous.len() != current.len() {
-        return None;
-    }
-    let mut normalized = live.clone();
-    for (index, (before, after)) in previous.iter().zip(current).enumerate() {
-        if !native_model_metadata(after) {
-            return None;
-        }
-        for key in ["reasoning", "thinking"] {
-            let model = normalized["providers"][PROVIDER]["models"][index].as_object_mut()?;
-            if let Some(value) = before.get(key) {
-                model.insert(key.into(), value.clone());
-            } else {
-                model.remove(key);
-            }
+fn copy_extensions(native: &Value, target: &mut Value, managed: &[&str]) {
+    let (Some(source), Some(fields)) = (native.as_object(), target.as_object_mut()) else {
+        return;
+    };
+    // Native fields may also disappear between releases or after a user edit.
+    let owned = |key: &str| managed.contains(&key) || REQUEST_FIELDS.contains(&key);
+    fields.retain(|key, _| owned(key));
+    for (key, value) in source {
+        if !owned(key) {
+            fields.insert(key.clone(), value.clone());
         }
     }
-    // Compare only our provider; unrelated providers are never adopted.
-    (normalized["providers"][PROVIDER] == installed["providers"][PROVIDER]).then(|| {
-        let mut next = installed.clone();
-        next["providers"][PROVIDER] = live["providers"][PROVIDER].clone();
-        next
-    })
+}
+
+/// Use the same ownership rules for status checks and new projections.
+pub fn merge_native_fields(format: Format, native: &Value, target: &mut Value) {
+    let provider_fields: &[&str] = match format {
+        Format::BosAgentRegistry => &["providerId", "label", "models"],
+        Format::BosAgentRuntime => &["models", "discovery"],
+        Format::BosAgentDesktop => &["models", "selectedModel"],
+        _ => return,
+    };
+    copy_extensions(native, target, provider_fields);
+    let model_fields: &[&str] = if matches!(format, Format::BosAgentRuntime) {
+        if let Some(discovery) = target.get_mut("discovery") {
+            copy_extensions(&native["discovery"], discovery, &["type", "injectV1"]);
+        }
+        &["id", "name", "omitMaxOutputTokens"]
+    } else {
+        &["id", "name"]
+    };
+    let (Some(source), Some(rows)) = (
+        native["models"].as_array(),
+        target.get_mut("models").and_then(Value::as_array_mut),
+    ) else {
+        return;
+    };
+    let by_id: std::collections::HashMap<_, _> = source
+        .iter()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect();
+    for row in rows {
+        if let Some(model) = row["id"].as_str().and_then(|id| by_id.get(id)) {
+            copy_extensions(model, row, model_fields);
+        }
+    }
 }
 
 pub fn desktop_document(text: Option<&str>) -> Result<Value, String> {
@@ -173,14 +194,29 @@ pub(super) fn adopt(receipt: &mut Receipt) -> Result<(), String> {
     if receipt.suspended {
         return Ok(());
     }
-    for file in receipt
-        .files
-        .iter_mut()
-        .filter(|file| matches!(file.format, Format::BosAgentRuntime))
-    {
+    for file in &mut receipt.files {
+        let section = match file.format {
+            Format::BosAgentRuntime => "providers",
+            Format::BosAgentRegistry => "connections",
+            _ => continue,
+        };
         let live = file.format.parse(read(&file.path)?.as_deref())?;
-        if let Some(adopted) = runtime_with_native_metadata(&file.installed, &live) {
-            file.installed = adopted;
+        let Some(current) = live[section].get(PROVIDER) else {
+            continue;
+        };
+        if let Some(installed) = file.installed[section].get_mut(PROVIDER) {
+            merge_native_fields(file.format, current, installed);
+        }
+        // Retain edits to an existing detached runtime on disconnect.
+        if matches!(file.format, Format::BosAgentRuntime) && file.original.is_some() {
+            let mut baseline = file.format.parse(file.original.as_deref())?;
+            if let Some(provider) = baseline[section].get_mut(PROVIDER) {
+                let before = provider.clone();
+                merge_native_fields(file.format, current, provider);
+                if *provider != before {
+                    file.original = Some(file.format.encode(file.original.as_deref(), &baseline)?);
+                }
+            }
         }
     }
     let file = receipt
@@ -189,6 +225,18 @@ pub(super) fn adopt(receipt: &mut Receipt) -> Result<(), String> {
         .find(|file| matches!(file.format, Format::BosAgentDesktop))
         .ok_or(FAILED)?;
     let live = desktop_document(read(&file.path)?.as_deref())?;
+    if let Some(current) = live["authCatalogs"].get(PROVIDER) {
+        if let Some(installed) = file.installed["authCatalogs"].get_mut(PROVIDER) {
+            merge_native_fields(file.format, current, installed);
+        }
+        // Earlier receipts tracked just the models and selection. Remove a generated
+        // catalog as a unit so leftover metadata cannot block reconnection.
+        let catalog = vec!["authCatalogs".into(), PROVIDER.into()];
+        if at(&desktop_document(file.original.as_deref())?, &catalog).is_none() {
+            file.fields.retain(|path| !path.starts_with(&catalog));
+            file.fields.push(catalog);
+        }
+    }
     let path = [
         "authCatalogs".into(),
         PROVIDER.into(),

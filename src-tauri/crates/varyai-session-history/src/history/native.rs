@@ -1,5 +1,6 @@
 //! Read conversation content, not protocol instructions, reasoning or usage events.
 use super::*;
+use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -543,8 +544,7 @@ fn decode_records_mode(
     let mut out = Parsed::empty(whole, export_tools);
     out.search_only = search.is_some();
     out.activity_only = activity_only;
-    let mut nodes = HashMap::new();
-    let mut claude_order = Vec::new();
+    let mut nodes = IndexMap::new();
     let mut leaf = String::new();
     let mut identity = false;
     let mut relocated = None;
@@ -658,7 +658,6 @@ fn decode_records_mode(
                     }
                 }
                 if !key.is_empty() && v["isSidechain"] != true {
-                    claude_order.push(key.clone());
                     if matches!(kind, "user" | "assistant")
                         || (super::super::providers::claude_events::event(&v).is_some()
                             && field(&v, "parentUuid") == leaf)
@@ -692,17 +691,18 @@ fn decode_records_mode(
                 out.complete = false;
                 break;
             }
-            let Some(v) = nodes.get(key) else {
+            let Some(index) = nodes.get_index_of(key) else {
                 out.complete = false;
                 break;
             };
-            chain.push(v);
+            let v = &nodes[index];
+            chain.push(index);
             if v["subtype"] == "compact_boundary" {
                 out.countable_history = false;
                 if export_tools.is_some() {
                     return Err(UNSUPPORTED);
                 }
-                if !chain.iter().any(|r| r["isCompactSummary"] == true) {
+                if !chain.iter().any(|&i| nodes[i]["isCompactSummary"] == true) {
                     out.complete = false;
                 }
                 break;
@@ -710,140 +710,51 @@ fn decode_records_mode(
             key = field(v, "parentUuid");
         }
         chain.reverse();
-        let mut owners = HashMap::new();
-        let mut supplements: HashMap<usize, Vec<&Value>> = HashMap::new();
-        for (index, row) in chain.iter().enumerate() {
-            if row["type"] == "assistant" && row["message"]["role"] == "assistant" {
-                let owner = owners
-                    .get(field(row, "parentUuid"))
-                    .copied()
-                    .filter(|&parent| {
-                        claude_message_id(row).is_some()
-                            && claude_message_id(row) == claude_message_id(chain[parent])
-                    })
-                    .unwrap_or(index);
-                owners.insert(field(row, "uuid"), owner);
-            }
-        }
-        for key in &claude_order {
-            if seen.contains(key.as_str()) || owners.contains_key(key.as_str()) {
-                continue;
-            }
-            let Some(row) = nodes.get(key) else {
-                continue;
-            };
-            let Some(message) = claude_message_id(row) else {
-                continue;
-            };
-            let Some(&owner) = owners.get(field(row, "parentUuid")) else {
-                continue;
-            };
-            if claude_message_id(chain[owner]) != Some(message) {
-                continue;
-            }
-            owners.insert(key.as_str(), owner);
-            supplements.entry(owner).or_default().push(row);
-        }
-        let selected: HashSet<_> = chain
-            .iter()
-            .copied()
-            .chain(supplements.values().flatten().copied())
-            .map(|row| field(row, "uuid"))
-            .collect();
-        let mut calls = HashMap::new();
-        let mut results = HashSet::new();
-        let mut indexed = HashSet::new();
-        for key in &claude_order {
-            if !selected.contains(key.as_str()) || !indexed.insert(key.as_str()) {
-                continue;
-            }
-            let Some(row) = nodes.get(key) else { continue };
-            for block in row["message"]["content"].as_array().into_iter().flatten() {
-                if row["type"] == "assistant"
-                    && row["isMeta"] != true
-                    && row["isApiErrorMessage"] != true
-                    && block["type"] == "tool_use"
-                {
-                    let id = field(block, "id");
-                    if !id.trim().is_empty() {
-                        let owner = owners.get(key.as_str()).copied();
-                        // Ambiguous call identities must not pull in another branch.
-                        calls
-                            .entry(id)
-                            .and_modify(|value| *value = None)
-                            .or_insert(owner);
-                    }
-                } else if row["type"] == "user" && block["type"] == "tool_result" {
-                    results.insert(field(block, "tool_use_id"));
-                }
-            }
-        }
-        let mut recovered: HashMap<&str, Vec<Value>> = HashMap::new();
-        let mut result_owners = HashMap::new();
-        for key in &claude_order {
-            let Some(row) = nodes.get(key) else { continue };
-            if row["type"] != "user"
-                || row["message"]["role"] != "user"
-                || row["isMeta"] == true
-                || row["isCompactSummary"] == true
-            {
-                continue;
-            }
-            let parent = field(row, "parentUuid");
-            let parent_owner = owners
-                .get(parent)
-                .or_else(|| result_owners.get(parent))
-                .copied();
-            for block in row["message"]["content"].as_array().into_iter().flatten() {
-                let id = field(block, "tool_use_id");
-                if block["type"] != "tool_result" || id.trim().is_empty() {
-                    continue;
-                }
-                let Some(Some(owner)) = calls.get(id) else {
-                    continue;
-                };
-                if parent_owner != Some(*owner) {
-                    continue;
-                }
-                result_owners.insert(key.as_str(), *owner);
-                if !selected.contains(key.as_str()) && results.insert(id) {
-                    recovered
-                        .entry(key.as_str())
-                        .or_default()
-                        .push(block.clone());
-                }
-            }
-        }
-        // UUID nodes are emitted once in journal order, retaining native timestamps.
-        let mut emitted = HashSet::new();
-        for key in &claude_order {
-            if !emitted.insert(key.as_str()) {
-                continue;
-            }
-            let Some(v) = nodes.get(key) else { continue };
-            let extra = recovered.remove(key.as_str()).map(Value::Array);
-            if (selected.contains(key.as_str()) || extra.is_some())
-                && (v["isMeta"] != true || v["isCompactSummary"] == true)
-            {
-                if let Some(event) = super::super::providers::claude_events::event(v) {
+        let mut searches = sources::readonly::steps::Steps::default();
+        for v in claude_branch_rows(nodes, chain) {
+            if v["isMeta"] != true || v["isCompactSummary"] == true {
+                if let Some(event) = super::super::providers::claude_events::event(&v) {
                     out.turns
-                        .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
+                        .push(Turn::text(event.role, &event.text, field(&v, "timestamp")));
                     continue;
                 }
-                let role = field(v, "type");
+                let role = field(&v, "type");
                 if matches!(role, "user" | "assistant") {
                     let result = &v["toolUseResult"];
+                    let before = out.turns.len();
+                    let content = &v["message"]["content"];
+                    if role == "user"
+                        && (content.is_string()
+                            || content.as_array().is_some_and(|parts| {
+                                parts.iter().any(|p| p["type"] != "tool_result")
+                            }))
+                    {
+                        searches.finish(&mut out);
+                    }
+                    if role == "assistant"
+                        && v["message"]["role"] == role
+                        && export_tools.is_none()
+                        && !activity_only
+                        && visible_visual_block(&v)
+                        && visible_visual_block(&v["message"])
+                    {
+                        for block in content.as_array().into_iter().flatten() {
+                            searches.server_search(block);
+                        }
+                    }
                     out.blocks(
                         role,
-                        extra.as_ref().unwrap_or(&v["message"]["content"]),
-                        field(v, "timestamp"),
+                        content,
+                        field(&v, "timestamp"),
                         v["message"]["role"] == role
                             && result["interrupted"] != true
                             && result["backgroundTaskId"].is_null(),
                     );
+                    searches.attach(out.turns.get_mut(before));
                 }
             }
         }
+        searches.finish(&mut out);
         if relocated.is_some() {
             out.cwd = relocated;
         }
@@ -858,6 +769,114 @@ fn decode_records_mode(
         })
         .map(|t| t.text.chars().take(96).collect());
     Ok((out, found))
+}
+
+// Parallel results can point to different fragments of one assistant message.
+// Both readers check session identity and exclude sidechains before selection.
+pub(super) fn claude_branch_rows(nodes: IndexMap<String, Value>, chain: Vec<usize>) -> Vec<Value> {
+    let mut owners = HashMap::new();
+    for &index in &chain {
+        let row = &nodes[index];
+        if row["type"] == "assistant" && row["message"]["role"] == "assistant" {
+            let owner = owners
+                .get(field(row, "parentUuid"))
+                .copied()
+                .filter(|&parent| {
+                    claude_message_id(row).is_some()
+                        && claude_message_id(row) == claude_message_id(&nodes[parent])
+                })
+                .unwrap_or(index);
+            owners.insert(field(row, "uuid"), owner);
+        }
+    }
+    let mut selected: HashSet<_> = chain.into_iter().collect();
+    for (index, row) in nodes.values().enumerate() {
+        if selected.contains(&index) {
+            continue;
+        }
+        let Some(message) = claude_message_id(row) else {
+            continue;
+        };
+        let Some(&owner) = owners.get(field(row, "parentUuid")) else {
+            continue;
+        };
+        if claude_message_id(&nodes[owner]) == Some(message) {
+            owners.insert(field(row, "uuid"), owner);
+            selected.insert(index);
+        }
+    }
+    // Reserve selected results before matching siblings, including earlier duplicates.
+    let mut calls = HashMap::new();
+    let mut results = HashSet::new();
+    for &index in &selected {
+        let row = &nodes[index];
+        for block in row["message"]["content"].as_array().into_iter().flatten() {
+            if row["type"] == "assistant"
+                && row["isMeta"] != true
+                && row["isApiErrorMessage"] != true
+                && block["type"] == "tool_use"
+            {
+                let id = field(block, "id");
+                if !id.trim().is_empty() {
+                    let owner = owners.get(field(row, "uuid")).copied();
+                    // Ambiguous call identities must not pull in another branch.
+                    calls
+                        .entry(id)
+                        .and_modify(|value| *value = None)
+                        .or_insert(owner);
+                }
+            } else if row["type"] == "user" && block["type"] == "tool_result" {
+                results.insert(field(block, "tool_use_id"));
+            }
+        }
+    }
+    let mut recovered: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut result_owners = HashMap::new();
+    for (index, row) in nodes.values().enumerate() {
+        if row["type"] != "user"
+            || row["message"]["role"] != "user"
+            || !visible_visual_block(row)
+            || !visible_visual_block(&row["message"])
+            || row["isCompactSummary"] == true
+        {
+            continue;
+        }
+        let parent = field(row, "parentUuid");
+        let Some(&owner) = owners.get(parent).or_else(|| result_owners.get(parent)) else {
+            continue;
+        };
+        for (part, block) in row["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let id = field(block, "tool_use_id");
+            if block["type"] != "tool_result"
+                || !visible_visual_block(block)
+                || calls.get(id) != Some(&Some(owner))
+            {
+                continue;
+            }
+            result_owners.insert(field(row, "uuid"), owner);
+            if !selected.contains(&index) && results.insert(id) {
+                recovered.entry(index).or_default().push(part);
+            }
+        }
+    }
+    // Move only verified result blocks, never sibling prompts or attachments.
+    nodes
+        .into_values()
+        .enumerate()
+        .filter_map(|(index, mut row)| {
+            if !selected.contains(&index) {
+                let parts = recovered.remove(&index)?;
+                let content = &mut row["message"]["content"];
+                *content = Value::Array(parts.into_iter().map(|i| content[i].take()).collect());
+            }
+            Some(row)
+        })
+        .collect()
 }
 
 fn claude_message_id(row: &Value) -> Option<&str> {

@@ -316,6 +316,227 @@ fn doubao_projects_local_command_results() {
     assert!(!view.to_string().contains("unmatched fixture"));
 }
 
+fn desktop_parallel_journal() -> Vec<Value> {
+    vec![
+        json!({"type":"user","uuid":"u","message":{"role":"user","content":"Question"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"u","message":{"id":"batch","role":"assistant","content":[{"type":"tool_use","name":"mcp__visualize__read_me","id":"first"}]}}),
+        json!({"type":"assistant","uuid":"b","parentUuid":"a","message":{"id":"batch","role":"assistant","content":[{"type":"tool_use","name":"mcp__workspace__bash","id":"second"}]}}),
+        json!({"type":"user","uuid":"ra","parentUuid":"a","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"first","content":"omit-result"},{"type":"text","text":"omit-prompt"}]}}),
+        json!({"type":"user","uuid":"rb","parentUuid":"b","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"second","content":"omit-result"}]}}),
+        json!({"type":"assistant","uuid":"answer","parentUuid":"rb","message":{"role":"assistant","content":"Answer"}}),
+    ]
+}
+
+fn desktop_parallel_steps(rows: Vec<Value>) -> Vec<Value> {
+    let mut journal = String::new();
+    for mut row in rows {
+        row["sessionId"] = json!("session");
+        journal.push_str(&row.to_string());
+        journal.push('\n');
+    }
+    let mut parsed = native::Parsed::empty(false, None);
+    files::project_branch(
+        Agent::ClaudeDesktop,
+        &mut parsed,
+        journal.as_bytes(),
+        true,
+        "session",
+        None,
+    )
+    .unwrap();
+    assert_eq!(parsed.native_prompt_count, Some(1));
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    assert!(!view.to_string().contains("omit-"));
+    assert_eq!(view[1]["text"], "Answer");
+    view[1]["steps"].as_array().unwrap().clone()
+}
+
+#[test]
+#[serial_test::serial]
+fn cowork_discovery_and_failed_parallel_web_searches_survive_the_linked_journal() {
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    fixture(
+        root,
+        &format!("{base}/local_{local}.json"),
+        json!({"sessionId":format!("local_{local}"),"cliSessionId":cli}).to_string(),
+    );
+    let mut rows = desktop_parallel_journal();
+    for row in &mut rows[1..3] {
+        let call = &mut row["message"]["content"][0];
+        call["name"] = json!("WebSearch");
+        call["input"] = json!({"query":"omit-query"});
+    }
+    for row in &mut rows[3..5] {
+        row["message"]["content"][0]["is_error"] = json!(true);
+    }
+    rows[1]["parentUuid"] = json!("loaded");
+    rows.splice(1..1,[
+        json!({"type":"assistant","uuid":"load","parentUuid":"u","message":{"role":"assistant","content":[{"type":"tool_use","id":"search","name":"ToolSearch","input":{"query":"select:WebSearch"}}]}}),
+        json!({"type":"user","uuid":"loaded","parentUuid":"load","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"search","content":"omit-result"}]}}),
+    ]);
+    rows.last_mut().unwrap()["parentUuid"] = json!("retry-error");
+    rows.splice(rows.len()-1..rows.len()-1,[
+        json!({"type":"assistant","uuid":"retry","parentUuid":"rb","message":{"role":"assistant","content":[{"type":"tool_use","id":"third","name":"WebSearch","input":{"query":"omit-retry"}}]}}),
+        json!({"type":"user","uuid":"retry-error","parentUuid":"retry","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"third","is_error":true,"content":"omit-error"}]}}),
+    ]);
+    let journal = rows
+        .into_iter()
+        .map(|mut row| {
+            row["sessionId"] = json!(cli);
+            format!("{row}\n")
+        })
+        .collect::<String>();
+    fixture(
+        root,
+        &format!("{base}/45e50000/.claude/projects/project/{cli}.jsonl"),
+        journal,
+    );
+    let row = entries(Agent::ClaudeDesktop, root, &home)
+        .unwrap()
+        .0
+        .pop()
+        .unwrap();
+    let parsed = load(Agent::ClaudeDesktop, root, &home, &row, None)
+        .unwrap()
+        .0;
+    let view = serde_json::to_value(images::messages(parsed.turns.into_iter(), &[])).unwrap();
+    assert!(!view.to_string().contains("omit-"));
+    assert_eq!(view[1]["text"], "Answer");
+    let steps = view[1]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 8);
+    assert_eq!(steps[0]["detail"], "WebSearch");
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|s| s["name"] == "WebSearch" && s["failed"] == true)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn claude_server_web_search_steps_require_visible_correlated_blocks() {
+    let rows = [
+        json!({"type":"user","uuid":"u","message":{"role":"user","content":"Mention WebSearch"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[
+            {"type":"server_tool_use","id":"first","name":"web_search","input":{"query":"omit-query"}},
+            {"type":"server_tool_use","id":"second","name":"web_search","input":{"query":"omit-query"}},
+            {"type":"server_tool_use","id":"hidden","name":"web_search","isMeta":true,"input":{}},
+            {"type":"server_tool_use","id":"","name":"web_search","input":{}},
+            {"type":"server_tool_use","id":"other","name":"unsupported","input":{}}
+        ]}}),
+        json!({"type":"assistant","uuid":"b","parentUuid":"a","message":{"role":"assistant","content":[
+            {"type":"web_search_tool_result","tool_use_id":"second","content":{"type":"web_search_tool_result_error","error_code":"omit-error"}},
+            {"type":"web_search_tool_result","tool_use_id":"first","content":"omit-invalid"},
+            {"type":"web_search_tool_result","tool_use_id":"first","content":[{"type":"web_search_result","title":"omit-title"}]},
+            {"type":"web_search_tool_result","tool_use_id":"unmatched","content":[]},
+            {"type":"text","text":"Answer"}
+        ]}}),
+    ];
+    let mut journal = String::new();
+    for mut row in rows {
+        row["sessionId"] = json!("session");
+        journal.push_str(&row.to_string());
+        journal.push('\n');
+    }
+    let mut desktop = native::Parsed::empty(false, None);
+    files::project_branch(
+        Agent::ClaudeDesktop,
+        &mut desktop,
+        journal.as_bytes(),
+        true,
+        "session",
+        None,
+    )
+    .unwrap();
+    let cli = native::decode(Agent::Claude, "session", journal.as_bytes(), true).unwrap();
+    for parsed in [desktop, cli] {
+        let messages = images::messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(messages.last().unwrap().text, "Answer");
+        assert!(!serde_json::to_string(&messages).unwrap().contains("omit-"));
+        let steps = messages.iter().flat_map(|m| &m.steps).collect::<Vec<_>>();
+        assert_eq!(
+            serde_json::to_value(steps).unwrap(),
+            json!([
+                {"kind":"toolCall","name":"web_search","callIndex":0},
+                {"kind":"toolCall","name":"web_search","callIndex":1},
+                {"kind":"toolResult","name":"web_search","callIndex":1,"failed":true},
+                {"kind":"toolResult","name":"web_search","callIndex":0,"failed":false}
+            ])
+        );
+    }
+}
+
+#[test]
+fn desktop_parallel_results_match_split_calls_in_either_completion_order() {
+    for reverse in [false, true] {
+        let mut rows = desktop_parallel_journal();
+        if reverse {
+            rows[3]["message"]["content"][0]["is_error"] = json!(true);
+            rows[3]["message"]["content"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(1);
+            rows.swap(3, 4);
+            rows[5]["parentUuid"] = json!("ra");
+        }
+        let steps = desktop_parallel_steps(rows);
+        assert_eq!(steps.len(), 4);
+        for (index, name) in ["mcp__visualize__read_me", "mcp__workspace__bash"]
+            .iter()
+            .enumerate()
+        {
+            let result = &steps[if reverse { 3 - index } else { 2 + index }];
+            assert_eq!(steps[index]["name"], *name);
+            assert_eq!(result["name"], *name);
+            assert_eq!(result["callIndex"], steps[index]["callIndex"]);
+            assert_eq!(result["failed"], reverse && index == 0);
+        }
+    }
+}
+
+#[test]
+fn desktop_parallel_results_require_a_visible_unambiguous_match() {
+    for change in [
+        "missing",
+        "sidechain",
+        "meta",
+        "other-parent",
+        "hidden",
+        "different-id",
+        "duplicate-call",
+    ] {
+        let mut rows = desktop_parallel_journal();
+        match change {
+            "missing" => {
+                rows.remove(3);
+            }
+            "sidechain" => rows[3]["isSidechain"] = json!(true),
+            "meta" => rows[3]["isMeta"] = json!(true),
+            "other-parent" => rows[3]["parentUuid"] = json!("u"),
+            "hidden" => rows[3]["message"]["content"][0]["ignored"] = json!(true),
+            "different-id" => rows[3]["message"]["content"][0]["tool_use_id"] = json!("unknown"),
+            "duplicate-call" => {
+                let call = rows[1]["message"]["content"][0].clone();
+                rows[2]["message"]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(call);
+            }
+            _ => unreachable!(),
+        }
+        let steps = desktop_parallel_steps(rows);
+        assert_eq!(steps.len(), 3, "{change}");
+        assert_eq!(steps[2]["name"], "mcp__workspace__bash");
+    }
+}
+
 #[test]
 fn desktop_branch_steps() {
     let mut parsed = native::Parsed::empty(false, None);

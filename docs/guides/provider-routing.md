@@ -236,6 +236,14 @@ The current local proxy covers Claude Code, Codex, Gemini CLI and Grok Build. Ot
 
 ## Verify and recover
 
+If ZCode reports **No model available**, check **Manage models** for Vary AI.
+After moving the ZCode data directory, reconnect ZCode in Vary AI and open a
+new chat. The desktop app reads the absolute `dataBaseDir` setting from
+`~/.zcode/v2/setting.json` before `ZCODE_DATA_BASE_DIR` and the home directory.
+The personal catalog lives under `.zcode/v2/provider_config.json` in that location.
+An explicit absolute `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` takes precedence for
+the provider file. Reconnecting enables the Vary AI provider in both account regions.
+
 TRAE CN displays managed models as **Model name · Provider name**. An explicit model display name takes precedence; otherwise the last segment of the supplier model ID is used. Labels fit TRAE's 64-character limit, with a short number distinguishing duplicate labels. Supplier request model IDs remain unchanged. Older UUID and hash labels are replaced when the provider is applied or saved again. Ownership is stored separately in TRAE's local browser storage as native model IDs and request model IDs, without credentials; switching and removal do not depend on readable labels. Clearing that storage removes those ownership records, so remove managed models before clearing it. The current helper is refreshed automatically when an older bridge is connected. The initial debug setting still requires one complete TRAE CN restart. A native model configuration failure is reported separately from a missing local connection.
 
 - Confirm the client, active provider, routing state, selected format and exact model ID.

@@ -571,7 +571,7 @@ fn visual_results_project_links_keep_order_without_duplicate_previews() {
     }
     let (text, urls) = resolve_markdown_images(
         "[First](1.svg) [Download](2.svg) ![Second](2.svg) [Last](3.svg)",
-        MarkdownSource::Assistant,
+        MarkdownSource::Assistant(&mut HarnessImages::default()),
         Some(&cwd),
         std::slice::from_ref(&cwd),
     );

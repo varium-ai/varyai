@@ -126,6 +126,7 @@ const recognizedConnectionErrors = new Set([
 ]);
 
 function connectionErrorKey(
+  app: AppId,
   cause: unknown,
   {
     includeNoModels = true,
@@ -135,7 +136,9 @@ function connectionErrorKey(
   if (typeof cause === "string") {
     if (
       recognizedConnectionErrors.has(cause) ||
-      (includeConflict && cause === "agentConnections.conflict") ||
+      (app !== "bosagent" &&
+        includeConflict &&
+        cause === "agentConnections.conflict") ||
       (includeNoModels && cause === "agentConnections.noModels")
     ) {
       return cause;
@@ -566,7 +569,7 @@ export function AgentConnectionsPage({
         duration: 8000,
       });
     } catch (cause) {
-      toast.error(`${name(app)}: ${t(connectionErrorKey(cause))}`, {
+      toast.error(`${name(app)}: ${t(connectionErrorKey(app, cause))}`, {
         closeButton: true,
         duration: 8000,
       });
@@ -602,7 +605,7 @@ export function AgentConnectionsPage({
       setDisconnecting((current) => (current === app ? null : current));
       return true;
     } catch (cause) {
-      const key = connectionErrorKey(cause, { includeNoModels: enabled });
+      const key = connectionErrorKey(app, cause, { includeNoModels: enabled });
       if (
         key === "agentConnections.noModels" ||
         setup === app ||
@@ -662,7 +665,7 @@ export function AgentConnectionsPage({
     retry: false,
     onSuccess: (_data, app) => recordConfigurationChange(app),
     onError: (cause, app) => {
-      const errorKey = connectionErrorKey(cause, {
+      const errorKey = connectionErrorKey(app, cause, {
         includeNoModels: false,
         includeConflict: false,
       });

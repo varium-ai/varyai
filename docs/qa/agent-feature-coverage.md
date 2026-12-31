@@ -1,5 +1,206 @@
 # Agent feature coverage
 
+## ZCode active provider directory and model picker
+
+The [per-Agent connection matrix](#explicit-configuration-and-reconnection)
+and [runtime inventory](#bosagent-native-runtime-metadata-stability-2026-12-17)
+cover the frontend IDs and both backend registries. Apply these checks to macOS
+and Windows. ZCode uses a shared personal provider format for both account regions.
+
+| Entry | Integration, runtime and UI | Verification |
+| --- | --- | --- |
+| ZCode Desktop, Z.ai international and BigModel China | Detect and project to the active v2 directory. Compare the connection receipt with that path and verify selectable personal models, reconnect and restoration. | Temporary profiles and upstream resolver passed. Installed picker pending. |
+| ZCode companion CLI, both regions | Shared provider document and explicit file override, default selection, malformed settings and isolated test homes | Synthetic passed. Native CLI pending. |
+| Other desktop, CLI and regional entries in the linked matrices | Existing native adapters and Agent row, refresh and disconnect | Shared lifecycle regressions passed. Native checks pending. |
+| GLM | Gateway only | Inventory checked |
+
+Temporary profiles reproduced stale connected status after changing the data
+directory, an unavailable managed provider, and a missing manual rules array.
+Checked empty and copied destinations, passive refresh, reapply, removal,
+regional account preservation and native model selection. The upstream
+[ZCode resolver](https://github.com/zai-org/ZCode/blob/v4.0.0/packages/provider/src/resolver.ts)
+and [decoder](https://github.com/zai-org/ZCode/blob/v4.0.0/packages/provider-node/src/provider-config-file-codec.ts)
+match across tags v3.18.2 and v4.0.0. An isolated replay of the generated
+provider file with both built-in catalogs produced one selectable test model
+and a valid default. Disabling or hiding its provider produced zero selectable
+models. Removing the manual array failed decoding. The reported machine's
+directory, provider file and client version are unverified.
+
+The ZCode working tree over `34efbb41d` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, 5,563 frontend tests, formatting, CI helpers,
+production audit, Cargo check, strict workspace Clippy, library and workspace
+tests passed, including 16 lifecycle and selection tests and 137 integration
+tests. Eight opt-in Rust tests were ignored. Windows cross-compilation passed
+with `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-agents --tests`.
+Windows runtime and remote CI for this follow-up are pending.
+
+## Kimi Code SVG replies after workspace cleanup
+
+The [per-Agent preview matrix](2026-12-18-history-image-preview.md#agent-coverage)
+and [native adapter inventory](#images-in-native-conversation-results-2026-12-24)
+cover APP_IDS, both backend registries, all 22 native history identities and GLM.
+Apply the consent and image-viewer checks to every entry on macOS and Windows.
+
+| Entry | Native input, runtime and UI | Verification |
+| --- | --- | --- |
+| Kimi Code Desktop and CLI | Main wire journal, confirmed workspace Write and Edit results. Preview the sanitized final SVG beside the answer when the file is missing. Keep browser inspection screenshots out of the answer. | Reported 2.10.1 journal replay and fixtures passed. Installed-client comparisons pending. |
+| All other native rows in the linked matrix, including desktop, CLI and regional variants | Existing journal, database and bridge readers. Preserve visible images, ordinary text and unavailable previews. | Shared preview and history regressions passed. Installed-client checks pending. |
+| GLM | Gateway history only | Inventory checked |
+
+A disposable macOS store replayed a copy of the supplied version 1.5 wire
+journal through the history list and detail APIs. The project was unavailable.
+Before the fix the answer had one unavailable image. After the fix it had
+one SVG matching the edited document tree, including all 25 animation elements.
+The next prompt had zero previews. Revocation denied subsequent detail access.
+The copied journal and media matched the originals. Isolated Chromium rendered
+three distinct frames in the Chinese transcript with synthetic surrounding
+text, opened the image, zoomed to 125% and closed it. An isolated macOS
+WKWebView also displayed one image and passed the zoom and close checks.
+Synthetic regressions
+cover a missing file, CRLF edits, replaced content, missing or mismatched
+receipts, reused call IDs, script removal and prompt isolation.
+
+The working tree over `a58c0fa1b` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 using Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, formatting, helper tests, production audit,
+Cargo check, workspace formatting, strict Clippy, library and workspace tests
+passed. The history suite passed 482 tests and the integration suite passed 137.
+Eight opt-in Rust tests were ignored. The first frontend run failed to find the
+history heading in GlobalApp. All eight tests in that file passed in isolation
+and the full rerun passed all 5,563 tests. The history crate and tests passed
+`cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+Windows runtime tests and remote CI remain pending.
+
+## DeepSeek Harness images referenced again in later replies
+
+The [per-Agent entry points](2026-12-18-history-image-preview.md#agent-coverage)
+and [native delivery matrix](#native-image-deliveries-and-recorded-web-searches)
+cover APP_IDS, the backend registries and oh-my-pi on macOS and Windows.
+Every native row uses the consent-gated transcript and image viewer.
+
+| Entry | Native adapter, runtime and UI | Verification |
+| --- | --- | --- |
+| DeepSeek Harness Desktop and CLI | Versioned journals, confirmed presentation and stored preview. Show the file once in the original answer and again on an explicit image reference in a later answer. | Synthetic replay passed for a live file, deleted file, deleted workspace, later page, macOS temporary alias, duplicate links, mismatched receipt and invalid preview. Original journal and installed-client checks pending. |
+| All other native rows in the linked matrix, including regional and desktop/CLI variants | Existing file, database and bridge readers. Preserve Markdown, image count and missing-file handling. | Shared renderer and history regressions passed. Live comparisons pending. |
+| GLM | Gateway only | Inventory checked |
+
+The December 31 export included a download link, a successful presentation and
+a later Markdown image for the same relative JPG. A synthetic compressed v4
+journal with a 1200 × 800 JPEG in its attachment store produced two answers
+with one image each after workspace removal. In isolated Chromium the Chinese
+transcript displayed both images, opened the second, zoomed to 125% and closed.
+
+The working tree over `a58c0fa1b` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, formatting, 5,563 frontend tests, helper suites,
+production audit, Cargo check, workspace formatting, strict Clippy, library
+and workspace tests passed. Results include 481 history tests and 137 integration
+tests. Eight opt-in Rust tests were ignored. The history crate and its tests
+passed `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+Windows runtime checks and remote CI are pending.
+
+## Thinking and tool activity around Claude Desktop widgets
+
+The [per-Agent activity matrix](#conversation-activity-disclosures-2026-12-28)
+and [native entry points](2026-12-18-history-image-preview.md#agent-coverage)
+cover the frontend IDs, backend registries and oh-my-pi on macOS and Windows.
+Check every history entry for recorded thinking markers, calls, results,
+unmatched events, inline media and user-turn boundaries. A marker carries
+only the presence of a thinking event. Tool names and outcomes come from
+structured events in the selected conversation.
+
+| Entry | Native adapter and display | Verification |
+| --- | --- | --- |
+| Claude Desktop Cowork | Linked session journal, parallel calls, inline widget and subsequent result | Synthetic fixture and anonymized structure replay passed. Original reported session pending. |
+| Claude Desktop Code | Linked Claude Code journal with both history grants, same branch reader | Synthetic fixture passed with grant, denial and revocation. Live acceptance pending. |
+| Other native entries in the linked matrices | Existing readers and shared transcript, including both WorkBuddy and TRAE editions and all BosAgent profiles | All 22 renderer fixtures passed. Native comparisons pending. |
+| GLM | Gateway only | Inventory checked |
+
+The supplied December 31 Markdown recap describes tool-name placeholders and
+calls reconstructed from context. The local December 28 journal shared its title
+and opening prompt but had a different ID. A replay preserved the older event
+order and parent relationships with synthetic content. The Cowork reader fed the
+Chinese transcript in isolated Chromium. Three thinking markers, three matched
+tools, the inline SVG and the final answer rendered. Expanding the activity
+showed a single completed widget operation. A separate search regression checks
+that matching a status-only tool opens the activity list.
+
+Verification used the working tree over `a58c0fa1b` including the earlier BosAgent
+and history changes on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0
+and pnpm 10.12.3. Type checking, renderer build, formatting, 5,563 renderer tests,
+the helper suites, production audit, Cargo check, workspace formatting, strict
+Clippy and library tests passed. The session history tests passed the Windows
+MSVC cross-check with `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+The first workspace run stopped at a catalog recovery conflict. The isolated
+catalog test and full workspace rerun passed, including 480 history tests and
+137 integration tests. Eight opt-in Rust tests were ignored. Installed-client
+comparisons on macOS and Windows and remote CI remain pending.
+
+## BosAgent 0.3.19 and native configuration extensions
+
+The [per-Agent runtime matrix](#bosagent-native-runtime-metadata-stability-2026-12-17)
+applies to this change. Checked the 22 frontend IDs against the backend connection
+and client registries before implementation. Only BosAgent reads this native
+provider format. All three editions use the same Chat Completions adapter on
+macOS and Windows. Check native extensions in the registry, runtime, discovery
+settings and desktop catalogs by provider and model ID. The Agent row uses the
+standard update failure for a failed BosAgent write. Other rows keep their
+existing error handling.
+
+| Entry | Native adapter and UI | Runtime checks | Verification |
+| --- | --- | --- | --- |
+| BosAgent legacy | BosAgent profile, Agent connection and model picker | Reconnect, status, refresh, model changes and disconnect with native input capabilities | Synthetic passed, native pending |
+| BosAgent China | BosAgent-cn profile, same controls | Same paths including a detached provider and credential deletion marker | Synthetic passed, macOS 0.3.19 schema observed, live acceptance pending |
+| BosAgent international | BosAgent-global profile, same controls | Same paths, future native fields and rejection of routing edits | Synthetic passed, native pending |
+
+On macOS 27.3.1 arm64 the installed China edition had added image input to nine
+runtime models. Temporary profiles reproduced both the reconnect failure and the
+incorrect disconnected status. All three profiles passed the same tests for
+extension changes, reordered catalogs, suspension, restoration and protected
+request fields. The UI tests cover both initial connection and manual retry.
+
+Checked the working tree based on `a58c0fa1b` with the existing history changes,
+using Rust and Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. The [development
+checks](../development.md#checks), CI helper tests and production audit passed.
+`pnpm test:unit` passed 5,561 tests. Cargo check, workspace formatting, strict
+workspace Clippy, library tests (8,600 passed) and workspace tests (8,828 passed)
+completed successfully with eight existing native tests ignored in each Rust run.
+`cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-agents --tests` passed.
+Live client acceptance on both platforms and remote CI remain pending.
+
+## Native image deliveries and recorded web searches
+
+The [per-Agent history matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the entry points and native adapters for this change on macOS and
+Windows. It includes the frontend APP_IDS, both backend connection lists,
+the two TRAE editions, all 22 native readers including omp, and gateway-only
+GLM. Each native entry uses the same consent-gated image viewer and activity
+list. Check the answer, preview count, recorded tool status and revoked access
+for every row. Native application checks are pending for each entry.
+
+| Entry | Native data and expected transcript | Verification |
+| --- | --- | --- |
+| DeepSeek Harness Desktop and CLI | Versioned journals, confirmed image deliveries, stored image objects and visible reply images. Show the delivered image once with the final answer. | Synthetic receipts and cleanup fallback passed. An isolated replay of a local compressed macOS journal resolved one JPEG, retained the answer and its successful presentation, and removed the matching short temporary reference. |
+| Kimi Code Desktop and CLI | Main wire journal, confirmed SVG writes and subsequent edits. Check the final file against the recorded version before preview. | Synthetic single and multiple replacements, CRLF, mismatched receipts and later file changes passed. The [2.10.1 journal replay](#kimi-code-svg-replies-after-workspace-cleanup) covers a missing workspace. |
+| Claude Desktop Code and Cowork, Claude Code CLI | Selected Messages branches, server web searches and correlated results. Display activity and outcome without query or result payloads. | Synthetic server searches passed on both readers. A linked Cowork fixture covered tool selection, parallel failures and retry. The supplied recording shows the answer and expanded reasoning. The original journal is needed to confirm which tools were recorded. |
+| Other native entries in the linked matrix | Existing journal, bridge and database readers. Check the shared image and activity display for every identity. | Synthetic renderer tests passed across all 22 native identities. |
+| GLM | Gateway history only | Inventory passed |
+
+On macOS arm64, an isolated Chromium fixture rendered the Chinese activity
+summary, expanded tool discovery and three failed searches, and opened,
+zoomed to 125% and closed both a JPEG and an SVG. The fixture used synthetic
+messages. Installed-client comparisons and Windows runtime checks are pending.
+
+The working tree over a58c0fa1b passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Node 24.11.0, pnpm 10.12.3 and Rust/Cargo 1.98.1.
+These included type checking, renderer build, formatting, 5,559 renderer tests,
+the helper suites and production audit, Cargo check, workspace formatting,
+Clippy with warnings denied, library tests and workspace tests. The history
+suite passed 480 tests and the integration suite passed 137. Eight opt-in Rust
+tests were ignored across the workspace. The history crate and tests also
+passed cargo xwin check for x86_64-pc-windows-msvc. Remote CI is pending.
+
 ## Application appearance
 
 The inventory in the pixel cat table below also applies to the optional
@@ -10454,12 +10655,22 @@ Inventory checked against frontend APP_IDS and backend APPS before implementatio
 | `bosagent` | Legacy / China / International desktop; macOS and Windows shared native-file adapter; existing Chat Completions route | Explicit connection may replace only a validated orphan VaryAI loopback provider when no managed registry, desktop catalog or live credential exists; authenticated native deletion markers advance their revision on reconnect. Active/suspended receipts retain existing recovery. Other routes and malformed input remain conflicts; unrelated settings preserved. | Seven synthetic adapter regressions cover all three edition directories, full native-delete/reapply, authenticated tombstone revisions and foreign/ambiguous record rejection; all seven passed on macOS. Installed China 0.3.11 source/config shape inspected; detached runtime entry backed up and removed locally. Native connection/reply, Windows and other-edition acceptance pending. |
 ## Claude Code parallel tool-result history (2026-12-17)
 
+The December 30, 2026 follow-up uses the same inventory for the Desktop Code and
+Cowork JSONL reader on macOS and Windows. In the reported Cowork journal,
+two assistant fragments shared a message ID. Each result pointed at its own
+call fragment. The active answer followed the second result. The shared
+reader restores only verified results, with the selected result taking
+precedence over duplicates. Desktop retains its own grant, branch selection
+and archive eligibility checks. A read-only macOS replay through the Cowork
+index matched all three calls to one successful result each and retained
+the SVG preview. No transcript data was added to the fixtures.
+
 Pre-implementation inventory: frontend APP_IDS, backend connection APPS, and session access Agent::ALL (including the legacy omp alias). Restore structured results belonging to calls on the selected Claude Code branch, including verified split fragments; retain branch selection, source order, timestamps and source files. Detail, search, export and handoff share the reader. No forwarding or tool-security policy changes. See [verification record](2026-12-17-claude-parallel-tool-results.md).
 
 | Agent ID | Entry points / native adapters | Runtime behavior / UI state | Verification |
 | --- | --- | --- | --- |
 | `claude` | CLI JSONL on macOS, Windows and Linux; detail/search/export/handoff | Recover verified parallel results; preserve selected branch and export tool toggle | 7 new regressions passed; history 335 passed / 6 native ignored; integration 124 passed; native macOS/Windows acceptance pending |
-| `claude-desktop` | Separate desktop index and read-only adapter on macOS/Windows | Existing text-only adapter does not enter the changed Claude Code decoder | Inventory assessed; native acceptance not claimed |
+| `claude-desktop` | Desktop Code and Cowork index and read-only journals on macOS/Windows | Match parallel results to selected calls and preserve missing and failed outcomes in activity rows | Split-call and branch isolation fixtures passed. Cowork replay passed on macOS. Installed UI, linked Code and Windows native replay pending. |
 | `codex` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |
 | `gemini` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |
 | `grokbuild` | Existing supported CLI/desktop, edition and platform adapters | Separate history adapter retained; supported handoffs from Claude consume recovered turns | Inventory assessed; portable history/handoff suite passed (6 native tests ignored); native acceptance not claimed |

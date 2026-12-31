@@ -27,7 +27,7 @@ mod indexes;
 pub(in crate::history) use indexes::seconds as native_timestamp_seconds;
 mod openclaw_usage;
 mod standard_usage;
-mod steps;
+pub(in crate::history) mod steps;
 pub(in crate::history) use openclaw_usage::card as openclaw_card_usage;
 pub(in crate::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;

@@ -55,6 +55,11 @@
 .history-step-label svg {
   flex-shrink: 0;
 }
+.history-thinking {
+  padding: 2px;
+  color: var(--mp-fg-2);
+  font-size: 12px;
+}
 .history-file-read {
   margin-top: 8px;
   border: 1px solid var(--mp-line);

@@ -29,6 +29,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   BookOpen,
+  Brain,
   FilePenLine,
   ImageIcon,
   Search,
@@ -124,7 +125,11 @@ function timeline(messages: Message[]) {
   }
   return turns;
 }
-type TranscriptItem = Message & { step?: HistoryStep };
+type TranscriptItem = Message & {
+  step?: HistoryStep;
+  detail?: string;
+  command?: string;
+};
 function isTool(m: TranscriptItem) {
   if (m.step) return true;
   return (
@@ -198,6 +203,16 @@ const activityKinds = {
     label: "sessionHistory.activitySearch",
     summary: "sessionHistory.activitySearches",
   },
+  webSearch: {
+    icon: Search,
+    label: "sessionHistory.activityWebSearch",
+    summary: "sessionHistory.activityWebSearches",
+  },
+  toolSearch: {
+    icon: Search,
+    label: "sessionHistory.activityToolSearch",
+    summary: "sessionHistory.activityToolSearches",
+  },
   skill: {
     icon: Wrench,
     label: "sessionHistory.activitySkill",
@@ -248,10 +263,13 @@ function activityKind(name: string) {
     case "glob":
     case "grep":
     case "search":
-    case "web_search":
+      return activityKinds.search;
     case "toolsearch":
     case "tool_search":
-      return activityKinds.search;
+      return activityKinds.toolSearch;
+    case "websearch":
+    case "web_search":
+      return activityKinds.webSearch;
     case "skill":
       return activityKinds.skill;
     case "update_plan":
@@ -272,44 +290,30 @@ function ActivityGroup({
 }) {
   const { t, i18n } = useTranslation();
   const elapsed = items.find((item) => item.step?.kind === "elapsed")?.step;
-  const entries: (TranscriptItem & { detail?: string; command?: string })[] =
-    [];
-  const pending = new Map<number, number>();
-  for (const item of items) {
-    const step = item.step;
-    if (step?.kind === "elapsed" && items.length > 1) continue;
-    if (step?.kind === "toolCall" && step.callIndex !== undefined) {
-      pending.set(step.callIndex, entries.length);
-    } else if (step?.kind === "toolResult") {
-      const slot =
-        step.callIndex === undefined
-          ? entries.length - 1
-          : pending.get(step.callIndex);
-      const call = slot === undefined ? undefined : entries[slot]?.step;
-      if (
-        slot !== undefined &&
-        call?.kind === "toolCall" &&
-        call.name === step.name &&
-        call.callIndex === step.callIndex
-      ) {
-        entries[slot] = { ...item, detail: call.detail, command: call.command };
-        if (step.callIndex !== undefined) pending.delete(step.callIndex);
-        continue;
-      }
-    }
-    entries.push({
-      ...item,
-      detail: step?.kind === "toolCall" ? step.detail : undefined,
-      command: step?.kind === "toolCall" ? step.command : undefined,
-    });
+  const entries = items.filter(
+    ({ step }) => step?.kind !== "elapsed" || items.length === 1,
+  );
+  const thinking = entries.some(({ step }) => step?.kind === "thinking");
+  if (items.every(({ step }) => step?.kind === "thinking")) {
+    return (
+      <div className="history-step-label history-thinking">
+        <Brain size={14} aria-hidden />
+        {t("sessionHistory.thinkingStep")}
+      </div>
+    );
   }
+  const tools = entries.flatMap(({ step }) =>
+    step?.kind === "toolCall" || step?.kind === "toolResult" ? [step] : [],
+  );
   const activity = new Set(
     entries.flatMap(({ step }) => {
       if (step?.kind === "fileRead" && !step.failed)
         return [activityKinds.read.summary];
-      if (step?.kind !== "toolResult" || step.failed) return [];
-      const summary = activityKind(step.name)?.summary;
-      return summary ? [summary] : [];
+      if (step?.kind !== "toolResult") return [];
+      const kind = activityKind(step.name);
+      if (step.failed && kind === activityKinds.webSearch)
+        return ["sessionHistory.activityWebSearchFailed"];
+      return kind && !step.failed ? [kind.summary] : [];
     }),
   );
   const heading = activity.size
@@ -318,6 +322,30 @@ function ActivityGroup({
         type: "conjunction",
       }).format([...activity].map((key) => t(key)))
     : undefined;
+  const summary = [];
+  if (elapsed?.kind === "elapsed")
+    summary.push(t("sessionHistory.stepElapsed", { seconds: elapsed.seconds }));
+  if (thinking) summary.push(t("sessionHistory.thinkingStep"));
+  if (heading && !elapsed) summary.push(heading);
+  if (
+    tools.length &&
+    (!heading ||
+      tools.some(
+        (step) => step.kind === "toolCall" || !activityKind(step.name),
+      ))
+  ) {
+    summary.push(t("sessionHistory.toolRecords", { count: tools.length }));
+  }
+  if (!summary.length) {
+    summary.push(
+      t(
+        items.some((v) => v.step)
+          ? "sessionHistory.stepRecords"
+          : "sessionHistory.toolRecords",
+        { count: entries.length },
+      ),
+    );
+  }
   return (
     <details className="history-steps">
       <summary className="history-activity-summary">
@@ -326,15 +354,7 @@ function ActivityGroup({
         ) : (
           <Wrench size={14} aria-hidden />
         )}
-        {elapsed?.kind === "elapsed"
-          ? t("sessionHistory.stepElapsed", { seconds: elapsed.seconds })
-          : (heading ??
-            t(
-              items.some((v) => v.step)
-                ? "sessionHistory.stepRecords"
-                : "sessionHistory.toolRecords",
-              { count: entries.length },
-            ))}
+        {summary.join(" · ")}
         <ChevronDown size={14} className="history-steps-chevron" aria-hidden />
       </summary>
       <div className="history-activity-list">
@@ -364,9 +384,14 @@ function ActivityGroup({
                 <Icon size={15} aria-hidden />
                 <span className="history-operation-caption">
                   <span>
-                    {kind
-                      ? t(kind.label)
-                      : step.name || t("sessionHistory.stepTool")}
+                    <HistoryHighlight
+                      text={
+                        kind
+                          ? t(kind.label)
+                          : step.name || t("sessionHistory.stepTool")
+                      }
+                      term={term}
+                    />
                   </span>
                   <span className="history-operation-detail">
                     {detail ? (
@@ -429,7 +454,9 @@ function ActivityGroup({
           return (
             <div className="history-step-entry" key={n}>
               <div className="history-step-label">
-                {step.kind === "fileRead" ? (
+                {step.kind === "thinking" ? (
+                  <Brain size={15} aria-hidden />
+                ) : step.kind === "fileRead" ? (
                   <BookOpen size={15} aria-hidden />
                 ) : null}
                 <HistoryHighlight text={text} term={term} />
@@ -486,6 +513,8 @@ function Turn({
     );
   }
   const groups: TranscriptItem[][] = [];
+  // A widget may sit between a tool call and its result in the same turn.
+  const pending = new Map<number, TranscriptItem>();
   function append(m: TranscriptItem) {
     const last = groups.at(-1);
     if (isTool(m) && last && isTool(last[0])) last.push(m);
@@ -494,8 +523,33 @@ function Turn({
   for (const m of messages) {
     if (m.role === "assistant" && m.steps?.length) {
       for (const step of m.steps) {
-        if (step.kind === "thinking") continue;
-        append({ role: "assistant", step, text: stepLabel(step), images: 0 });
+        const item: TranscriptItem = {
+          role: "assistant",
+          step,
+          text: stepLabel(step),
+          images: 0,
+        };
+        if (step.kind === "toolCall") {
+          item.detail = step.detail;
+          item.command = step.command;
+          if (step.callIndex !== undefined) pending.set(step.callIndex, item);
+        } else if (step.kind === "toolResult") {
+          const call =
+            step.callIndex === undefined
+              ? groups.at(-1)?.at(-1)
+              : pending.get(step.callIndex);
+          if (
+            call?.step?.kind === "toolCall" &&
+            call.step.name === step.name &&
+            call.step.callIndex === step.callIndex
+          ) {
+            call.step = step;
+            call.text = item.text;
+            if (step.callIndex !== undefined) pending.delete(step.callIndex);
+            continue;
+          }
+        }
+        append(item);
       }
       if (!m.text.trim() && !m.images) continue;
     }

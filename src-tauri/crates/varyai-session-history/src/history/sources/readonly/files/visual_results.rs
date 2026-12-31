@@ -92,14 +92,16 @@ pub(super) struct Kimi {
     media: PathBuf,
     reads: HashMap<String, (String, usize)>,
     writes: HashMap<String, KimiWrite>,
-    delivered: Vec<Attachment>,
+    delivered: indexmap::IndexMap<PathBuf, String>,
     turn_start: usize,
 }
 
 struct KimiWrite {
     parent: String,
     receipt: String,
-    attachment: Attachment,
+    path: PathBuf,
+    content: String,
+    base_hash: Option<String>,
 }
 
 impl Kimi {
@@ -113,42 +115,104 @@ impl Kimi {
             media: session.join("media"),
             reads: HashMap::new(),
             writes: HashMap::new(),
-            delivered: Vec::new(),
+            delivered: indexmap::IndexMap::new(),
             turn_start: 0,
         })
     }
 
     fn record_write(&mut self, parsed: &native::Parsed, event: &Value, id: &str) {
-        let Some((path, content)) =
-            field(&event["args"], "path").zip(field(&event["args"], "content"))
-        else {
+        let (Some(cwd), Some(raw)) = (parsed.cwd.as_deref(), field(&event["args"], "path")) else {
             return;
         };
-        let Some(parent) = field(event, "uuid").filter(|s| !s.is_empty() && s.len() <= 256) else {
+        let Some(path) = images::project_svg_path(Path::new(cwd), raw) else {
             return;
         };
-        let Some(attachment) = parsed
-            .cwd
-            .as_deref()
-            .and_then(|cwd| images::project_svg_write(Path::new(cwd), path, content))
-        else {
-            return;
+        if self.writes.len() + self.delivered.len() < 16 {
+            if let Some(write) = self.pending_write(event, raw, &path) {
+                self.writes.insert(id.to_owned(), write);
+                return;
+            }
+        }
+        // An unsupported change breaks the sequence for this file only.
+        self.delivered.shift_remove(&path);
+    }
+
+    fn pending_write(&self, event: &Value, raw: &str, path: &Path) -> Option<KimiWrite> {
+        let args = &event["args"];
+        let parent = field(event, "uuid").filter(|s| !s.is_empty() && s.len() <= 256)?;
+        let (content, receipt, base_hash) = match field(event, "name")? {
+            "Write" => {
+                let content = field(args, "content").filter(|s| !s.is_empty())?;
+                (
+                    content.to_owned(),
+                    format!("Wrote {} bytes to {raw}", content.len()),
+                    None,
+                )
+            }
+            "Edit" => {
+                // Replay only a confirmed write in this prompt. A later edit must
+                // still match the exact version used to prepare this replacement.
+                let previous = self.delivered.get(path)?;
+                let old = field(args, "old_string").filter(|s| !s.is_empty())?;
+                let new = field(args, "new_string")?;
+                let all = match args.get("replace_all") {
+                    Some(value) => value.as_bool()?,
+                    None => false,
+                };
+                // Kimi edits pure CRLF files through an LF view, then restores
+                // CRLF on disk. Mixed endings are matched literally.
+                let crlf = previous.contains("\r\n")
+                    && previous
+                        .split("\r\n")
+                        .all(|line| !line.contains(['\r', '\n']));
+                let normalized = crlf.then(|| previous.replace("\r\n", "\n"));
+                let source = normalized.as_deref().unwrap_or(previous);
+                let count = source.matches(old).count();
+                if count == 0 || (!all && count != 1) || new == old {
+                    return None;
+                }
+                let growth = new.len().saturating_sub(old.len()).checked_mul(count)?;
+                if source.len().checked_add(growth)? > MAX_BYTES {
+                    return None;
+                }
+                let mut content = source.replace(old, new);
+                if crlf {
+                    content = content.replace("\r\n", "\n").replace('\n', "\r\n");
+                }
+                let noun = if count == 1 {
+                    "occurrence"
+                } else {
+                    "occurrences"
+                };
+                (
+                    content,
+                    format!("Replaced {count} {noun} in {raw}"),
+                    Some(digest(previous.as_bytes())),
+                )
+            }
+            _ => return None,
         };
-        self.writes.insert(
-            id.to_owned(),
-            KimiWrite {
-                parent: parent.to_owned(),
-                receipt: format!("Wrote {} bytes to {path}", content.len()),
-                attachment,
-            },
-        );
+        Some(KimiWrite {
+            parent: parent.to_owned(),
+            receipt,
+            path: path.to_owned(),
+            content,
+            base_hash,
+        })
     }
 
     fn flush_writes(&mut self, parsed: &mut native::Parsed) {
-        self.writes.clear();
+        // An unfinished edit makes the previous version unsuitable for replay.
+        for (_, pending) in self.writes.drain() {
+            self.delivered.shift_remove(&pending.path);
+        }
         if self.delivered.is_empty() {
             return;
         }
+        let files = self
+            .delivered
+            .drain(..)
+            .map(|(path, content)| Attachment::KimiSvg { path, content });
         let reply = parsed
             .turns
             .get_mut(self.turn_start..)
@@ -157,10 +221,10 @@ impl Kimi {
             .rev()
             .find(|turn| turn.role == "assistant" && !turn.text.trim().is_empty());
         if let Some(reply) = reply {
-            reply.attachments.append(&mut self.delivered);
+            reply.attachments.extend(files);
         } else {
             let mut turn = Turn::text("assistant", "", "");
-            turn.attachments = std::mem::take(&mut self.delivered);
+            turn.attachments.extend(files);
             parsed.turns.push(turn);
         }
         parsed.complete = false;
@@ -256,8 +320,10 @@ impl Kimi {
         };
         if event["type"] == "tool.call" {
             self.reads.remove(id);
-            self.writes.remove(id);
-            if event["name"] == "Write" && self.writes.len() + self.delivered.len() < 16 {
+            if let Some(pending) = self.writes.remove(id) {
+                self.delivered.shift_remove(&pending.path);
+            }
+            if matches!(field(event, "name"), Some("Write" | "Edit")) {
                 self.record_write(parsed, event, id);
             }
             if event["name"] == "ReadMediaFile" {
@@ -276,8 +342,15 @@ impl Kimi {
                     && visible(result)
                     && (result["isError"].is_null() || result["isError"] == false)
                     && field(result, "output") == Some(write.receipt.as_str())
+                    && write.base_hash.is_none_or(|hash| {
+                        self.delivered
+                            .get(&write.path)
+                            .is_some_and(|s| digest(s.as_bytes()) == hash)
+                    })
                 {
-                    self.delivered.push(write.attachment);
+                    self.delivered.insert(write.path, write.content);
+                } else if result["isError"] != true {
+                    self.delivered.shift_remove(&write.path);
                 }
                 return;
             }
@@ -313,7 +386,7 @@ pub(super) struct WorkBuddy {
     delivery: Option<Turn>,
 }
 
-fn payload(value: &Value) -> Option<Value> {
+pub(super) fn payload(value: &Value) -> Option<Value> {
     if let Some(s) = value.as_str() {
         serde_json::from_str(s).ok()
     } else if value.is_object() {
