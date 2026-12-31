@@ -17,10 +17,9 @@ pub(super) enum Attachment {
         id: String,
     },
     Project(PathBuf),
-    ProjectWrite {
+    KimiSvg {
         path: PathBuf,
-        hash: String,
-        size: u64,
+        content: String,
     },
     Cowork(PathBuf),
     T3 {
@@ -90,8 +89,8 @@ fn project_relative<'a>(path: &'a Path, cwd: &Path) -> Option<&'a Path> {
     }
 }
 
-pub(super) fn project_svg_write(cwd: &Path, path: &str, content: &str) -> Option<Attachment> {
-    if content.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+pub(super) fn project_svg_path(cwd: &Path, path: &str) -> Option<PathBuf> {
+    if path.len() > 4096 || path.chars().any(char::is_control) {
         return None;
     }
     let relative = project_relative(Path::new(path), cwd)?;
@@ -102,11 +101,7 @@ pub(super) fn project_svg_write(cwd: &Path, path: &str, content: &str) -> Option
     {
         return None;
     }
-    Some(Attachment::ProjectWrite {
-        path: relative.to_owned(),
-        hash: super::digest(content.as_bytes()),
-        size: content.len() as u64,
-    })
+    Some(relative.to_owned())
 }
 
 // Kimi's display name and original path are not storage keys. Only the
@@ -277,11 +272,27 @@ impl Attachment {
             }
             Self::Cowork(relative) => (roots.first()?.as_path(), relative.clone(), None),
             Self::Project(path) => (cwd?, project_relative(path, cwd?)?.to_owned(), None),
-            Self::ProjectWrite { path, hash, size } => (
-                cwd?,
-                project_relative(path, cwd?)?.to_owned(),
-                Some((hash, *size)),
-            ),
+            Self::KimiSvg { path, content } => {
+                // A confirmed wire write is self-contained. If the project still
+                // has the file, require the exact recorded version before display.
+                if let Some(base) = cwd {
+                    match store(base).ok()?.symlink_metadata(path) {
+                        Ok(meta) if meta.is_file() && meta.len() == content.len() as u64 => {
+                            let mut bytes = Vec::new();
+                            scoped_file(base, path)?
+                                .take(meta.len() + 1)
+                                .read_to_end(&mut bytes)
+                                .ok()?;
+                            if bytes != content.as_bytes() {
+                                return None;
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                        _ => return None,
+                    }
+                }
+                return super::svg::sanitize_visualize_svg(content);
+            }
             Self::Delivery { path, hash, size } => {
                 let base = cwd?;
                 let profile = roots.first()?.parent()?.parent()?;

@@ -1,5 +1,42 @@
 # Agent feature coverage
 
+## Kimi Code SVG replies after workspace cleanup
+
+The [per-Agent preview matrix](2026-12-18-history-image-preview.md#agent-coverage)
+and [native adapter inventory](#images-in-native-conversation-results-2026-12-24)
+cover APP_IDS, both backend registries, all 22 native history identities and GLM.
+Apply the consent and image-viewer checks to every entry on macOS and Windows.
+
+| Entry | Native input, runtime and UI | Verification |
+| --- | --- | --- |
+| Kimi Code Desktop and CLI | Main wire journal, confirmed workspace Write and Edit results. Preview the sanitized final SVG beside the answer when the file is missing. Keep browser inspection screenshots out of the answer. | Reported 2.10.1 journal replay and fixtures passed. Installed-client comparisons pending. |
+| All other native rows in the linked matrix, including desktop, CLI and regional variants | Existing journal, database and bridge readers. Preserve visible images, ordinary text and unavailable previews. | Shared preview and history regressions passed. Installed-client checks pending. |
+| GLM | Gateway history only | Inventory checked |
+
+A disposable macOS store replayed a copy of the supplied version 1.5 wire
+journal through the history list and detail APIs. The project was unavailable.
+Before the fix the answer had one unavailable image. After the fix it had
+one SVG matching the edited document tree, including all 25 animation elements.
+The next prompt had zero previews. Revocation denied subsequent detail access.
+The copied journal and media matched the originals. Isolated Chromium rendered
+three distinct frames in the Chinese transcript with synthetic surrounding
+text, opened the image, zoomed to 125% and closed it. An isolated macOS
+WKWebView also displayed one image and passed the zoom and close checks.
+Synthetic regressions
+cover a missing file, CRLF edits, replaced content, missing or mismatched
+receipts, reused call IDs, script removal and prompt isolation.
+
+The working tree over `a58c0fa1b` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 using Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, formatting, helper tests, production audit,
+Cargo check, workspace formatting, strict Clippy, library and workspace tests
+passed. The history suite passed 482 tests and the integration suite passed 137.
+Eight opt-in Rust tests were ignored. The first frontend run failed to find the
+history heading in GlobalApp. All eight tests in that file passed in isolation
+and the full rerun passed all 5,563 tests. The history crate and tests passed
+`cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+Windows runtime tests and remote CI remain pending.
+
 ## DeepSeek Harness images referenced again in later replies
 
 The [per-Agent entry points](2026-12-18-history-image-preview.md#agent-coverage)
@@ -96,6 +133,38 @@ workspace Clippy, library tests (8,600 passed) and workspace tests (8,828 passed
 completed successfully with eight existing native tests ignored in each Rust run.
 `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-agents --tests` passed.
 Live client acceptance on both platforms and remote CI remain pending.
+
+## Native image deliveries and recorded web searches
+
+The [per-Agent history matrix](2026-12-18-history-image-preview.md#agent-coverage)
+defines the entry points and native adapters for this change on macOS and
+Windows. It includes the frontend APP_IDS, both backend connection lists,
+the two TRAE editions, all 22 native readers including omp, and gateway-only
+GLM. Each native entry uses the same consent-gated image viewer and activity
+list. Check the answer, preview count, recorded tool status and revoked access
+for every row. Native application checks are pending for each entry.
+
+| Entry | Native data and expected transcript | Verification |
+| --- | --- | --- |
+| DeepSeek Harness Desktop and CLI | Versioned journals, confirmed image deliveries, stored image objects and visible reply images. Show the delivered image once with the final answer. | Synthetic receipts and cleanup fallback passed. An isolated replay of a local compressed macOS journal resolved one JPEG, retained the answer and its successful presentation, and removed the matching short temporary reference. |
+| Kimi Code Desktop and CLI | Main wire journal, confirmed SVG writes and subsequent edits. Check the final file against the recorded version before preview. | Synthetic single and multiple replacements, CRLF, mismatched receipts and later file changes passed. The [2.10.1 journal replay](#kimi-code-svg-replies-after-workspace-cleanup) covers a missing workspace. |
+| Claude Desktop Code and Cowork, Claude Code CLI | Selected Messages branches, server web searches and correlated results. Display activity and outcome without query or result payloads. | Synthetic server searches passed on both readers. A linked Cowork fixture covered tool selection, parallel failures and retry. The supplied recording shows the answer and expanded reasoning. The original journal is needed to confirm which tools were recorded. |
+| Other native entries in the linked matrix | Existing journal, bridge and database readers. Check the shared image and activity display for every identity. | Synthetic renderer tests passed across all 22 native identities. |
+| GLM | Gateway history only | Inventory passed |
+
+On macOS arm64, an isolated Chromium fixture rendered the Chinese activity
+summary, expanded tool discovery and three failed searches, and opened,
+zoomed to 125% and closed both a JPEG and an SVG. The fixture used synthetic
+messages. Installed-client comparisons and Windows runtime checks are pending.
+
+The working tree over a58c0fa1b passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Node 24.11.0, pnpm 10.12.3 and Rust/Cargo 1.98.1.
+These included type checking, renderer build, formatting, 5,559 renderer tests,
+the helper suites and production audit, Cargo check, workspace formatting,
+Clippy with warnings denied, library tests and workspace tests. The history
+suite passed 480 tests and the integration suite passed 137. Eight opt-in Rust
+tests were ignored across the workspace. The history crate and tests also
+passed cargo xwin check for x86_64-pc-windows-msvc. Remote CI is pending.
 
 ## Application appearance
 

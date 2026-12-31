@@ -280,6 +280,12 @@ workspace to match the full path to the earlier delivery, even across pages.
 This works after workspace cleanup if the preview is still available. A
 Markdown export containing only the filename cannot restore the image by itself.
 
+For Kimi Code SVGs, history reconstructs the drawing from the successful
+write and confirmed edits in the same prompt. If the file or workspace is
+missing, the saved journal can still supply a sanitized animated preview.
+An existing file must match the recorded version. An incomplete edit or a
+different file at the same path can leave the preview unavailable.
+
 For Doubao Work, check that desktop history access is enabled and that the
 original account is selected. If the synced message shows literal Markdown and
 Base64 instead of a PNG, older readers can miss Doubao's entity-encoded image
