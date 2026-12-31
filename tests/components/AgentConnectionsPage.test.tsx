@@ -1284,7 +1284,7 @@ describe("Agent connections", () => {
       );
     },
   );
-  it.each(["claude", "codex", "trae"] as const)(
+  it.each(["claude", "codex", "trae", "bosagent"] as const)(
     "toasts a connection failure for %s without replacing its state",
     async (app) => {
       const compact = MANAGED_APP_IDS.indexOf(app) % 2 === 0;
@@ -1302,7 +1302,7 @@ describe("Agent connections", () => {
       fireEvent.click(toggle);
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-          `${within(row).getByRole("heading").textContent}: agentConnections.conflict`,
+          `${within(row).getByRole("heading").textContent}: ${app === "bosagent" ? "agentConnections.failed" : "agentConnections.conflict"}`,
         ),
       );
       expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
@@ -6421,7 +6421,7 @@ describe("Agent connections", () => {
       within(row).queryByRole("button", { name: "agentConnections.restart" }),
     ).not.toBeInTheDocument();
   });
-  it.each(["claude", "codex", "trae", "deepseek-harness"] as const)(
+  it.each(["claude", "codex", "trae", "deepseek-harness", "bosagent"] as const)(
     "toasts for each manual reconnect attempt for %s",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -6452,7 +6452,9 @@ describe("Agent connections", () => {
       expect(toast.error).not.toHaveBeenCalled();
       expect(toast.success).not.toHaveBeenCalled();
       for (const [index, key] of [
-        "agentConnections.conflict",
+        app === "bosagent"
+          ? "agentConnections.failed"
+          : "agentConnections.conflict",
         "agentConnections.failed",
         "agentConnections.reapplySubmitted",
       ].entries()) {

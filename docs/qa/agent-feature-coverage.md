@@ -1,5 +1,37 @@
 # Agent feature coverage
 
+## BosAgent 0.3.19 and native configuration extensions
+
+The [per-Agent runtime matrix](#bosagent-native-runtime-metadata-stability-2026-12-17)
+applies to this change. Checked the 22 frontend IDs against the backend connection
+and client registries before implementation. Only BosAgent reads this native
+provider format. All three editions use the same Chat Completions adapter on
+macOS and Windows. Check native extensions in the registry, runtime, discovery
+settings and desktop catalogs by provider and model ID. The Agent row uses the
+standard update failure for a failed BosAgent write. Other rows keep their
+existing error handling.
+
+| Entry | Native adapter and UI | Runtime checks | Verification |
+| --- | --- | --- | --- |
+| BosAgent legacy | BosAgent profile, Agent connection and model picker | Reconnect, status, refresh, model changes and disconnect with native input capabilities | Synthetic passed, native pending |
+| BosAgent China | BosAgent-cn profile, same controls | Same paths including a detached provider and credential deletion marker | Synthetic passed, macOS 0.3.19 schema observed, live acceptance pending |
+| BosAgent international | BosAgent-global profile, same controls | Same paths, future native fields and rejection of routing edits | Synthetic passed, native pending |
+
+On macOS 27.3.1 arm64 the installed China edition had added image input to nine
+runtime models. Temporary profiles reproduced both the reconnect failure and the
+incorrect disconnected status. All three profiles passed the same tests for
+extension changes, reordered catalogs, suspension, restoration and protected
+request fields. The UI tests cover both initial connection and manual retry.
+
+Checked the working tree based on `a58c0fa1b` with the existing history changes,
+using Rust and Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3. The [development
+checks](../development.md#checks), CI helper tests and production audit passed.
+`pnpm test:unit` passed 5,561 tests. Cargo check, workspace formatting, strict
+workspace Clippy, library tests (8,600 passed) and workspace tests (8,828 passed)
+completed successfully with eight existing native tests ignored in each Rust run.
+`cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-agents --tests` passed.
+Live client acceptance on both platforms and remote CI remain pending.
+
 ## Application appearance
 
 The inventory in the pixel cat table below also applies to the optional
