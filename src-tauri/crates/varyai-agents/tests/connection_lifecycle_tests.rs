@@ -412,6 +412,152 @@ fn workbuddy_editions_connect_and_restore_independently() -> Result<(), Box<dyn 
     Ok(())
 }
 #[test]
+fn zcode_detects_a_missing_native_rule_array_even_when_it_was_not_written_by_vary(
+) -> Result<(), String> {
+    varyai_agents::ensure_installed();
+    let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+    let path = dir.path().join("provider_config.json");
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = support::fixture_menu();
+    let model = menu.default_model.as_deref().ok_or(FAILED)?;
+    let origin = "http://127.0.0.1:9";
+    let original = json!({"schemaVersion":1,"config":{
+        "providerConfigRules":{"providerRules":[]},
+        "modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}
+    }});
+    fs::write(&path, original.to_string()).map_err(|_| FAILED)?;
+    varyai_backend::services::agent_clients::with_test_config(&path, || {
+        manager.install(manager.build("zcode", &menu, origin, model)?)?;
+        let mut live = parse(read(&path)?.as_deref())?;
+        live["config"]["modelConfigRules"]
+            .as_object_mut()
+            .ok_or(FAILED)?
+            .remove("manualProviderModelRules");
+        fs::write(&path, live.to_string()).map_err(|_| FAILED)?;
+        assert!(
+            manager
+                .status_with_desktop("zcode", |_, _| None)?
+                .recovery_pending
+        );
+        manager
+            .update("zcode", &menu, origin, Some(model))?
+            .ok_or(FAILED)?;
+        assert!(
+            manager
+                .status_with_desktop("zcode", |_, _| None)?
+                .configured
+        );
+        manager.disconnect("zcode")?;
+        assert!(parse(read(&path)?.as_deref())? == original);
+        Ok(())
+    })
+}
+
+#[test]
+fn zcode_legacy_receipt_with_a_hidden_provider_requires_reconnection() -> Result<(), String> {
+    varyai_agents::ensure_installed();
+    let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+    let path = dir.path().join("provider_config.json");
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = support::fixture_menu();
+    let model = menu.default_model.as_deref().ok_or(FAILED)?;
+    let origin = "http://127.0.0.1:9";
+    varyai_backend::services::agent_clients::with_test_config(&path, || {
+        let mut legacy = manager.build("zcode", &menu, origin, model)?;
+        let rules =
+            &mut legacy.files[0].installed["config"]["providerConfigRules"]["providerRules"];
+        rules[0]["enabled"] = json!(false);
+        rules[0]["config"]["visibility"] = json!("hidden");
+        manager.install(legacy)?;
+        assert!(
+            manager
+                .status_with_desktop("zcode", |_, _| None)?
+                .recovery_pending
+        );
+        manager
+            .update("zcode", &menu, origin, Some(model))?
+            .ok_or(FAILED)?;
+        assert!(
+            manager
+                .status_with_desktop("zcode", |_, _| None)?
+                .configured
+        );
+        manager.disconnect("zcode")?;
+        assert!(!path.exists());
+        Ok(())
+    })
+}
+
+#[test]
+fn zcode_switches_provider_files_only_on_explicit_reconnect() -> Result<(), String> {
+    use varyai_backend::services::agent_clients::with_test_config;
+    varyai_agents::ensure_installed();
+    for copied in [false, true] {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let old = dir.path().join("previous.json");
+        let active = dir.path().join("active.json");
+        let manager = Manager {
+            root: dir.path().join("receipts"),
+        };
+        let menu = support::fixture_menu();
+        let model = menu.default_model.as_deref().ok_or(FAILED)?;
+        let origin = "http://127.0.0.1:9";
+        let native = json!({"schemaVersion":1,"config":{
+            "providerConfigRules":{"providerRules":[{"providerId":"account:zai-start-plan","config":{}}]},
+            "modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}
+        }});
+        fs::write(&old, native.to_string()).map_err(|_| FAILED)?;
+        with_test_config(&old, || {
+            manager.install(manager.build("zcode", &menu, origin, model)?)
+        })?;
+        if copied {
+            fs::copy(&old, &active).map_err(|_| FAILED)?;
+        }
+        with_test_config(&active, || -> Result<(), String> {
+            let status = manager.status_with_desktop("zcode", |_, _| None)?;
+            assert!(!status.configured && status.recovery_pending);
+            let before = read(&active)?;
+            assert!(manager.refresh("zcode", &menu, origin)?.is_none());
+            assert!(read(&active)? == before);
+            if copied {
+                assert!(manager
+                    .refresh_for_reapply("zcode", &menu, origin, model)?
+                    .is_none());
+                manager.release_for_reapply("zcode")?;
+                manager.install(manager.build("zcode", &menu, origin, model)?)?;
+            } else {
+                manager
+                    .update("zcode", &menu, origin, Some(model))?
+                    .ok_or(FAILED)?;
+            }
+            assert!(parse(read(&old)?.as_deref())? == native);
+            assert!(
+                manager
+                    .status_with_desktop("zcode", |_, _| None)?
+                    .configured
+            );
+            let installed = parse(read(&active)?.as_deref())?;
+            assert_eq!(
+                installed["config"]["defaultModelSelection"]["providerId"],
+                "varyai-shared-catalog"
+            );
+            manager.disconnect("zcode")?;
+            if copied {
+                assert!(parse(read(&active)?.as_deref())? == native);
+            } else {
+                assert!(!active.exists());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn zcode_reconnect_preserves_version_metadata_and_native_rules() -> Result<(), String> {
     varyai_agents::ensure_installed();
     for version in [

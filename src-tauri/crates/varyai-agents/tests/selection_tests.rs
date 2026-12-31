@@ -217,6 +217,7 @@ fn readable_catalog_upgrade_preserves_native_selection_and_pi_scope() -> Result<
 
 #[test]
 fn native_model_switches_keep_connections_active_without_reapply() -> Result<(), String> {
+    use varyai_backend::services::agent_clients::with_test_config;
     varyai_agents::ensure_installed();
     for app in [
         "claude",
@@ -244,7 +245,7 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
             .map(|p| (*p).into())
             .collect::<Vec<String>>();
         let choice = if app == "zcode" {
-            json!({"providerId":"varyai-shared-catalog","modelId":"Model B"})
+            json!({"providerId":"varyai-shared-catalog","modelId":"Model B","options":{"reasoningLevel":"disabled"}})
         } else if app == "deepseek-harness" {
             json!([{"id":"agent-default-model","config":{"provider":"varyai-shared-catalog","model":"Model B"}}])
         } else {
@@ -259,6 +260,18 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
             v["endpoint"] = json!("http://127.0.0.1:1/v1");
             v["token"] = json!("synthetic-only");
             v["catalog"] = json!(["Model A", "Model B"]);
+            if app == "zcode" {
+                v["config"] = json!({
+                    "providerConfigRules":{"providerRules":[{
+                        "providerId":"varyai-shared-catalog",
+                        "config":{"personalModelIds":["Model A", "Model B"]}
+                    }]},
+                    "modelConfigRules":{"providerModelRules":[{
+                        "providerId":"varyai-shared-catalog", "modelId":"Model B",
+                        "config":{"enabled":true,"optionSpecs":{"reasoningLevel":{"values":["disabled"]}}}
+                    }],"manualProviderModelRules":[]}
+                });
+            }
             put(v, &choice_path, Some(json!("Model A")))
         })?;
         manager.install(Receipt {
@@ -278,12 +291,13 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
             .map_err(|_| FAILED)?;
         put(&mut live, &choice_path, Some(choice.clone()))?;
         fs::write(&path, live.to_string()).map_err(|_| FAILED)?;
+        let status = || with_test_config(&path, || manager.status(app));
         assert!(
-            manager.status(app)?.configured,
+            status()?.configured,
             "{app} model selection is not an ownership conflict"
         );
         assert_eq!(
-            manager.status(app)?.model.as_deref(),
+            status()?.model.as_deref(),
             Some("vary-provider/b"),
             "{app} adopted model status"
         );
@@ -299,16 +313,16 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
         assert_eq!(at(&next.files[0].installed, &choice_path), Some(&choice));
         live["token"] = json!("synthetic-external-change");
         fs::write(&path, live.to_string()).map_err(|_| FAILED)?;
-        assert!(manager.status(app)?.recovery_pending);
+        assert!(status()?.recovery_pending);
         assert!(
-            !manager.status(app)?.enabled,
+            !status()?.enabled,
             "external ownership must turn the switch off"
         );
         assert_eq!(
             fs::read_to_string(&path).map_err(|_| FAILED)?,
             live.to_string()
         );
-        assert_eq!(manager.disconnect(app), Ok(()));
+        assert_eq!(with_test_config(&path, || manager.disconnect(app)), Ok(()));
         assert!(manager.load(app)?.is_none());
         let after: Value =
             json5::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?).map_err(|_| FAILED)?;

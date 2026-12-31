@@ -1,5 +1,40 @@
 # Agent feature coverage
 
+## ZCode active provider directory and model picker
+
+The [per-Agent connection matrix](#explicit-configuration-and-reconnection)
+and [runtime inventory](#bosagent-native-runtime-metadata-stability-2026-12-17)
+cover the frontend IDs and both backend registries. Apply these checks to macOS
+and Windows. ZCode uses a shared personal provider format for both account regions.
+
+| Entry | Integration, runtime and UI | Verification |
+| --- | --- | --- |
+| ZCode Desktop, Z.ai international and BigModel China | Detect and project to the active v2 directory. Compare the connection receipt with that path and verify selectable personal models, reconnect and restoration. | Temporary profiles and upstream resolver passed. Installed picker pending. |
+| ZCode companion CLI, both regions | Shared provider document and explicit file override, default selection, malformed settings and isolated test homes | Synthetic passed. Native CLI pending. |
+| Other desktop, CLI and regional entries in the linked matrices | Existing native adapters and Agent row, refresh and disconnect | Shared lifecycle regressions passed. Native checks pending. |
+| GLM | Gateway only | Inventory checked |
+
+Temporary profiles reproduced stale connected status after changing the data
+directory, an unavailable managed provider, and a missing manual rules array.
+Checked empty and copied destinations, passive refresh, reapply, removal,
+regional account preservation and native model selection. The upstream
+[ZCode resolver](https://github.com/zai-org/ZCode/blob/v4.0.0/packages/provider/src/resolver.ts)
+and [decoder](https://github.com/zai-org/ZCode/blob/v4.0.0/packages/provider-node/src/provider-config-file-codec.ts)
+match across tags v3.18.2 and v4.0.0. An isolated replay of the generated
+provider file with both built-in catalogs produced one selectable test model
+and a valid default. Disabling or hiding its provider produced zero selectable
+models. Removing the manual array failed decoding. The reported machine's
+directory, provider file and client version are unverified.
+
+The ZCode working tree over `34efbb41d` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, 5,563 frontend tests, formatting, CI helpers,
+production audit, Cargo check, strict workspace Clippy, library and workspace
+tests passed, including 16 lifecycle and selection tests and 137 integration
+tests. Eight opt-in Rust tests were ignored. Windows cross-compilation passed
+with `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-agents --tests`.
+Windows runtime and remote CI for this follow-up are pending.
+
 ## Kimi Code SVG replies after workspace cleanup
 
 The [per-Agent preview matrix](2026-12-18-history-image-preview.md#agent-coverage)

@@ -1491,63 +1491,8 @@ pub fn zcode_config_installed(
     home: &Path,
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> bool {
-    if env("CC_SWITCH_TEST_HOME").is_none() {
-        if let Some(file) = env("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            if file.is_file() {
-                return true;
-            }
-        }
-    }
-
-    let mut home_candidates = vec![home.to_path_buf()];
-    let allow_home_env = cfg!(windows)
-        || env("USERPROFILE")
-            .filter(|v| !v.is_empty())
-            .is_some_and(|up| Path::new(&up) == home);
-    if allow_home_env {
-        if let Some(env_home) = env("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        {
-            if !home_candidates.contains(&env_home) {
-                home_candidates.push(env_home);
-            }
-        }
-    }
-
-    for zh in home_candidates {
-        let mut data_roots = vec![zh.clone()];
-        if let Ok(bytes) = std::fs::read(zh.join(".zcode/v2/setting.json")) {
-            if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes) {
-                if let Some(custom) = map
-                    .get("dataBaseDir")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                {
-                    if !data_roots.contains(&custom) {
-                        data_roots.push(custom);
-                    }
-                }
-            }
-        }
-        for root in data_roots {
-            if root.join(".zcode/v2/provider_config.json").is_file()
-                || root.join(".zcode/v2/config.json").is_file()
-            {
-                return true;
-            }
-        }
-    }
-
-    false
+    let paths = crate::services::agent_clients::zcode_paths(home, env);
+    paths.provider.is_file() || paths.dir.join("config.json").is_file()
 }
 
 /// Sign-in files are not installation evidence: an agent can leave a login behind

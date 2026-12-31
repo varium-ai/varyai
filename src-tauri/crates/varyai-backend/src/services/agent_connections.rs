@@ -666,7 +666,13 @@ impl FileEdit {
         self
     }
     pub fn intact(&self) -> Result<bool, String> {
+        self.intact_with(|_| true)
+    }
+    fn intact_with(&self, valid: impl FnOnce(&Value) -> bool) -> Result<bool, String> {
         let live = self.format.parse(read(&self.path)?.as_deref())?;
+        if !valid(&live) {
+            return Ok(false);
+        }
         if let Some(kind) = self.desktop {
             return desktop_config::intact(self, &live, kind);
         }
@@ -844,7 +850,12 @@ pub fn same_native_path(left: &Path, right: &Path) -> bool {
     resolve(left) == resolve(right)
 }
 
-fn workbuddy_connection_path(app: &str) -> Result<Option<PathBuf>, String> {
+fn desktop_connection_path(app: &str) -> Result<Option<PathBuf>, String> {
+    if app == "zcode" {
+        return super::agent_clients::config_path(app)
+            .map(Some)
+            .map_err(|_| FAILED.into());
+    }
     if !matches!(app, "workbuddy" | "workbuddy-ai") {
         return Ok(None);
     }
@@ -858,6 +869,83 @@ fn workbuddy_connection_path(app: &str) -> Result<Option<PathBuf>, String> {
     } else {
         international
     }))
+}
+
+fn uses_active_profile(receipt: &Receipt) -> Result<bool, String> {
+    match receipt.app.as_str() {
+        "bosagent" => Ok(bosagent::uses_root(receipt, &bosagent::root()?)),
+        "zcode" => {
+            let active = super::agent_clients::config_path("zcode").map_err(|_| FAILED)?;
+            Ok(receipt
+                .files
+                .iter()
+                .any(|file| same_native_path(&file.path, &active)))
+        }
+        _ => Ok(true),
+    }
+}
+
+fn zcode_managed_provider(value: &Value) -> Option<&Value> {
+    value
+        .pointer("/config/providerConfigRules/providerRules")?
+        .as_array()?
+        .iter()
+        .find(|rule| rule["providerId"] == "varyai-shared-catalog")
+}
+
+fn zcode_catalog_available(live: &Value) -> bool {
+    let Some(provider) = zcode_managed_provider(live) else {
+        return false;
+    };
+    let rules = &live["config"]["modelConfigRules"];
+    if provider["enabled"] == false
+        || provider["config"]["visibility"] == "hidden"
+        || !rules["manualProviderModelRules"].is_array()
+    {
+        return false;
+    }
+    let Some(ids) = provider["config"]["personalModelIds"].as_array() else {
+        return false;
+    };
+    rules["providerModelRules"]
+        .as_array()
+        .is_some_and(|models| {
+            models.iter().any(|model| {
+                model["providerId"] == provider["providerId"]
+                    && model["config"]["enabled"] == true
+                    && ids.contains(&model["modelId"])
+            })
+        })
+}
+
+// Desktop may copy the whole v2 tree when the data directory changes. Release
+// the copied projection too, so its temporary credential never becomes a baseline.
+fn restore_zcode_copy(receipt: &Receipt) -> Result<(), String> {
+    if receipt.app != "zcode" {
+        return Ok(());
+    }
+    let prior = receipt.files.first().ok_or(FAILED)?;
+    if zcode_managed_provider(&prior.installed).is_none() {
+        return Ok(());
+    }
+    let path = super::agent_clients::config_path("zcode").map_err(|_| FAILED)?;
+    if same_native_path(&prior.path, &path) {
+        return Ok(());
+    }
+    let Some(text) = read(&path)? else {
+        return Ok(());
+    };
+    let Ok(live) = parse(Some(&text)) else {
+        return Ok(());
+    };
+    if zcode_managed_provider(&live)
+        .is_some_and(|rule| rule["config"]["access"]["apiKey"] == receipt.token)
+    {
+        let mut copy = prior.clone();
+        copy.path = path;
+        copy.restore_fields(true)?;
+    }
+    Ok(())
 }
 
 impl Manager {
@@ -1050,7 +1138,7 @@ impl Manager {
         .map_err(|_| FAILED.into())
     }
     fn desktop_selection_matches(&self, app: &str) -> bool {
-        let Some(path) = workbuddy_connection_path(app).ok().flatten() else {
+        let Some(path) = desktop_connection_path(app).ok().flatten() else {
             return true;
         };
         match self.load(app) {
@@ -1088,12 +1176,11 @@ impl Manager {
             .flatten();
         let configured = receipt.as_ref().is_some_and(|receipt| {
             !receipt.suspended
-                && receipt
-                    .files
-                    .iter()
-                    .all(|file| file.intact().unwrap_or(false))
-                && (app != "bosagent"
-                    || bosagent::root().is_ok_and(|root| bosagent::uses_root(receipt, &root)))
+                && uses_active_profile(receipt).unwrap_or(false)
+                && receipt.files.iter().all(|file| {
+                    file.intact_with(|live| app != "zcode" || zcode_catalog_available(live))
+                        .unwrap_or(false)
+                })
         });
         let desktop_state = if configured {
             state(app, receipt.as_ref().and_then(|r| r.applied_at_ms))
@@ -1257,12 +1344,16 @@ impl Manager {
             .or_else(|| menu.models.values().map(|model| model.alias.as_str()).min())
             .unwrap_or(&old.model);
         let visibility = self.visibility_for(app)?;
-        if app == "bosagent" && !bosagent::uses_root(&old, &bosagent::root()?) {
+        if !uses_active_profile(&old)? {
             if selected.is_none() || !reclaim_changed_fields {
                 return Ok(None);
             }
-            let next = build_with_token(app, menu, origin, model, new_token(), &visibility, None)?;
+            let mut next =
+                build_with_token(app, menu, origin, model, new_token(), &visibility, None)?;
             self.release_for_reapply(app)?;
+            if app == "zcode" {
+                next = self.build(app, menu, origin, model)?;
+            }
             self.install(next.clone())?;
             return Ok(Some(next));
         }
@@ -1496,6 +1587,7 @@ impl Manager {
         let Some(receipt) = self.load(app)? else {
             return Ok(());
         };
+        restore_zcode_copy(&receipt)?;
         let all_restorable = receipt
             .files
             .iter()
@@ -1539,6 +1631,7 @@ impl Manager {
         atomic_write_private(&archive, &serde_json::to_vec(&receipt).map_err(|_| FAILED)?)
             .map_err(|_| FAILED)?;
         desktop_config::save_settings(&self.root, &receipt)?;
+        restore_zcode_copy(&receipt)?;
         for file in receipt.files.iter().rev() {
             file.restore_fields(true)?;
         }
@@ -1582,6 +1675,7 @@ impl Manager {
             return Err(CONFLICT.into());
         }
         desktop_config::save_settings(&self.root, &receipt)?;
+        restore_zcode_copy(&receipt)?;
         receipt.suspended = true;
         atomic_write_private(
             &self.path(app)?,
