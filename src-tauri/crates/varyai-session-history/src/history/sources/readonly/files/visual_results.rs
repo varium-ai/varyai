@@ -313,7 +313,7 @@ pub(super) struct WorkBuddy {
     delivery: Option<Turn>,
 }
 
-fn payload(value: &Value) -> Option<Value> {
+pub(super) fn payload(value: &Value) -> Option<Value> {
     if let Some(s) = value.as_str() {
         serde_json::from_str(s).ok()
     } else if value.is_object() {

@@ -1078,13 +1078,11 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         Vec::new()
     };
     command_preview::project_legacy(&mut s.parsed.turns);
-    let messages = images::messages_with_assistant_roots(
-        s.parsed
-            .turns
-            .into_iter()
-            .skip(offset)
-            .take(end.saturating_sub(offset)),
+    let messages = images::messages_for_page(
+        s.parsed.turns.into_iter(),
+        offset..end,
         &image_roots,
+        s.parsed.cwd.as_deref().map(Path::new),
         cwd.map(Path::new),
         &assistant_roots,
     );

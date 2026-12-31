@@ -3,6 +3,7 @@ use super::{native, store, Message, Turn};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cap_std::fs::Dir;
 use std::{
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -31,6 +32,10 @@ pub(super) enum Attachment {
         hash: String,
         mime: String,
         size: u64,
+    },
+    HarnessDelivery {
+        path: PathBuf,
+        preview: Option<Box<Attachment>>,
     },
     ZCode {
         task: String,
@@ -193,6 +198,14 @@ impl Attachment {
         let mut expected_mime = None;
         let mut expected_size = None;
         let (base, relative, integrity) = match self {
+            Self::HarnessDelivery { path, preview } => {
+                // Native receipts may name a temporary output. Use the same
+                // project and temporary scopes as inline assistant images.
+                return assistant_roots(&[], cwd)
+                    .iter()
+                    .find_map(|root| Self::Project(path.clone()).resolve(&[], Some(root)))
+                    .or_else(|| preview.as_ref()?.resolve(roots, cwd));
+            }
             Self::TraePaste(file) => {
                 let root = roots.first()?;
                 let (workspace, name) = file.split_once('/')?;
@@ -635,8 +648,74 @@ fn markdown_local_path(raw: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(super) enum MarkdownSource {
-    Assistant,
+// Match the path recorded by Harness without touching the filesystem.
+pub(super) fn harness_path(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if path.starts_with("/tmp") || path.starts_with("/var/folders") {
+        return Path::new("/private").join(path.strip_prefix("/").unwrap_or(&path));
+    }
+    path
+}
+
+#[derive(Default)]
+pub(super) struct HarnessImages<'a> {
+    recorded_cwd: Option<&'a Path>,
+    roots: &'a [PathBuf],
+    previews: HashMap<PathBuf, Box<Attachment>>,
+    linked: HashSet<PathBuf>,
+    delivered: HashSet<PathBuf>,
+}
+
+impl HarnessImages<'_> {
+    fn remember(&mut self, attachment: Attachment) {
+        if let Attachment::HarnessDelivery { path, preview } = attachment {
+            if let Some(preview) = preview {
+                self.previews.insert(path, preview);
+            } else {
+                self.previews.remove(&path);
+            }
+        }
+    }
+
+    fn reference(&self, reference: &Path) -> Option<PathBuf> {
+        if self.previews.is_empty() && self.delivered.is_empty() {
+            return None;
+        }
+        // Harness can omit the leading slash on a presented temporary path.
+        #[cfg(target_os = "macos")]
+        if reference.starts_with("tmp") {
+            let temp = Path::new("/private").join(reference);
+            if self.delivered.contains(&temp) {
+                return Some(temp);
+            }
+        }
+        // The recorded workspace identifies a delivery even after cleanup.
+        let path = if reference.is_absolute() {
+            reference.to_owned()
+        } else {
+            self.recorded_cwd?.join(reference)
+        };
+        Some(harness_path(path))
+    }
+
+    fn record_link(&mut self, path: PathBuf) {
+        let path = harness_path(path);
+        if self.previews.contains_key(&path) {
+            self.delivered.insert(path.clone());
+        }
+        self.linked.insert(path);
+    }
+
+    fn preview(&mut self, path: PathBuf) -> Option<String> {
+        // Only the granted session store supplies bytes in this fallback.
+        let url = self.previews.get(&path)?.resolve(self.roots, None)?;
+        self.delivered.insert(path);
+        Some(url)
+    }
+}
+
+pub(super) enum MarkdownSource<'a, 'store> {
+    Assistant(&'a mut HarnessImages<'store>),
     DoubaoAccount { assistant: bool },
 }
 
@@ -657,7 +736,7 @@ fn doubao_inline_image(text: &str) -> Option<(&str, usize)> {
 /// Preserve code spans and blocks, and keep unresolved references as text.
 pub(super) fn resolve_markdown_images(
     text: &str,
-    source: MarkdownSource,
+    mut source: MarkdownSource<'_, '_>,
     cwd: Option<&Path>,
     roots: &[PathBuf],
 ) -> (String, Vec<String>) {
@@ -674,7 +753,7 @@ pub(super) fn resolve_markdown_images(
     let mut fence: Option<(u8, usize)> = None;
     let mut inline_ticks = 0usize;
     let mut references = Vec::new();
-    let mut inline_files = std::collections::HashSet::new();
+    let mut inline_files = HashSet::new();
 
     while i < bytes.len() {
         if at_line_start {
@@ -761,6 +840,18 @@ pub(super) fn resolve_markdown_images(
                         continue;
                     }
                 } else if let Some(parsed) = markdown_local_path(dest) {
+                    let reference = match &source {
+                        MarkdownSource::Assistant(harness) => harness.reference(&parsed),
+                        _ => None,
+                    };
+                    if let (MarkdownSource::Assistant(harness), Some(path)) = (&source, &reference)
+                    {
+                        if harness.delivered.contains(path) {
+                            i = dest_end_rel + 1;
+                            at_line_start = false;
+                            continue;
+                        }
+                    }
                     let candidate = if parsed.is_absolute() {
                         Some(parsed)
                     } else {
@@ -783,7 +874,20 @@ pub(super) fn resolve_markdown_images(
                             {
                                 inline_files.insert(relative.to_owned());
                             }
+                            if let MarkdownSource::Assistant(harness) = &mut source {
+                                harness.record_link(path);
+                            }
                             urls.push(data_url);
+                            i = dest_end_rel + 1;
+                            at_line_start = false;
+                            continue;
+                        }
+                    }
+                    if let (MarkdownSource::Assistant(harness), Some(path)) =
+                        (&mut source, reference)
+                    {
+                        if let Some(url) = harness.preview(path) {
+                            urls.push(url);
                             i = dest_end_rel + 1;
                             at_line_start = false;
                             continue;
@@ -805,7 +909,10 @@ pub(super) fn resolve_markdown_images(
         if inline_files.contains(&relative) {
             continue;
         }
-        if let Some(url) = Attachment::Project(relative).resolve(&[], cwd) {
+        if let Some(url) = Attachment::Project(relative.clone()).resolve(&[], cwd) {
+            if let (MarkdownSource::Assistant(harness), Some(base)) = (&mut source, cwd) {
+                harness.record_link(base.join(relative));
+            }
             urls.insert(index + inserted, url);
             inserted += 1;
         }
@@ -839,20 +946,45 @@ pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> 
     messages_with_assistant_roots(turns, roots, None, &[])
 }
 
+#[cfg(test)]
 pub(super) fn messages_with_assistant_roots(
     turns: impl Iterator<Item = Turn>,
     roots: &[PathBuf],
     cwd: Option<&Path>,
     assistant_image_roots: &[PathBuf],
 ) -> Vec<Message> {
-    let mut presented = std::collections::HashSet::new();
+    messages_for_page(turns, 0..usize::MAX, roots, cwd, cwd, assistant_image_roots)
+}
+
+pub(super) fn messages_for_page(
+    mut turns: impl Iterator<Item = Turn>,
+    page: std::ops::Range<usize>,
+    roots: &[PathBuf],
+    recorded_cwd: Option<&Path>,
+    cwd: Option<&Path>,
+    assistant_image_roots: &[PathBuf],
+) -> Vec<Message> {
+    let mut harness = HarnessImages {
+        recorded_cwd,
+        roots,
+        ..Default::default()
+    };
+    // Carry only delivery metadata from earlier pages. Open files lazily.
+    for turn in turns.by_ref().take(page.start) {
+        for attachment in turn.attachments {
+            harness.remember(attachment);
+        }
+    }
+    let mut presented = HashSet::new();
     turns
+        .take(page.len())
         .map(|turn| {
             let mut text = turn.text;
             let mut paths = Vec::new();
-            let mut markdown_urls = Vec::new();
             if turn.role == "user" {
                 presented.clear();
+                harness.linked.clear();
+                harness.delivered.clear();
                 let direct_images = turn.direct_codex_content.then_some(turn.images.len());
                 if let Some((body, attachments)) = envelope(&text, direct_images) {
                     paths = attachments.iter().map(|path| (*path).to_owned()).collect();
@@ -860,25 +992,11 @@ pub(super) fn messages_with_assistant_roots(
                 } else if let Some(end) = turn.inline_body_end {
                     text.truncate(end);
                 }
-            } else if turn.role == "assistant"
-                && turn.tool.is_none()
-                && !text.starts_with("[Historical tool ")
-            {
-                let (rewritten, resolved) = resolve_markdown_images(
-                    &text,
-                    MarkdownSource::Assistant,
-                    cwd,
-                    assistant_image_roots,
-                );
-                if !resolved.is_empty() {
-                    text = rewritten;
-                    markdown_urls = resolved;
-                }
             }
             let allow_svg = turn.role == "assistant";
             let mut urls = Vec::new();
             let mut missing = 0;
-            let mut consumed = std::collections::HashSet::new();
+            let mut consumed = HashSet::new();
             for path in &paths {
                 let linked = turn
                     .image_links
@@ -911,8 +1029,18 @@ pub(super) fn messages_with_assistant_roots(
                     missing += 1;
                 }
             }
-            for attachment in &turn.attachments {
+            for attachment in turn.attachments {
+                if let Attachment::HarnessDelivery { path, .. } = &attachment {
+                    if harness.linked.contains(path) {
+                        harness.delivered.insert(path.clone());
+                        harness.remember(attachment);
+                        continue;
+                    }
+                }
                 if let Some(url) = attachment.resolve(roots, cwd) {
+                    if let Attachment::HarnessDelivery { path, .. } = &attachment {
+                        harness.delivered.insert(path.clone());
+                    }
                     if allow_svg {
                         presented.insert(super::digest(url.as_bytes()));
                     }
@@ -920,10 +1048,20 @@ pub(super) fn messages_with_assistant_roots(
                 } else {
                     missing += 1;
                 }
+                harness.remember(attachment);
             }
-            urls.extend(markdown_urls.into_iter().filter(|url| {
-                presented.is_empty() || !presented.contains(&super::digest(url.as_bytes()))
-            }));
+            if allow_svg && turn.tool.is_none() && !text.starts_with("[Historical tool ") {
+                let (rewritten, resolved) = resolve_markdown_images(
+                    &text,
+                    MarkdownSource::Assistant(&mut harness),
+                    cwd,
+                    assistant_image_roots,
+                );
+                text = rewritten;
+                urls.extend(resolved.into_iter().filter(|url| {
+                    presented.is_empty() || !presented.contains(&super::digest(url.as_bytes()))
+                }));
+            }
             if let Some((end, _)) = text.char_indices().nth(65_536) {
                 // Keep complete SVG source for the renderer's isolated preview and code view.
                 let svg_crosses_boundary =

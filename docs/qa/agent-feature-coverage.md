@@ -1,5 +1,33 @@
 # Agent feature coverage
 
+## DeepSeek Harness images referenced again in later replies
+
+The [per-Agent entry points](2026-12-18-history-image-preview.md#agent-coverage)
+and [native delivery matrix](#native-image-deliveries-and-recorded-web-searches)
+cover APP_IDS, the backend registries and oh-my-pi on macOS and Windows.
+Every native row uses the consent-gated transcript and image viewer.
+
+| Entry | Native adapter, runtime and UI | Verification |
+| --- | --- | --- |
+| DeepSeek Harness Desktop and CLI | Versioned journals, confirmed presentation and stored preview. Show the file once in the original answer and again on an explicit image reference in a later answer. | Synthetic replay passed for a live file, deleted file, deleted workspace, later page, macOS temporary alias, duplicate links, mismatched receipt and invalid preview. Original journal and installed-client checks pending. |
+| All other native rows in the linked matrix, including regional and desktop/CLI variants | Existing file, database and bridge readers. Preserve Markdown, image count and missing-file handling. | Shared renderer and history regressions passed. Live comparisons pending. |
+| GLM | Gateway only | Inventory checked |
+
+The December 31 export included a download link, a successful presentation and
+a later Markdown image for the same relative JPG. A synthetic compressed v4
+journal with a 1200 × 800 JPEG in its attachment store produced two answers
+with one image each after workspace removal. In isolated Chromium the Chinese
+transcript displayed both images, opened the second, zoomed to 125% and closed.
+
+The working tree over `a58c0fa1b` passed the [development checks](../development.md#checks)
+on macOS 27.3.1 arm64 with Rust/Cargo 1.98.1, Node 24.11.0 and pnpm 10.12.3.
+Type checking, renderer build, formatting, 5,563 frontend tests, helper suites,
+production audit, Cargo check, workspace formatting, strict Clippy, library
+and workspace tests passed. Results include 481 history tests and 137 integration
+tests. Eight opt-in Rust tests were ignored. The history crate and its tests
+passed `cargo xwin check --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -p varyai-session-history --tests`.
+Windows runtime checks and remote CI are pending.
+
 ## Thinking and tool activity around Claude Desktop widgets
 
 The [per-Agent activity matrix](#conversation-activity-disclosures-2026-12-28)
